@@ -654,7 +654,8 @@ impl<S> El<S> {
     }
 
     /// Runs when a key comes up that went down while it, or something in it, had the focus. For the root it runs for
-    /// every key, unless a `modal` keeps it. If the window loses the focus, all keys come up.
+    /// every key, unless a `modal` keeps it. If the window loses the focus, all keys come up. A held key that repeats as
+    /// `z` and then, with Shift, as `Z` comes up as both.
     pub fn on_key_up<F: Fn(&mut S, Key) + 'static>(mut self, run: F) -> Self {
         self.on.key_up = Some(Rc::new(run));
         self

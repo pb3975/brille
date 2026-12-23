@@ -431,7 +431,8 @@ impl Window {
         match event.kind() {
             KEY_PRESS => {
                 if let Some(press) = self.keyboard.next(event.byte(1), event.short(28)) {
-                    if !self.held.iter().any(|held| held.0 == event.byte(1)) {
+                    // A key that repeats has another name once Shift goes down, and comes up under both.
+                    if !self.held.contains(&(event.byte(1), press.key)) {
                         self.held.push((event.byte(1), press.key));
                     }
                     if press.mods.ctrl && press.key == Key::Char('v') {
@@ -443,7 +444,7 @@ impl Window {
             }
             KEY_RELEASE => {
                 // It means what it did when it went down, even if Shift has come up since.
-                if let Some(i) = self.held.iter().position(|held| held.0 == event.byte(1)) {
+                while let Some(i) = self.held.iter().position(|held| held.0 == event.byte(1)) {
                     let (_, key) = self.held.remove(i);
                     runtime.key_up(key);
                 }
