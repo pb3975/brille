@@ -148,7 +148,10 @@ pub fn prepare<S>(mut app: App<S>, options: &Options) -> Result<App<S>, String> 
     }
     for file in &options.files {
         let open = app.on_open.ok_or(format!("unexpected argument {file}\n\n{USAGE}"))?;
-        open(&mut app.state, file);
+        let mut tx = Tx::new();
+        open(&mut app.state, file, &mut tx);
+        app.is_dark = tx.dark.unwrap_or(app.is_dark);
+        app.opened = tx.title.or(app.opened.take());
     }
     Ok(app)
 }
@@ -460,8 +463,12 @@ mod tests {
     fn an_app_can_take_files() {
         let options = read(&["a.txt", "--light", "b.txt"]).unwrap();
         assert!(!options.is_headless);
-        let open = app().on_open(|s: &mut Vec<String>, path: &str| s.push(path.to_string()));
+        let open = app().on_open(|s: &mut Vec<String>, path: &str, tx: &mut Tx| {
+            s.push(path.to_string());
+            tx.title(path);
+        });
         let ready = prepare(open, &options).unwrap();
+        assert_eq!((ready.title.as_str(), ready.opened.as_deref()), ("Files", Some("b.txt")));
         assert_eq!((ready.state, ready.is_dark), (vec!["a.txt".to_string(), "b.txt".to_string()], false));
         assert!(prepare(app(), &options).is_err());
         assert!(read(&["--lihgt"]).is_err());

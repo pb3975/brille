@@ -163,6 +163,10 @@ pub enum Cursor {
     /// Left and right, for the edge of a column.
     ResizeX,
     ResizeY,
+    /// Along a line that goes down to the right, for that corner and the one across.
+    ResizeDown,
+    /// Along one that goes up to the right.
+    ResizeUp,
 }
 
 /// What a handler can ask for besides a new state.

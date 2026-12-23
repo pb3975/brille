@@ -38,6 +38,8 @@ Give a `key` to every element that a test, a script or a person's focus has to f
 - For pixels that you compute, make a `Pixmap::from_pixels(w, h, data)`, each pixel being `0xffRRGGBB`, and show it the same way. Threads can compute the `Vec<u32>`.
 - Children of a canvas go on top of it. That is how to put a text field over a cell, with `.absolute(x, y)`.
 - `.on_pointer` gets every button, with positions from the canvas's corner, the number of clicks and the keys that are held. `.on_wheel` gets the wheel both ways, and Ctrl with it means zoom.
+- `cx.has_focus("sheet")` says whether to draw a caret or a strong selection, and `.no_ring()` takes away the ring around it.
+- It draws while the view runs, with the size from the last layout. If one canvas shows what another's size decides, ask for that with `cx.size` in both.
 - A canvas that takes keys needs `.focusable(true)`, and `.autofocus()` if it should have them from the start. If nothing has the focus, keys go to the root's `on_key`.
 
 `cx.size("key")` gives any element's size, and `cx.text_width(font, text)` that of text. A handler that measures text needs fonts in the state: make them with `Rc::new(Fonts::new())`, and give the same ones to `App::fonts`.
@@ -45,6 +47,8 @@ Give a `key` to every element that a test, a script or a person's focus has to f
 ## Fields and lists
 
 - An `on_change` that corrects what was typed, as `*` to `×`, does it with `TextEdit::amend`, so that undo still works.
+- `on_change` and `on_submit` may be on the field or on anything around it, so one `on_submit` serves a whole form.
+- `on_dismiss_tx` is for a list that gives the focus back when it closes. In the handler that opens it, leave the focus alone: `tx.focus` is stronger than `.autofocus()`.
 - Ctrl+C with nothing selected isn't used by a field, so the root's `on_key` can copy what the window is about.
 - `.scroll_to_end()` is for a log or a chat: it stays at the end as more comes, unless a person has scrolled away.
 - The fonts have the Latin and Greek letters and a few signs. `Fonts::has` says whether a character is there, and a test can check a whole window with it, as [Adder's](../apps/adder/src/tests.rt) does.
@@ -57,7 +61,7 @@ For keys that are held, note them in `on_key` and forget them in `on_key_up`. A 
 
 ## Files
 
-`FilePicker` and `file_picker` in the kit are the dialogs to open and to save. `App::on_close` can ask about unsaved work first. `Tx::title` changes the window's title.
+`App::on_open` gets the files that the command line names, and can set the title. `FilePicker` and `file_picker` in the kit are the dialogs to open and to save. `App::on_close` can ask about unsaved work first. `Tx::title` changes the window's title.
 
 Read files as if they were made to do harm. A bad one gives an error that the person sees, never a panic.
 

@@ -74,7 +74,7 @@ struct Window {
     atoms: Atoms,
     keyboard: Keyboard,
     /// In the order of `SHAPES`.
-    cursors: [u32; 7],
+    cursors: [u32; SHAPES.len()],
     cursor: Cursor,
     scale: f32,
     /// In pixels.
@@ -160,7 +160,7 @@ fn repeat_without_release(connection: &mut Connection) -> Result<(), String> {
 }
 
 /// Each cursor's place in the font of them.
-const SHAPES: [(Cursor, u16); 7] = [
+const SHAPES: [(Cursor, u16); 9] = [
     (Cursor::Arrow, 68),
     (Cursor::Hand, 60),
     (Cursor::Text, 152),
@@ -168,13 +168,15 @@ const SHAPES: [(Cursor, u16); 7] = [
     (Cursor::Move, 52),
     (Cursor::ResizeX, 108),
     (Cursor::ResizeY, 116),
+    (Cursor::ResizeDown, 14),
+    (Cursor::ResizeUp, 12),
 ];
 
 /// Cursors come from a font of them that every display has. Each is a shape followed by its outline.
-fn make_cursors(connection: &mut Connection) -> [u32; 7] {
+fn make_cursors(connection: &mut Connection) -> [u32; SHAPES.len()] {
     let font = connection.new_id();
     connection.send(Request::new(OPEN_FONT, 0).long(font).short(6).short(0).data(b"cursor"));
-    let mut cursors = [0; 7];
+    let mut cursors = [0; SHAPES.len()];
     for (i, (_, shape)) in SHAPES.iter().enumerate() {
         let shape = *shape;
         let id = connection.new_id();
@@ -506,9 +508,12 @@ fn until_due(drawn: Option<Instant>) -> f32 {
 }
 
 pub fn run<S>(app: App<S>) -> Result<(), String> {
-    let App { title, size, least, state, view, timer, is_dark, fonts, on_frame, on_close, .. } = app;
+    let App { title, size, least, state, view, timer, is_dark, fonts, on_frame, on_close, opened, .. } = app;
     let ground = super::super::tok::theme(is_dark).bg.pack() & 0xffffff;
     let mut window = Window::open(&title, size, least, ground)?;
+    if let Some(title) = opened {
+        window.set_title(&title);
+    }
     let env = Env { is_dark, scale: window.scale };
     let mut runtime = Runtime::with_fonts(state, view, size, env, fonts.unwrap_or_else(|| Rc::new(Fonts::new())));
     if let Some(run) = on_frame {

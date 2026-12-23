@@ -292,3 +292,25 @@ fn files_are_chosen_and_replaced_only_on_purpose() {
     assert_eq!(r.state.chosen.last(), Some(&format!("{folder}/new.csv")));
     std::fs::remove_dir_all(&folder).unwrap();
 }
+
+struct Finder {
+    words: TextEdit,
+    changes: u32,
+    searches: u32,
+}
+
+fn finder(s: &Finder, cx: &Cx) -> El<Finder> {
+    col().full().on_submit(|s: &mut Finder, _| s.searches += 1)
+        .child(search(cx, "words", &s.words, |s: &mut Finder| &mut s.words).on_change(|s: &mut Finder| s.changes += 1))
+}
+
+/// A search field is in a box with its icon, and what is asked of the box is meant for the field.
+#[test]
+fn a_box_around_a_field_hears_of_it() {
+    let state = Finder { words: TextEdit::new(""), changes: 0, searches: 0 };
+    let mut r = Runtime::new(state, finder, (240.0, 100.0), Env { is_dark: true, scale: 1.0 });
+    r.click("words");
+    r.type_text("ab");
+    press(&mut r, Key::Enter);
+    assert_eq!((r.state.words.text(), r.state.changes, r.state.searches), ("ab", 2, 1));
+}

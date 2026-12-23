@@ -635,8 +635,9 @@ impl<S> Runtime<S> {
 
     fn dismiss(&mut self, i: usize) {
         if let Some(run) = self.handlers[i].dismiss.clone() {
-            run(&mut self.state);
-            self.is_stale = true;
+            let mut tx = Tx::new();
+            run(&mut self.state, &mut tx);
+            self.absorb(tx);
         }
     }
 
@@ -722,6 +723,18 @@ impl<S> Runtime<S> {
 
     // ---- Fields
 
+    /// A handler of this element, or else of the nearest one around it that has it.
+    fn nearest<T, F: Fn(&Handlers<S>) -> Option<T>>(&self, i: usize, pick: F) -> Option<T> {
+        let mut at = Some(i);
+        while let Some(i) = at {
+            if let Some(found) = pick(&self.handlers[i]) {
+                return Some(found);
+            }
+            at = self.core.nodes[i].parent;
+        }
+        None
+    }
+
     /// Changes a field's text. It gives whether the text is another one now.
     fn edit<F: FnOnce(&mut TextEdit)>(&mut self, i: usize, change: F) -> bool {
         let Some(find_edit) = self.handlers[i].edit.clone() else {
@@ -734,7 +747,7 @@ impl<S> Runtime<S> {
         self.is_stale = true;
         self.core.touched = self.core.time;
         if has_changed {
-            if let Some(run) = self.handlers[i].change.clone() {
+            if let Some(run) = self.nearest(i, |h| h.change.clone()) {
                 run(&mut self.state);
             }
         }
@@ -806,7 +819,7 @@ impl<S> Runtime<S> {
             Key::Home => self.edit(i, |edit| edit.go(Step::Start, select)),
             Key::End => self.edit(i, |edit| edit.go(Step::End, select)),
             Key::Enter => {
-                let Some(run) = self.handlers[i].submit.clone() else {
+                let Some(run) = self.nearest(i, |h| h.submit.clone()) else {
                     return false;
                 };
                 let mut tx = Tx::new();

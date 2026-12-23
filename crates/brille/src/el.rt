@@ -17,7 +17,7 @@ pub(crate) struct Handlers<S> {
     pub edit: Option<Rc<dyn Fn(&mut S) -> &mut TextEdit>>,
     pub change: Option<Rc<dyn Fn(&mut S)>>,
     pub submit: Option<Rc<dyn Fn(&mut S, &mut Tx)>>,
-    pub dismiss: Option<Rc<dyn Fn(&mut S)>>,
+    pub dismiss: Option<Rc<dyn Fn(&mut S, &mut Tx)>>,
     pub pointer: Option<Rc<dyn Fn(&mut S, Pointer, &mut Tx)>>,
     pub wheel: Option<Rc<dyn Fn(&mut S, Wheel) -> bool>>,
     pub menu: Option<Rc<dyn Fn(&mut S, f32, f32)>>,
@@ -513,10 +513,17 @@ impl<S> El<S> {
 
     /// What an empty field shows.
     pub fn placeholder(mut self, text: &str) -> Self {
+        self.set_placeholder(text);
+        self
+    }
+
+    /// Of this field, or of the first one in it. A component may have put its field in a box.
+    fn set_placeholder(&mut self, text: &str) -> bool {
         if let Kind::Field(field) = &mut self.style.kind {
             field.placeholder = text.to_string();
+            return true;
         }
-        self
+        self.children.iter_mut().any(|child| child.set_placeholder(text))
     }
 
     /// Shows dots in place of what is typed.
@@ -575,20 +582,28 @@ impl<S> El<S> {
         self
     }
 
-    /// Runs after a field's text has changed.
+    /// Runs after the text of a field has changed, this one or one inside it.
     pub fn on_change<F: Fn(&mut S) + 'static>(mut self, run: F) -> Self {
         self.on.change = Some(Rc::new(run));
         self
     }
 
-    /// Runs on Enter in a field.
+    /// Runs on Enter in a field, this one or one inside it. A form can have it once for all of its fields.
     pub fn on_submit<F: Fn(&mut S, &mut Tx) + 'static>(mut self, run: F) -> Self {
         self.on.submit = Some(Rc::new(run));
         self
     }
 
     /// Runs on Escape, or on a click outside it.
-    pub fn on_dismiss<F: Fn(&mut S) + 'static>(mut self, run: F) -> Self {
+    pub fn on_dismiss<F: Fn(&mut S) + 'static>(self, run: F) -> Self
+    where
+        S: 'static,
+    {
+        self.on_dismiss_tx(move |s, _| run(s))
+    }
+
+    /// The same for a handler that asks for something too, such as to move the focus back.
+    pub fn on_dismiss_tx<F: Fn(&mut S, &mut Tx) + 'static>(mut self, run: F) -> Self {
         self.on.dismiss = Some(Rc::new(run));
         self
     }

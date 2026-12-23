@@ -596,7 +596,7 @@ fn positional_arguments_reach_on_open() {
     let args = |items: &[&str]| items.iter().map(|s| s.to_string()).collect();
     let options = super::headless::Options::read(args(&["sample.pdb", "--light", "--", "-dash.xyz"])).unwrap();
     let app = App::new("Test", (200.0, 100.0), Vec::<String>::new(), |_, _| el())
-        .on_open(|files, path| files.push(path.to_string()));
+        .on_open(|files, path, _| files.push(path.to_string()));
     let prepared = super::headless::prepare(app, &options).unwrap();
     assert!(!prepared.is_dark);
     assert_eq!(prepared.state, vec!["sample.pdb".to_string(), "-dash.xyz".to_string()]);
@@ -629,4 +629,10 @@ fn a_key_can_turn_the_theme() {
     assert_eq!(r.is_dark(), !before);
     r.type_text("t");
     assert_eq!(r.is_dark(), before);
+}
+
+#[test]
+fn a_placeholder_reaches_the_field_in_a_box() {
+    let field: El<u32> = row().child(text("Name")).child(row().child(text_input(&TextEdit::new("")))).placeholder("Ada");
+    assert!(matches!(&field.children[1].children[0].style.kind, super::style::Kind::Field(f) if f.placeholder == "Ada"));
 }

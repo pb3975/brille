@@ -33,7 +33,9 @@ pub struct App<S> {
     pub(crate) fonts: Option<Rc<Fonts>>,
     pub(crate) on_frame: Option<fn(&mut S, f32) -> bool>,
     pub(crate) on_close: Option<fn(&mut S, &mut Tx) -> bool>,
-    pub(crate) on_open: Option<fn(&mut S, &str)>,
+    pub(crate) on_open: Option<fn(&mut S, &str, &mut Tx)>,
+    /// The title that `on_open` asked for. `title` stays the app's name.
+    pub(crate) opened: Option<String>,
 }
 
 impl<S> App<S> {
@@ -52,6 +54,7 @@ impl<S> App<S> {
             on_frame: None,
             on_close: None,
             on_open: None,
+            opened: None,
         }
     }
 
@@ -101,8 +104,8 @@ impl<S> App<S> {
     }
 
     /// Takes files from the command line, as in `folio letter.docx`. This runs with each of them before the first view,
-    /// and after `--scene`. Without it, such an argument is an error.
-    pub fn on_open(mut self, run: fn(&mut S, &str)) -> Self {
+    /// and after `--scene`. It can set the window's title. Without it, such an argument is an error.
+    pub fn on_open(mut self, run: fn(&mut S, &str, &mut Tx)) -> Self {
         self.on_open = Some(run);
         self
     }
