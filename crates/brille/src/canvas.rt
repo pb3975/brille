@@ -122,7 +122,9 @@ impl Painter {
 
     /// A line along the inside of a box's edge.
     pub fn border(&mut self, rect: Rect, radius: f32, width: f32, color: Color) {
-        self.add(Paint::Border { rect, radius, width, color });
+        if width > 0.0 {
+            self.add(Paint::Border { rect, radius, width, color });
+        }
     }
 
     /// A soft box, for a light or a shadow. It fades over `blur`, half of that on each side of the edge. If a solid box

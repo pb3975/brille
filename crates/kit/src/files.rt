@@ -28,6 +28,21 @@ pub struct FilePicker {
     asks: bool,
 }
 
+/// As much of a path's end as fits into the dialog, since that says more than its start.
+fn ending(cx: &Cx, path: &str) -> String {
+    let room = (cx.width - 32.0).min(400.0) - 90.0;
+    let mut rest = path;
+    let mut shown = path.to_string();
+    while cx.text_width(type_::SMALL, &shown) > room {
+        let Some(at) = rest.get(1..).and_then(|r| r.find('/')) else {
+            break;
+        };
+        rest = &rest[at + 1..];
+        shown = format!("\u{2026}{rest}");
+    }
+    shown
+}
+
 fn parent(folder: &str) -> &str {
     folder.rfind('/').map_or("", |at| &folder[..at])
 }
@@ -213,7 +228,7 @@ where
     // The field always finds a text, since the dialog only shows while there is a picker. The other one is for the
     // moment between a click that closes it and the next view.
     let place = row().gap(6.0).items_center().child(up)
-        .child(text(picker.folder()).font(type_::SMALL).color(t.muted).truncate().grow(1.0));
+        .child(text(&ending(cx, picker.folder())).label(picker.folder()).font(type_::SMALL).color(t.muted).truncate().grow(1.0));
     let body = col().gap(8.0).child(place)
         .child(
             col().key(&format!("{key}/list")).h((cx.height - 330.0).max(90.0).min(300.0)).p(4.0).radius(radius::CONTROL)

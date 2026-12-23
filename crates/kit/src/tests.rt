@@ -381,3 +381,16 @@ fn a_long_list_shows_the_chosen_option_and_reaches_the_last() {
     assert!(r.click("long/14"));
     assert_eq!(r.state.region, Some(14));
 }
+
+#[test]
+fn a_long_path_shows_its_end() {
+    let folder = format!("{}/brille-path-{}", std::env::temp_dir().display(), std::process::id());
+    let deep = format!("{folder}/{}", ["a folder with a long name"; 6].join("/"));
+    std::fs::create_dir_all(format!("{deep}/last")).unwrap();
+    let mut r = Runtime::new(Files::default(), files, (600.0, 600.0), Env { is_dark: true, scale: 1.0 });
+    r.state.picker = Some(FilePicker::open(&format!("{deep}/last/"), &[]));
+    r.touch();
+    r.finish_motion();
+    assert!(r.find_text("\u{2026}/a folder with a long name/last").is_some(), "{}", r.tree());
+    std::fs::remove_dir_all(&folder).unwrap();
+}

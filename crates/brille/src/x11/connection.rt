@@ -107,6 +107,9 @@ impl Request {
 pub struct Setup {
     pub root: u32,
     pub visual: u32,
+    /// The size of the screen, or of all of them together, in pixels.
+    pub width: u16,
+    pub height: u16,
     pub first_key: u8,
     pub last_key: u8,
     /// The longest request, in bytes.
@@ -413,6 +416,8 @@ fn read_setup(body: &Packet) -> Result<Setup, String> {
                 return Ok(Setup {
                     root: body.long(screen),
                     visual: body.long(visual),
+                    width: body.short(screen + 20),
+                    height: body.short(screen + 22),
                     first_key: body.byte(26),
                     last_key: body.byte(27),
                     longest: body.short(18) as usize * 4,

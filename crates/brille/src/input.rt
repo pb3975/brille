@@ -104,6 +104,7 @@ pub struct Drag {
     /// How far it went since the button was pressed, in points.
     pub dx: f32,
     pub dy: f32,
+    pub mods: Mods,
 }
 
 #[derive(Clone, Copy, PartialEq, Debug)]

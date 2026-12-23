@@ -687,7 +687,8 @@ impl<S> Runtime<S> {
             return;
         };
         let share = |at: f32, from: f32, length: f32| ((at - from) / length.max(1.0)).max(0.0).min(1.0);
-        let drag = Drag { phase, x: share(x, shown.rect.x, shown.rect.w), y: share(y, shown.rect.y, shown.rect.h), dx, dy };
+        let (across, down) = (share(x, shown.rect.x, shown.rect.w), share(y, shown.rect.y, shown.rect.h));
+        let drag = Drag { phase, x: across, y: down, dx, dy, mods: self.mods };
         run(&mut self.state, drag);
         self.is_stale = true;
     }

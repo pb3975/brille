@@ -745,7 +745,7 @@ impl Core {
             self.show_node(*c, inside, out);
         }
 
-        if let Some((width, _)) = style.border {
+        if let Some((width, _)) = style.border.filter(|b| b.0 > 0.0) {
             let color = kept.border.color().fade(opacity);
             // A thin line is at least a pixel, so that it is sharp.
             let width = (width * scale).round().max(1.0);

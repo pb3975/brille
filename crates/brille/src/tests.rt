@@ -896,3 +896,27 @@ fn the_caret_blinks_as_calmly_after_days() {
         assert!(wakes < 25, "{hours} hours: {wakes}");
     }
 }
+
+#[test]
+fn a_border_of_no_width_is_none() {
+    let draw = |width: f32| {
+        let mut r = Runtime::new(width, |w: &f32, cx: &Cx| {
+            col().full().fill(Color::BLACK).child(el().size(20.0, 20.0).border(*w, Color::WHITE))
+                .child(canvas(cx, "c", |p: &mut Painter| p.border(Rect::new(2.0, 2.0, 9.0, 9.0), 0.0, *w, Color::WHITE)).size(20.0, 20.0))
+        }, (40.0, 40.0), ENV);
+        r.render();
+        (r.pixels().at(0, 0).r, r.pixels().at(2, 22).r)
+    };
+    assert_eq!((draw(0.0), draw(1.0)), ((0, 0), (255, 255)));
+}
+
+#[test]
+fn the_fonts_have_the_letters_of_many_languages() {
+    let fonts = Fonts::new();
+    for text in ["ąćęłńóśźż ěščřžýáíéúůďťň őűğşıİç ßäöüœæøåñ șțāēģķļņ", "ΆΈΉΊΌΎΏ άέήίόύώϊϋΐΰ αβγδεζηθικλμνξοπρσςτυφχψω", "АБВГДЕЁЖЗИЙ абвгдеёжзий клмнопрстуфхцчшщъыьэюя іїєґ", "„“ ‚‘ «» № – — … €"] {
+        for font in [type_::BODY, type_::LABEL, type_::TITLE, type_::MONO] {
+            let missing: String = text.chars().filter(|c| !fonts.has(font, *c)).collect();
+            assert_eq!(missing, "");
+        }
+    }
+}

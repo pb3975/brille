@@ -122,7 +122,7 @@ Usually far less is redrawn, since only the areas that changed are. An app where
 ## Limits
 
 - **X11 only.** On a Wayland desktop it needs XWayland. So far it has been tested on Xvfb, a virtual display, and not on a real desktop or under a window manager.
-- **Text** covers Latin and Greek letters, in Inter and JetBrains Mono. There is no input method and there are no dead keys, so accents can only be typed with a key of their own.
+- **Text** covers Latin, Greek and Cyrillic letters, in Inter and JetBrains Mono. There is no input method and there are no dead keys, so accents can only be typed with a key of their own.
 - **Fields** hold a single line.
 - **The clipboard** takes text only, up to what fits in one X11 request.
 - **Rounded clips** don't nest: only the innermost one rounds its corners.

@@ -16,7 +16,7 @@ pub const fn rgb(hex: u32) -> Color {
 }
 
 /// The same with an opacity from 0 to 1.
-pub fn rgba(hex: u32, alpha: f32) -> Color {
+pub const fn rgba(hex: u32, alpha: f32) -> Color {
     rgb(hex).fade(alpha)
 }
 
@@ -64,7 +64,7 @@ impl Color {
     pub const BLACK: Color = Color { r: 0, g: 0, b: 0, a: 255 };
 
     /// The same color with its opacity multiplied by `alpha`.
-    pub fn fade(self, alpha: f32) -> Color {
+    pub const fn fade(self, alpha: f32) -> Color {
         let a = self.a as f32 * alpha.max(0.0).min(1.0);
         Color { a: (a + 0.5) as u8, ..self }
     }
