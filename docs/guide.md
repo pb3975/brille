@@ -55,6 +55,7 @@ Give a `key` to every element that a test, a script or a person's focus has to f
 - Ctrl+C with nothing selected isn't used by a field, so the root's `on_key` can copy what the window is about.
 - A right click gives its place to `.on_menu`. Keep that place in the state, and show the kit's `context_menu` there.
 - `.scroll_to_end()` is for a log or a chat: it stays at the end as more comes, unless a person has scrolled away.
+- An app can have fonts of its own: `fonts/build.py` makes a `faces.rt` from `.ttf` files, `Fonts::add` takes each face and gives its number for `Font::new`, and `App::fonts` hands them to the window. [Tally's type_.rt](../apps/tally/src/type_.rt) is all of that in a few lines.
 - The fonts have the Latin, Greek and Cyrillic letters and a few signs. `Fonts::has` says whether a character is there, and a test can check a whole window with it, as [Adder's](../apps/adder/src/tests.rt) does.
 
 ## Things that move

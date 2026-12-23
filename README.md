@@ -132,9 +132,13 @@ Usually far less is redrawn, since only the areas that changed are. An app where
 ## Limits
 
 - **X11 only.** On a Wayland desktop it needs XWayland. So far it has been tested on Xvfb, a virtual display, and not on a real desktop or under a window manager.
-- **Text** covers Latin, Greek and Cyrillic letters, in Inter and JetBrains Mono. Accents can be typed with dead keys. There is no input method and no Compose key, so Chinese, Japanese and Korean can't be typed or shown.
+- **Text** covers Latin, Greek and Cyrillic letters, in Inter and JetBrains Mono, with no italic. An app can bring faces of its own, as Folio and Tally do. A letter that a face lacks shows as a box, and isn't looked for in another.
+- **Typing**: accents can be typed with dead keys. There is no input method and no Compose key, so Chinese, Japanese and Korean can't be typed.
 - **Keyboard layouts** can be switched while an app runs, but only the first two that are set up. With the third one on, the first one's letters come.
-- **Fields** hold a single line.
+- **Fields** hold a single line in one color. Folio's pages and Tally's cells are canvases.
+- **Scrolling** goes up and down only, and menus have no menus in them.
+- **Pictures** are read and written as PNG only. On a canvas, text can't be turned.
+- **Long lists**: the whole view is laid out for each change, so a list of thousands of rows should only have elements for those that show.
 - **The clipboard** takes text only, up to what fits in one X11 request.
 - **Rounded clips** don't nest: only the innermost one rounds its corners.
 - **Elements can't animate out**, only in.
