@@ -136,7 +136,7 @@ fn read_keyboard(connection: &mut Connection) -> Result<Keyboard, String> {
         symbols.push(reply.long(at));
         at += 4;
     }
-    Ok(Keyboard { first, per_key: reply.byte(1) as usize, symbols })
+    Ok(Keyboard { first, per_key: reply.byte(1) as usize, symbols, accent: None })
 }
 
 /// Asks the display to repeat a key that is held by its presses alone. Otherwise each comes with a release, and a game
@@ -430,7 +430,7 @@ impl Window {
         }
         match event.kind() {
             KEY_PRESS => {
-                if let Some(press) = self.keyboard.read(event.byte(1), event.short(28)) {
+                if let Some(press) = self.keyboard.next(event.byte(1), event.short(28)) {
                     if !self.held.iter().any(|held| held.0 == event.byte(1)) {
                         self.held.push((event.byte(1), press.key));
                     }

@@ -7,6 +7,8 @@ pub struct Keyboard {
     pub first: u8,
     pub per_key: usize,
     pub symbols: Vec<u32>,
+    /// The accent that waits for its letter.
+    pub accent: Option<u32>,
 }
 
 const SHIFT: u16 = 1;
@@ -31,8 +33,33 @@ impl Keyboard {
         Mods { shift: state & SHIFT != 0, ctrl: state & CONTROL != 0, alt: state & ALT != 0 }
     }
 
-    /// What a press means, given the state of the other keys. A key such as Control by itself means nothing.
-    pub fn read(&self, code: u8, state: u16) -> Option<KeyPress> {
+    /// What a press means after those before it: an accent joins the letter that follows, as `´` and `e` give `é`.
+    pub fn next(&mut self, code: u8, state: u16) -> Option<KeyPress> {
+        let symbol = self.meant(code, state);
+        if ACCENTS.iter().any(|a| a.0 == symbol) && state & (CONTROL | ALT) == 0 {
+            let is_twice = self.accent == Some(symbol);
+            self.accent = if is_twice { None } else { Some(symbol) };
+            let accent = ACCENTS.iter().find(|a| a.0 == symbol).filter(|_| is_twice)?;
+            return Some(KeyPress { key: Key::Char(accent.1), mods: Keyboard::mods(state) });
+        }
+        // Control and the like mean nothing by themselves, and leave the accent waiting.
+        let mut press = self.read(code, state)?;
+        if matches!(press.key, Key::LeftShift | Key::RightShift) {
+            return Some(press);
+        }
+        if let Some(accent) = self.accent.take() {
+            match press.key {
+                Key::Char(c) if !press.mods.ctrl && !press.mods.alt => press.key = Key::Char(join(accent, c)),
+                // These only take the accent back.
+                Key::Backspace | Key::Escape => return None,
+                _ => {}
+            }
+        }
+        Some(press)
+    }
+
+    /// The number of what a key stands for, given the state of the others.
+    fn meant(&self, code: u8, state: u16) -> u32 {
         let has = |bit: u16| state & bit != 0;
         let shift = has(SHIFT);
         let group = if state >> 13 & 3 == 1 { 2 } else { 0 };
@@ -55,6 +82,14 @@ impl Keyboard {
                 symbol = latin;
             }
         }
+        symbol
+    }
+
+    /// What a press means by itself, given the state of the other keys. A key such as Control means nothing.
+    fn read(&self, code: u8, state: u16) -> Option<KeyPress> {
+        let has = |bit: u16| state & bit != 0;
+        let shift = has(SHIFT);
+        let symbol = self.meant(code, state);
         let mut key = to_key(symbol)?;
         if has(CAPS_LOCK) {
             if let Key::Char(c) = key {
@@ -114,6 +149,43 @@ fn to_key(symbol: u32) -> Option<Key> {
     Some(key)
 }
 
+/// The accents that have a key of their own: its number, what it types when pressed twice and with a space, and the
+/// letters that can have it, each followed by the letter with it.
+const ACCENTS: [(u32, char, char, &str); 15] = [
+    (0xfe50, '`', '`', "AÀEÈIÌOÒUÙaàeèiìoòuù"),
+    (0xfe51, '´', '\'', "AÁCĆEÉIÍLĹNŃOÓRŔSŚUÚYÝZŹaácćeéiílĺnńoórŕsśuúyýzźΑΆΕΈΗΉΙΊΟΌΥΎΩΏαάεέηήιίοόυύωώϊΐϋΰ"),
+    (0xfe52, '^', '^', "AÂCĈEÊGĜHĤIÎJĴOÔSŜUÛWŴYŶaâcĉeêgĝhĥiîjĵoôsŝuûwŵyŷ"),
+    (0xfe53, '~', '~', "AÃIĨNÑOÕUŨaãiĩnñoõuũ"),
+    (0xfe54, '¯', '¯', "AĀEĒIĪOŌUŪaāeēiīoōuū"),
+    (0xfe55, '˘', '˘', "AĂEĔGĞIĬOŎUŬaăeĕgğiĭoŏuŭ"),
+    (0xfe56, '˙', '˙', "CĊEĖGĠIİZŻcċeėgġzż"),
+    (0xfe57, '¨', '"', "AÄEËIÏOÖUÜYŸaäeëiïoöuüyÿΙΪΥΫιϊυϋ"),
+    (0xfe58, '°', '°', "AÅUŮaåuů"),
+    (0xfe59, '˝', '˝', "OŐUŰoőuű"),
+    (0xfe5a, 'ˇ', 'ˇ', "CČDĎEĚLĽNŇRŘSŠTŤZŽcčdďeělľnňrřsštťzž"),
+    (0xfe5b, '¸', '¸', "CÇGĢKĶLĻNŅRŖSŞTŢcçgģkķlļnņrŗsştţ"),
+    (0xfe5c, '˛', '˛', "AĄEĘIĮUŲaąeęiįuų"),
+    (0xfe6e, ',', ',', "SȘTȚsștț"),
+    (0xfe63, '/', '/', "lłLŁoøOØdđDĐhħHĦtŧTŦ"),
+];
+
+/// A letter with an accent, or without if there is no such letter.
+fn join(accent: u32, letter: char) -> char {
+    let Some((_, _, alone, pairs)) = ACCENTS.iter().find(|a| a.0 == accent) else {
+        return letter;
+    };
+    if letter == ' ' {
+        return *alone;
+    }
+    let mut pairs = pairs.chars();
+    while let (Some(plain), Some(joined)) = (pairs.next(), pairs.next()) {
+        if plain == letter {
+            return joined;
+        }
+    }
+    letter
+}
+
 /// The numbers that letters had before Unicode, which layouts still use: from the first, each with the next character.
 /// A space is a number without one.
 const OLD_LETTERS: [(u32, &str); 7] = [
@@ -147,7 +219,7 @@ mod tests {
         symbols.extend_from_slice(&[0xff09, LEFT_TAB, 0, 0, 0, 0]);
         symbols.extend_from_slice(&[0xff96, 0xffb4, 0, 0, 0, 0]);
         symbols.extend_from_slice(&[0x65, 0x45, 0, 0, 0x20ac, 0]);
-        Keyboard { first: 8, per_key: 6, symbols }
+        Keyboard { first: 8, per_key: 6, symbols, accent: None }
     }
 
     #[test]
@@ -194,8 +266,21 @@ mod tests {
     #[test]
     fn shortcuts_work_in_any_script() {
         // The key of `c` with `с` in its second layout.
-        let k = Keyboard { first: 8, per_key: 4, symbols: vec![0x63, 0x43, 0x6d3, 0x6f3] };
+        let k = Keyboard { first: 8, per_key: 4, symbols: vec![0x63, 0x43, 0x6d3, 0x6f3], accent: None };
         assert_eq!(k.read(8, 1 << 13).unwrap().key, Key::Char('с'));
         assert_eq!(k.read(8, 1 << 13 | CONTROL).unwrap().key, Key::Char('c'));
+    }
+
+    #[test]
+    fn an_accent_joins_the_next_letter() {
+        // The keys of the acute and the diaeresis, `e`, Space, Shift, Control, Backspace and Greek iota.
+        let symbols = vec![0xfe51, 0xfe57, 0x65, 0x45, 0x20, 0x20, 0xffe1, 0xffe1, 0xffe3, 0xffe3, 0xff08, 0xff08, 0x7e9, 0x7c9];
+        let mut k = Keyboard { first: 8, per_key: 2, symbols, accent: None };
+        let mut types = |keys: &[(u8, u16)]| keys.iter().filter_map(|(code, state)| k.next(*code, *state)).map(|p| p.key).collect::<Vec<_>>();
+        assert_eq!(types(&[(8, 0), (9, 0), (9, 0)]), [Key::Char('é'), Key::Char('e')]);
+        assert_eq!(types(&[(8, SHIFT), (11, 0), (12, 0), (9, SHIFT)]), [Key::LeftShift, Key::Char('Ë')]);
+        assert_eq!(types(&[(8, 0), (10, 0), (8, 0), (8, 0)]), [Key::Char('\''), Key::Char('´')]);
+        assert_eq!(types(&[(8, 0), (13, 0), (9, 0)]), [Key::Char('e')]);
+        assert_eq!(types(&[(8, 0), (14, 0)]), [Key::Char('ί')]);
     }
 }
