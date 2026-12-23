@@ -45,7 +45,7 @@ fn main() -> u8 {
 - **A canvas** is an element that you draw yourself, for a sheet, a game or a picture. See [canvas.rt](crates/brille/src/canvas.rt).
 - **Timers**: `App::every(1.0, |s| s.refresh())` runs again and again, and `App::on_frame` runs before each frame.
 
-There is more in [the guide](docs/guide.md).
+[Your own app](#your-own-app) says how to build this one, and there is more in [the guide](docs/guide.md).
 
 ## Components
 
@@ -55,7 +55,7 @@ There is more in [the guide](docs/guide.md).
 
 `brille_kit` has buttons, icon buttons, switches, checkboxes, radio groups, segmented controls, tabs, sliders, steppers, fields, search, selects, menus, menu bars, context menus, dialogs, toasts, file dialogs, cards, lists, callouts, badges, progress bars and sparklines. All of them work from the keyboard. Each is a function that gives an element, so `primary(cx, "Save").key("save").w(120.0)` works as you'd expect. None holds hidden state: you say whether a menu is open.
 
-The [gallery](examples/gallery/src/main.rt) shows all but the file dialogs.
+The [gallery](examples/gallery/src/main.rt) shows all but the menu bars, the context menus and the file dialogs, which [Folio](apps/folio) has.
 
 ## Apps
 
@@ -69,11 +69,11 @@ These were made to find out what Brille can't do, and most of what they lacked i
 
 ## Setting up
 
-You need x86-64 Linux, Bash, GNU coreutils, and [Bazel](https://bazel.build) or Bazelisk.
+You need x86-64 Linux with AVX2, 16 GiB of memory, about 10 GB of disk, network access, Bash, gcc, GNU coreutils, and [Bazel](https://bazel.build) or Bazelisk. Building Rattle's compiler, which is done once, also needs [rustup](https://rustup.rs) and 32 GiB of memory.
 
-1. Put a copy of Rattle in `.toolchain/rattle-src`, and [build its compiler](https://github.com/anthropics/rattle/blob/main/rattle/README.md#bootstrapping), which makes `.toolchain/rattle-src/rattle/build/rattle`. Rattle's own estimate is four to six hours on 12 cores. If you have that compiler already, copy it there instead. Brille was made with Rattle at commit `3237c14`.
+1. Put a copy of Rattle in `.toolchain/rattle-src`, and [build its compiler](https://github.com/anthropics/rattle/blob/main/rattle/README.md#building-from-source), which makes `.toolchain/rattle-src/rattle/build/rattle`. Rattle's own estimate is four to six hours on 12 cores. If you have that compiler already, copy it there instead. Brille was made with Rattle at commit `3237c14`.
 2. Link it to where the scripts look: `mkdir -p .toolchain/bin && ln -s ../rattle-src/rattle/build/rattle .toolchain/bin/rattle`
-3. Run `tools/library.sh`, which proves and builds Rattle's standard library. It took under 3 minutes on 32 cores.
+3. Run `tools/library.sh`, which builds Rattle's standard library, with no proofs. It took under 3 minutes on 32 cores.
 
 If your system's coreutils aren't GNU's, as on recent Ubuntu, put links to GNU's in `.toolchain/gnubin`. `tools/bazel.sh` uses them.
 
@@ -85,9 +85,29 @@ If your system's coreutils aren't GNU's, as on recent Ubuntu, put links to GNU's
 | `tools/build.sh --o3 examples/gallery` | The same, optimized, in `build/o3` |
 | `tools/test.sh` | Runs the tests, with no proofs |
 | `tools/window_test.py` | Uses `build/dev/gallery` in a real X11 window, and compares every pixel with a headless run. Build that first. Needs Xvfb and xdotool |
-| `tools/bazel.sh test //...` | Proves everything, then builds it and runs the tests |
+| `tools/bazel.sh test //...` | Proves everything, Rattle's standard library too, then builds it and runs the tests |
 
-Use the first while you work, and the last for what you ship. A proved program is at `bazel-bin/examples/gallery/gallery`. Give your own app's rule `o3 = True`, as the examples have, since painting takes twice as long without it.
+Run them from the root of the clone. Use the first while you work, and the last for what you ship. A proved program is at `bazel-bin/examples/gallery/gallery`. Give your own app's rule `o3 = True`, as the examples have, since painting takes twice as long without it.
+
+## Your own app
+
+For now, an app is a folder in a clone of Brille, since the tools look for it there. For [the counter above](#an-app), put its code in `apps/counter/src/main.rt`, and this in `apps/counter/BUILD.bazel`:
+
+```python
+load("@rattle//bazel:rules.bzl", "rattle_binary")
+
+rattle_binary(
+    name = "counter",
+    o3 = True,
+    deps = [
+        "//crates/brille",
+        "//crates/kit:brille_kit",
+        "@rattle//library/std",
+    ],
+)
+```
+
+Then `tools/build.sh apps/counter && build/dev/counter` builds it and opens its window.
 
 ## Without a window
 
@@ -107,7 +127,7 @@ The clock is simulated, so the same script gives the same pixels each time. `--h
 | Crate | What the prover checks |
 |---|---|
 | [`brille_kernel`](crates/kernel) | It does what its contracts say. Shares of a row add up to exactly its width, a blend is the right rounding of the two colors and lies between them, a click goes to the topmost element under it, and a fill writes only the pixels it was given |
-| `brille_paint`, `brille`, `brille_kit`, the examples | They have no undefined behavior: no access out of bounds and no use after free, for example. That includes the X11 code |
+| `brille_paint`, `brille`, `brille_kit`, the examples and the apps | They have no undefined behavior: no access out of bounds and no use after free, for example. That includes the X11 code |
 
 This is what it doesn't mean:
 
@@ -132,10 +152,13 @@ Usually far less is redrawn, since only the areas that changed are. An app where
 ## Limits
 
 - **X11 only.** On a Wayland desktop it needs XWayland. So far it has been tested on Xvfb, a virtual display, and not on a real desktop or under a window manager.
-- **Text** covers Latin, Greek and Cyrillic letters, in Inter and JetBrains Mono, with no italic. An app can bring faces of its own, as Folio and Tally do. A letter that a face lacks shows as a box, and isn't looked for in another.
+- **One window** for each app.
+- **Text** covers most languages of Europe: Latin letters, modern Greek, and the Cyrillic of Russian, Ukrainian and their neighbors. Vietnamese and Kazakh, for example, show boxes. The faces are Inter and JetBrains Mono, with no italic. An app can bring faces of its own, as Folio and Tally do. A letter that a face lacks shows as a box, and isn't looked for in another.
 - **Typing**: accents can be typed with dead keys. There is no input method and no Compose key, so Chinese, Japanese and Korean can't be typed.
 - **Keyboard layouts** can be switched while an app runs, but only the first two that are set up. With the third one on, the first one's letters come.
 - **Fields** hold a single line in one color. Folio's pages and Tally's cells are canvases.
+- **A `text`** has one font and one color, so a sentence can't have a bold word in it. Outside of fields, text can't be selected.
+- **Rows** don't wrap onto a next line.
 - **Scrolling** goes up and down only, and menus have no menus in them.
 - **Pictures** are read and written as PNG only. On a canvas, text can't be turned.
 - **Long lists**: the whole view is laid out for each change, so a list of thousands of rows should only have elements for those that show.
@@ -145,8 +168,16 @@ Usually far less is redrawn, since only the areas that changed are. An app where
 - **Frames** are limited to 120 a second by a clock, and aren't in step with the screen's refresh.
 - **Accessibility**: elements have roles and labels, which `--tree` prints, but screen readers don't get them.
 
+## Problems
+
+If something is wrong, please [open an issue](https://github.com/pb3975/brille/issues). A `--script` that shows it helps most, or what `--tree` prints. If it is about the window itself, say which desktop you use and at which scale.
+
 ## License
 
-Brille is under the [Apache License 2.0](LICENSE). As with MIT, you may use it, change it, fork it and sell what you make with it. What it asks is credit: if you pass Brille on, as source or inside an app, keep the license and [NOTICE](NOTICE) with it, and in a fork, say which files you changed.
+Brille is under the [Apache License 2.0](LICENSE). As with MIT, you may use it, change it, fork it and sell what you make with it. What it asks is credit: if you pass Brille on, as source or inside an app, keep the license and [NOTICE](NOTICE) with it. If you pass on files that you changed, say so in each of them.
 
-[Inter](fonts/OFL-Inter.txt) and [JetBrains Mono](fonts/OFL-JetBrainsMono.txt) are embedded, both under the SIL Open Font License, which must go along with them too. [fonts/build.py](fonts/build.py) makes the embedded versions.
+[Inter](fonts/OFL-Inter.txt) and [JetBrains Mono](fonts/OFL-JetBrainsMono.txt) are embedded, both under the SIL Open Font License, which must go along with them too. Folio also embeds [Literata](fonts/OFL-Literata.txt), under the same license. [fonts/build.py](fonts/build.py) makes the embedded versions, and [a script of its own](apps/tally/fonts.py) those of Tally.
+
+An app also contains Rattle's standard library, which is under the Apache License too. So [its license](https://github.com/anthropics/rattle/blob/main/rattle/LICENSE) and [its NOTICE](https://github.com/anthropics/rattle/blob/main/rattle/NOTICE) go along with an app as well.
+
+The `hello` example and the benchmark adapt code from Rune, which is under the [MIT License](bench/LICENSE-Rune.txt). Neither is a part of the library or of the apps.

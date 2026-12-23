@@ -1,4 +1,4 @@
-//! Every component of the kit in one window, each of them live.
+//! Most components of the kit in one window, each of them live.
 
 #![dialect(Rust)]
 

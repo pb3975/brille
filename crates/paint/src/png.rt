@@ -49,7 +49,7 @@ fn long(data: &[u8], at: usize) -> Option<usize> {
     Some((b[0] as usize) << 24 | (b[1] as usize) << 16 | (b[2] as usize) << 8 | b[3] as usize)
 }
 
-/// Reads a PNG, and puts it on `ground` where it is see-through. `None` if it is damaged.
+/// Reads a PNG, and puts it on `ground` where it is see-through. `None` if it is damaged or has more than 2^26 pixels.
 pub fn decode(file: &[u8], ground: Color) -> Option<Pixmap> {
     let (width, height, colors) = read(file)?;
     let ground = ground.pack();
@@ -61,7 +61,7 @@ const PASSES: [(usize, usize, usize, usize); 7] =
     [(0, 0, 8, 8), (4, 0, 8, 8), (0, 4, 4, 8), (2, 0, 4, 4), (0, 2, 2, 4), (1, 0, 2, 2), (0, 1, 1, 2)];
 
 /// Reads a PNG as its width, its height, and the color of each pixel, with how see-through it is. `None` if it is
-/// damaged.
+/// damaged or has more than 2^26 pixels.
 pub fn read(file: &[u8]) -> Option<(usize, usize, Vec<Color>)> {
     if file.get(..8)? != [0x89, b'P', b'N', b'G', b'\r', b'\n', 0x1a, b'\n'] {
         return None;

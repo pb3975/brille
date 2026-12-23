@@ -82,7 +82,7 @@ impl Fonts {
         if i < self.faces.len() { &self.faces[i] } else { &self.faces[0] }
     }
 
-    /// Whether a font has this character. If not, a mark with a question mark shows in its place.
+    /// Whether a font has this character. If not, the font's own mark for that shows in its place, such as a box.
     pub fn has(&self, font: Font, character: char) -> bool {
         self.face(font).glyph(character) != 0
     }

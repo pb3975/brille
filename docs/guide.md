@@ -4,7 +4,7 @@ This is for whoever writes an app, a person or an agent. The [README](../README.
 
 ## A crate
 
-An app is a folder with a `BUILD.bazel` and a `src/main.rt`, like [the monitor](../examples/monitor). Its rule's name is the crate's name, and so an identifier. Every dependency in `deps` is on a line of its own, since `tools/build.sh` reads them too. More modules are more files in `src/`, with `mod name;` in `main.rt`. If it has tests, it needs the rule `rattle_test` too, as the monitor has, or `tools/bazel.sh test //...` leaves them out. Give the first rule `const_eval = True` if a `const` calls a function of another crate, as `const BIG: Font = Font::new(..)` does. Builds without proofs don't need it, and `tools/bazel.sh test //...` fails without it.
+An app is a folder in a clone of Brille, with a `BUILD.bazel` and a `src/main.rt`, like [the monitor](../examples/monitor). The README has [both for a first one](../README.md#your-own-app). Its rule's name is the crate's name, and so an identifier. Every dependency in `deps` is on a line of its own, since `tools/build.sh` reads them too. More modules are more files in `src/`, with `mod name;` in `main.rt`. If it has tests, it needs the rule `rattle_test` too, as the monitor has, or `tools/bazel.sh test //...` leaves them out. Give the first rule `const_eval = True` if a `const` or a `static` calls a function of another crate, the standard library included, as `const BIG: Font = Font::new(..)` and `static COUNT: AtomicUsize = AtomicUsize::new(0)` do, or if there is a `thread_local!`. Builds without proofs don't need it, and `tools/bazel.sh test //...` fails without it.
 
 | | |
 |---|---|
@@ -18,7 +18,7 @@ A crate whose `main.rt` or `lib.rt` starts with `#![dialect(Rust)]` is Rust to r
 
 - **No `unsafe`.** Rattle proves that code without it has no undefined behavior, with nothing for you to write.
 - A panic ends the program, as an index out of range does, or an integer that overflows. Use `get`, `checked_add`, `saturating_sub` or `wrapping_mul` where a value comes from outside.
-- `include_bytes!` and a build script aren't there. Data goes in the source, as in [faces.rt](../crates/paint/src/faces.rt).
+- `include_bytes!` and a build script aren't there. Text can come from a file with `include_str!`. Other data goes in the source, as in [faces.rt](../crates/paint/src/faces.rt).
 - A `static` that holds a pointer, as a `&[u8]` or a `&str` does, can't be proved yet when another crate reads it. Keep it private, and give it out with a function.
 
 ## State, view, handlers
@@ -56,7 +56,7 @@ Give a `key` to every element that a test, a script or a person's focus has to f
 - A right click gives its place to `.on_menu`. Keep that place in the state, and show the kit's `context_menu` there.
 - `.scroll_to_end()` is for a log or a chat: it stays at the end as more comes, unless a person has scrolled away.
 - An app can have fonts of its own: `fonts/build.py` makes a `faces.rt` from `.ttf` files, `Fonts::add` takes each face and gives its number for `Font::new`, and `App::fonts` hands them to the window. [Tally's type_.rt](../apps/tally/src/type_.rt) is all of that in a few lines.
-- The fonts have the Latin, Greek and Cyrillic letters and a few signs. `Fonts::has` says whether a character is there, and a test can check a whole window with it, as [Adder's](../apps/adder/src/tests.rt) does.
+- The fonts have the letters of most languages of Europe, Greek and Cyrillic ones too, and a few signs. `Fonts::has` says whether a character is there, and a test can check a whole window with it, as [Adder's](../apps/adder/src/tests.rt) does.
 
 ## Things that move
 
