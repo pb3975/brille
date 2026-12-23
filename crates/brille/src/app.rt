@@ -100,7 +100,8 @@ impl<S> App<S> {
         self
     }
 
-    /// Runs this for each positional argument on the command line, such as a file to open.
+    /// Takes files from the command line, as in `folio letter.docx`. This runs with each of them before the first view,
+    /// and after `--scene`. Without it, such an argument is an error.
     pub fn on_open(mut self, run: fn(&mut S, &str)) -> Self {
         self.on_open = Some(run);
         self

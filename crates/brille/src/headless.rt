@@ -139,20 +139,16 @@ pub fn prepare<S>(mut app: App<S>, options: &Options) -> Result<App<S>, String> 
     if let Some(is_dark) = options.is_dark {
         app.is_dark = is_dark;
     }
-    if !options.files.is_empty() {
-        let Some(open) = app.on_open else {
-            return Err(format!("unexpected argument {}\n\n{USAGE}", options.files[0]));
-        };
-        for file in &options.files {
-            open(&mut app.state, file);
-        }
-    }
     if let Some(name) = &options.scene {
         let set = match app.scenes.iter().find(|s| s.name == name.as_str()) {
             Some(scene) => scene.set,
             None => return Err(format!("there is no scene {name}; --scenes lists them")),
         };
         set(&mut app.state);
+    }
+    for file in &options.files {
+        let open = app.on_open.ok_or(format!("unexpected argument {file}\n\n{USAGE}"))?;
+        open(&mut app.state, file);
     }
     Ok(app)
 }
@@ -445,4 +441,29 @@ fn step<S>(session: &mut Session<S>, line: &str) -> Result<(), String> {
         _ => return Err(format!("there is no step {verb}")),
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use super::super::el::el;
+
+    fn read(arguments: &[&str]) -> Result<Options, String> {
+        Options::read(arguments.iter().map(|a| a.to_string()).collect())
+    }
+
+    fn app() -> App<Vec<String>> {
+        App::new("Files", (100.0, 100.0), Vec::new(), |_, _| el())
+    }
+
+    #[test]
+    fn an_app_can_take_files() {
+        let options = read(&["a.txt", "--light", "b.txt"]).unwrap();
+        assert!(!options.is_headless);
+        let open = app().on_open(|s: &mut Vec<String>, path: &str| s.push(path.to_string()));
+        let ready = prepare(open, &options).unwrap();
+        assert_eq!((ready.state, ready.is_dark), (vec!["a.txt".to_string(), "b.txt".to_string()], false));
+        assert!(prepare(app(), &options).is_err());
+        assert!(read(&["--lihgt"]).is_err());
+    }
 }
