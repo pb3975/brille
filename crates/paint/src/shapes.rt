@@ -316,44 +316,72 @@ pub fn draw_stroke(target: &mut Pixmap, clip: &Clip, points: &[Point], width: f3
     }
     let corners = corners(clip);
     let columns = (area.x.to - area.x.from) as usize;
-    let rows = (area.y.to - area.y.from) as usize;
-    let mut coverage: Vec<f32> = vec![0.0; columns * rows];
+    let mut coverage: Vec<f32> = vec![0.0; columns];
 
-    for i in 0..points.len() {
-        // A single point is a dot.
-        let (a, b) = if i + 1 < points.len() {
-            (points[i], points[i + 1])
-        } else if points.len() == 1 {
-            (points[0], points[0])
-        } else {
-            break;
-        };
-        let (dx, dy) = (b.x - a.x, b.y - a.y);
-        let square = dx * dx + dy * dy;
-        let near = stroke_bounds(&[a, b], width).clip(area);
-        for y in near.y.from..near.y.to {
-            let start = (y - area.y.from) as usize * columns;
-            for x in near.x.from..near.x.to {
-                let (px, py) = (x as f32 + 0.5 - a.x, y as f32 + 0.5 - a.y);
+    // The lines by their first row, each with its last one. A single point is a dot.
+    let count = if points.len() == 1 { 1 } else { points.len() - 1 };
+    let ends = |i: usize| (points[i], points[(i + 1).min(points.len() - 1)]);
+    let mut waiting: Vec<(i32, i32, usize)> = (0..count).map(|i| {
+        let (a, b) = ends(i);
+        let rows = stroke_bounds(&[a, b], width).clip(area).y;
+        (rows.from, rows.to, i)
+    }).filter(|line| line.0 < line.1).collect();
+    waiting.sort_unstable_by(|a, b| b.cmp(a));
+    let mut near: Vec<(i32, usize)> = Vec::new();
+
+    for y in area.y.from..area.y.to {
+        near.retain(|line| y < line.0);
+        while let Some((_, to, i)) = waiting.pop_if(|line| line.0 <= y) {
+            near.push((to, i));
+        }
+        let center = y as f32 + 0.5;
+        // The part of the row that anything touched.
+        let mut touched = Span::new(area.x.to, area.x.from);
+        for (_, i) in &near {
+            let (a, b) = ends(*i);
+            let across = near_segment(a, b, half + 0.51, center).clip(area.x);
+            if across.is_empty() {
+                continue;
+            }
+            touched = Span::new(touched.from.min(across.from), touched.to.max(across.to));
+            let (dx, dy) = (b.x - a.x, b.y - a.y);
+            let square = dx * dx + dy * dy;
+            let py = center - a.y;
+            for x in across.from..across.to {
+                let px = x as f32 + 0.5 - a.x;
                 let t = if square > 0.0 { ((px * dx + py * dy) / square).max(0.0).min(1.0) } else { 0.0 };
                 let (ox, oy) = (px - dx * t, py - dy * t);
                 let covered = (half + 0.5 - (ox * ox + oy * oy).sqrt()).max(0.0).min(1.0).min(width);
-                let slot = &mut coverage[start + (x - area.x.from) as usize];
+                let slot = &mut coverage[(x - area.x.from) as usize];
                 if covered > *slot {
                     *slot = covered;
                 }
             }
         }
-    }
-
-    for y in area.y.from..area.y.to {
-        let start = (y - area.y.from) as usize * columns;
         let row = target.row_mut(y as usize);
-        for x in area.x.from..area.x.to {
-            let covered = coverage[start + (x - area.x.from) as usize];
-            mix_at(row, x, y as f32 + 0.5, color, covered, &corners);
+        for x in touched.from..touched.to {
+            let slot = &mut coverage[(x - area.x.from) as usize];
+            mix_at(row, x, center, color, *slot, &corners);
+            *slot = 0.0;
         }
     }
+}
+
+/// The pixels of a row whose centers may be nearer than `reach` to a line between two points.
+fn near_segment(a: Point, b: Point, reach: f32, center: f32) -> Span {
+    if center < a.y.min(b.y) - reach || center > a.y.max(b.y) + reach {
+        return Span::new(0, 0);
+    }
+    let (mut from, mut to) = (a.x.min(b.x) - reach, a.x.max(b.x) + reach);
+    let (dx, dy) = (b.x - a.x, b.y - a.y);
+    // A steep line crosses a row in a short stretch. A nearly level one is near to all of it.
+    if dy.abs() > 0.01 {
+        let middle = a.x + (center - a.y) * dx / dy;
+        let half = reach * (dx * dx + dy * dy).sqrt() / dy.abs();
+        from = from.max(middle - half);
+        to = to.min(middle + half);
+    }
+    Span::new((from - 0.51).ceil() as i32, (to - 0.49).floor() as i32 + 1)
 }
 
 pub fn stroke_bounds(points: &[Point], width: f32) -> Bounds {
@@ -649,5 +677,59 @@ mod tests {
         assert!(target.at(3, 0).r > 240);
         assert!(target.at(3, 39).b > 240);
         assert_eq!(target.at(3, 20), target.at(30, 20));
+    }
+
+    /// Each pixel has to get what the nearest of the lines gives it, however the rows are gone through.
+    #[test]
+    fn a_stroke_is_as_dark_as_its_nearest_line() {
+        let mut seed: u32 = 11;
+        let mut next = |most: u32| {
+            seed = seed.wrapping_mul(1664525).wrapping_add(1013904223);
+            (seed >> 8) as f32 % (most * 16) as f32 / 16.0
+        };
+        for round in 0..60 {
+            let (mut target, clip) = canvas();
+            let count = 1 + round % 7;
+            let mut points: Vec<Point> = (0..count).map(|_| Point { x: next(60) - 10.0, y: next(60) - 10.0 }).collect();
+            if round % 3 == 0 {
+                // Level, steep, and of no length.
+                points.push(Point { x: next(40), y: points[0].y });
+                points.push(points[points.len() - 1]);
+                points.push(Point { x: points[points.len() - 1].x, y: next(40) });
+            }
+            let width = 0.4 + next(6);
+            draw_stroke(&mut target, &clip, &points, width, Color::WHITE);
+            for y in 0..40 {
+                for x in 0..40 {
+                    let (cx, cy) = (x as f32 + 0.5, y as f32 + 0.5);
+                    let far = |a: Point, b: Point| {
+                        let (dx, dy) = (b.x - a.x, b.y - a.y);
+                        let square = (dx * dx + dy * dy).max(1e-9);
+                        let t = (((cx - a.x) * dx + (cy - a.y) * dy) / square).max(0.0).min(1.0);
+                        ((cx - a.x - dx * t).powi(2) + (cy - a.y - dy * t).powi(2)).sqrt()
+                    };
+                    let nearest = points.windows(2).map(|p| far(p[0], p[1])).fold(far(points[0], points[0]), f32::min);
+                    let hoped = (width / 2.0 + 0.5 - nearest).max(0.0).min(1.0).min(width) * 255.0;
+                    let got = target.at(x, y).r as f32;
+                    assert!((got - hoped).abs() < 1.6, "{round}: {x}, {y} is {got} and not {hoped}");
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn what_a_box_hides_of_its_shadow_makes_no_difference() {
+        for (blur, radius) in [(3.0, 0.0), (8.0, 4.0), (24.0, 9.0)] {
+            let rect = Rect::new(9.5, 8.0, 21.0, 17.25);
+            let shadow = rect.offset(0.0, 3.0);
+            let draw = |hide: Option<Rect>| {
+                let (mut target, clip) = canvas();
+                target.clear(clip.bounds, rgb(0x80a0c0));
+                draw_shadow(&mut target, &clip, shadow, radius, blur, Color::BLACK, hide);
+                draw_box(&mut target, &clip, rect, radius, &Fill::Solid(Color::WHITE));
+                target
+            };
+            assert!(draw(None).data() == draw(Some(rect.grow(-0.3 * radius))).data(), "{blur}");
+        }
     }
 }
