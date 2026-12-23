@@ -384,6 +384,88 @@ fn a_click_in_a_list_that_glides_is_no_miss() {
     assert_eq!(r.state, pressed + 1);
 }
 
+#[test]
+fn what_a_person_scrolls_away_is_not_pressed() {
+    for by_key in [false, true] {
+        let mut r = show(0, long);
+        r.pointer_down(10.0, 10.0);
+        if by_key { press(&mut r, Key::PageDown) } else { r.wheel(45.0) }
+        r.finish_motion();
+        assert!(rect(&mut r, "0").1 < -20.0);
+        r.pointer_up(10.0, 10.0);
+        assert_eq!(r.state, 0);
+        // The next click is as any other.
+        r.click("3");
+        assert_eq!(r.state, 4);
+    }
+}
+
+/// A form as a newcomer writes it, where only the field has a key.
+struct Plain {
+    name: TextEdit,
+    notice: bool,
+    error: bool,
+    pressed: Vec<&'static str>,
+}
+
+fn plain(s: &Plain, _: &Cx) -> El<Plain> {
+    let button = |name: &'static str| el().h(20.0).child(text(name)).on_press(move |s: &mut Plain| s.pressed.push(name));
+    col().full()
+        .maybe(s.notice.then(|| el().h(50.0)))
+        .child(text_input(&s.name).key("name").h(20.0).on_edit(|s: &mut Plain| &mut s.name)
+            .on_blur(|s: &mut Plain| s.error = s.name.is_empty()))
+        .maybe(s.error.then(|| text("A name is needed").h(20.0)))
+        .child(button("Save"))
+        .child(button("Cancel"))
+}
+
+fn new_plain(notice: bool) -> Runtime<Plain> {
+    show(Plain { name: TextEdit::new(""), notice, error: false, pressed: Vec::new() }, plain)
+}
+
+#[test]
+fn a_button_that_comes_to_the_place_of_another_is_not_pressed() {
+    // The notice goes away while the button is down. Then nothing is under the pointer.
+    let mut r = new_plain(true);
+    r.pointer_down(10.0, 80.0);
+    r.state.notice = false;
+    r.touch();
+    r.frame(0.1);
+    r.pointer_up(10.0, 80.0);
+    assert_eq!(r.state.pressed, Vec::<&str>::new());
+}
+
+#[test]
+fn an_error_that_a_press_brings_up_presses_no_other_button() {
+    let mut r = new_plain(false);
+    r.click("name");
+    let (x, y) = r.find_text("Cancel").unwrap();
+    r.pointer_down(x, y);
+    r.pointer_up(x, y);
+    assert!(r.state.error);
+    press(&mut r, Key::Enter);
+    assert_eq!(r.state.pressed, Vec::<&str>::new());
+    // Now that the error is there, nothing moves.
+    let (x, y) = r.find_text("Cancel").unwrap();
+    r.pointer_down(x, y);
+    r.pointer_up(x, y);
+    assert_eq!(r.state.pressed, vec!["Cancel"]);
+}
+
+#[test]
+fn a_button_is_pressed_though_the_press_itself_changes_its_text() {
+    let mut r = show((TextEdit::new("7"), String::new(), 0), |s: &(TextEdit, String, u32), _: &Cx| {
+        col().full()
+            .child(text_input(&s.0).key("count").h(20.0).on_edit(|s: &mut (TextEdit, String, u32)| &mut s.0)
+                .on_blur(|s: &mut (TextEdit, String, u32)| s.1 = s.0.text().to_string()))
+            .child(el().h(20.0).child(text(&format!("Add {}", s.1))).on_press(|s: &mut (TextEdit, String, u32)| s.2 += 1))
+    });
+    r.click("count");
+    r.pointer_down(10.0, 30.0);
+    r.pointer_up(10.0, 30.0);
+    assert_eq!((r.state.1.as_str(), r.state.2), ("7", 1));
+}
+
 fn log(count: &u32, _: &Cx) -> El<u32> {
     col().full().child(col().key("list").h(50.0).scroll_to_end().children((0..*count).map(|i| el().key(&format!("{i}")).h(20.0))))
 }

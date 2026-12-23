@@ -99,6 +99,9 @@ struct Press {
     y: f32,
     button: Button,
     clicks: u32,
+    /// Whether it counts though the element went away from under the pointer. Not if a person scrolled it away, or if
+    /// another element can have its id by now.
+    counts_away: bool,
 }
 
 /// The last click, to tell whether the next is a double one.
@@ -206,6 +209,10 @@ impl<S> Runtime<S> {
         self.is_stale = false;
         // The state may need its frames again.
         self.ticks = self.on_frame.is_some();
+        // Without a key an element is known by its place, which is another's once something comes or goes above it.
+        if let Some(press) = &mut self.press {
+            press.counts_away &= find(&self.core.nodes, press.id).is_some_and(|i| self.core.nodes[i].style.key.is_some());
+        }
         for _ in 0..MOST_VIEWS {
             let cx = Cx {
                 width: self.core.width,
@@ -533,7 +540,7 @@ impl<S> Runtime<S> {
     /// Runs the `on_pointer` of what the pointer is on, and of what it left.
     fn tell_pointed(&mut self, x: f32, y: f32) {
         let now = self.core.above(self.core.hot, |n| n.takes_pointer).map(|i| self.core.nodes[i].id);
-        let none = Press { id: 0, x, y, button: Button::Left, clicks: 0 };
+        let none = Press { id: 0, x, y, button: Button::Left, clicks: 0, counts_away: false };
         if self.pointed != now {
             let left = self.pointed.and_then(|id| find(&self.core.nodes, id));
             self.pointed = now;
@@ -626,12 +633,21 @@ impl<S> Runtime<S> {
         let taker = self.core.above(hot, |n| {
             n.takes_pointer || (is_left && (n.can_press || n.can_drag || (n.is_field() && !n.is_off)))
                 || (button == Button::Right && n.has_menu)
-        }).map(|i| self.core.nodes[i].id);
+        }).map(|i| (self.core.nodes[i].id, dump::name(&self.core, i)));
         // An `on_blur` may change the state, and the handlers of the old view don't fit the new one.
         self.settle();
-        if let Some(i) = taker.and_then(|id| find(&self.core.nodes, id)) {
+        let mut found = None;
+        if let Some((id, name)) = taker {
+            // An error that it shows above two buttons without keys puts Save in the place of Cancel. Then neither is
+            // pressed.
+            found = find(&self.core.nodes, id).filter(|i| !self.is_another(*i, &name));
+            if found.is_none() && self.core.focus == Some(id) {
+                self.core.focus = None;
+            }
+        }
+        if let Some(i) = found {
             let id = self.core.nodes[i].id;
-            let press = Press { id, x, y, button, clicks };
+            let press = Press { id, x, y, button, clicks, counts_away: true };
             self.press = Some(press);
             if is_left {
                 self.core.pressed = Some(id);
@@ -664,6 +680,14 @@ impl<S> Runtime<S> {
         self.show();
     }
 
+    /// Whether this isn't the element that had this name before the view ran, but one that came to its place.
+    fn is_another(&self, i: usize, name: &str) -> bool {
+        let nodes = &self.core.nodes;
+        nodes[i].style.key.is_none()
+            && dump::name(&self.core, i) != name
+            && (0..nodes.len()).any(|n| nodes[n].is_button && dump::name(&self.core, n) == name)
+    }
+
     pub fn button_up(&mut self, button: Button, x: f32, y: f32) {
         if !self.press.is_some_and(|press| press.button == button) {
             return;
@@ -678,7 +702,10 @@ impl<S> Runtime<S> {
         if let Some(i) = find(&self.core.nodes, press.id) {
             let is_over = self.core.hot.is_some_and(|hot| is_within(&self.core.nodes, i, hot));
             // In a list that still glides, what was pressed can be gone from under a pointer that didn't move.
-            let is_left_behind = (x - press.x).abs() < 4.0 && (y - press.y).abs() < 4.0 && is_within(&self.core.nodes, self.core.ground(), i);
+            let is_left_behind = press.counts_away
+                && (x - press.x).abs() < 4.0
+                && (y - press.y).abs() < 4.0
+                && is_within(&self.core.nodes, self.core.ground(), i);
             if button == Button::Left {
                 self.drag(i, Phase::End, x, y, x - press.x, y - press.y);
             }
@@ -719,8 +746,18 @@ impl<S> Runtime<S> {
             let node = &self.core.nodes[i];
             at = if node.style.modal || node.is_floating() { None } else { node.parent };
         }
+        if at.is_some() {
+            self.note_scrolled();
+        }
         self.settle();
         self.show();
+    }
+
+    /// A person scrolled. Whoever does that with a button down has seen that something else is under the pointer now.
+    fn note_scrolled(&mut self) {
+        if let Some(press) = &mut self.press {
+            press.counts_away = false;
+        }
     }
 
     /// Runs the `on_dismiss` of what is on top, if the pointer isn't on it. That uses up the click.
@@ -1065,6 +1102,7 @@ impl<S> Runtime<S> {
                     let height = self.core.shown[i].map_or(0.0, |s| s.rect.h);
                     let step = (height * page).max(40.0);
                     self.core.scroll_by(i, if is_back { -step } else { step });
+                    self.note_scrolled();
                 }
             }
             _ => {}
