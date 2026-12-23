@@ -19,12 +19,11 @@ pub fn dialog<S: 'static, F: Fn(&mut S) + 'static>(
     let panel = col().key(key).role("dialog").label(title).w((cx.width - 32.0).min(400.0)).p(22.0).gap(10.0)
         .radius(radius::DIALOG).fill(t.raised).border(1.0, t.border).shadow(16.0, 48.0, t.shadow)
         .enter(0.0, 12.0, motion::SNAPPY)
-        .modal()
         .on_dismiss(close)
         .child(text(title).font(type_::TITLE).wrap())
         .child(body)
         .child(row().pt(10.0).gap(8.0).justify(brille::Justify::End).children(actions));
-    row().key(&format!("{key}/scrim")).cover().center().fill(t.scrim).enter(0.0, 0.0, motion::QUICK).child(panel)
+    row().key(&format!("{key}/scrim")).cover().center().modal().fill(t.scrim).enter(0.0, 0.0, motion::QUICK).child(panel)
 }
 
 /// Says briefly that something happened, at the bottom of the window. Add it to the root, after everything else.

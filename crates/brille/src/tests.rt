@@ -735,3 +735,164 @@ fn a_field_hears_that_the_focus_left_it() {
     r.frame(0.02);
     assert_eq!((r.state.log.len(), r.state.kept.as_str()), (1, "8"));
 }
+
+// ---- Handlers that change the view
+
+struct Steps {
+    is_open: bool,
+    heard: Vec<&'static str>,
+}
+
+/// A panel above a tile that goes away on a click or a key, while the event is still under way.
+fn steps(s: &Steps, _: &Cx) -> El<Steps> {
+    fn close(s: &mut Steps, tx: &mut Tx) {
+        s.is_open = false;
+        tx.focus("tile");
+    }
+    let panel = s.is_open.then(|| {
+        col().child(el().size(5.0, 15.0)).child(el().size(5.0, 5.0)).child(
+            el().key("deep").size(20.0, 5.0).focusable(true).autofocus().on_key(|s: &mut Steps, _, tx: &mut Tx| {
+                close(s, tx);
+                false
+            }),
+        )
+    });
+    col().full().on_key(|s: &mut Steps, _, _: &mut Tx| {
+        s.heard.push("root");
+        true
+    }).maybe(panel)
+        .child(el().key("tile").size(100.0, 40.0).focusable(true)
+            .on_pointer(|s: &mut Steps, p: Pointer, tx: &mut Tx| {
+                if p.act == Act::Up || p.act == Act::Down && p.button == Button::Right {
+                    close(s, tx);
+                }
+            })
+            .on_menu(|s: &mut Steps, _, _| s.heard.push("menu"))
+            .on_press(|s: &mut Steps| s.heard.push("tile")))
+        .child(el()).child(el()).child(el())
+        .child(el().key("delete").size(100.0, 20.0).on_press(|s: &mut Steps| s.heard.push("delete")))
+}
+
+#[test]
+fn an_event_reaches_what_it_was_meant_for_though_the_view_changes() {
+    let new = || show(Steps { is_open: true, heard: Vec::new() }, steps);
+    let mut r = new();
+    press(&mut r, Key::Char('q'));
+    assert_eq!((r.focused().as_deref(), &r.state.heard[..]), (Some("tile"), &["root"][..]));
+
+    let mut r = new();
+    let (x, y) = r.find("tile").unwrap();
+    r.button_down(Button::Right, x, y);
+    assert_eq!(r.state.heard, ["menu"]);
+
+    let mut r = new();
+    let place = r.rect("tile").unwrap();
+    // Once the panel is gone, the last button is where this part of the tile was.
+    r.pointer_down(50.0, place.y + 25.0);
+    r.pointer_up(50.0, place.y + 25.0);
+    assert_eq!(r.state.heard, ["tile"]);
+}
+
+#[test]
+fn what_a_double_click_selects_stays_selected() {
+    let mut r = show(TextEdit::new("alpha beta gamma"), |s, _| {
+        col().full().child(text_input(s).key("f").on_edit(|s: &mut TextEdit| s))
+    });
+    let x = Fonts::new().width(type_::BODY, "alpha be");
+    for wanted in ["", "beta", "alpha beta gamma"] {
+        r.pointer_down(x, 10.0);
+        r.pointer_up(x, 10.0);
+        assert_eq!(r.state.selected(), wanted);
+    }
+}
+
+#[test]
+fn showing_a_row_while_the_list_still_moves_ends_at_the_row() {
+    for wait in [0.0, 0.016, 0.05, 0.1, 0.3] {
+        let mut r = show(99, |_: &usize, _| {
+            col().full().on_key(|s: &mut usize, _, tx: &mut Tx| {
+                *s += 1;
+                tx.reveal(&format!("{s}"));
+                true
+            }).child(col().h(100.0).scroll().children((0..200).map(|i| el().key(&format!("{i}")).size(50.0, 30.0))))
+        });
+        r.frame(0.0);
+        press(&mut r, Key::Down);
+        r.frame(wait);
+        press(&mut r, Key::Down);
+        r.finish_motion();
+        let row = r.rect("101").unwrap();
+        assert!(row.y >= 0.0 && row.bottom() <= 100.0, "{wait}: {row:?}");
+    }
+}
+
+// ---- What a dialog keeps to itself
+
+#[derive(Default)]
+struct Layers {
+    rows: usize,
+    is_menu_open: bool,
+    behind: u32,
+    inside: u32,
+    closed: u32,
+}
+
+/// A dialog with rows that go away when pressed, and with a menu of its own, over a page that wants every key.
+fn layers(s: &Layers, _: &Cx) -> El<Layers> {
+    let rows = (0..s.rows).map(|i| el().key(&format!("row{i}")).size(30.0, 10.0).on_press(|s: &mut Layers| s.rows -= 1));
+    let menu = s.is_menu_open.then(|| {
+        col().key("menu").modal().on_dismiss(|s: &mut Layers| s.is_menu_open = false).child(el().key("item").size(9.0, 9.0).focusable(true))
+    });
+    let page = col().full().on_paste(|s: &mut Layers, _, _| s.behind += 1).on_key(|s: &mut Layers, _, _: &mut Tx| {
+        s.behind += 1;
+        true
+    });
+    if s.closed > 0 {
+        return page;
+    }
+    page.child(col().key("dialog").cover().modal().on_dismiss(|s: &mut Layers| s.closed += 1).on_key(|s: &mut Layers, _, _: &mut Tx| {
+        s.inside += 1;
+        false
+    }).children(rows).child(el().key("more").size(30.0, 10.0).on_press(|s: &mut Layers| s.is_menu_open = true)).maybe(menu))
+}
+
+#[test]
+fn a_dialog_keeps_the_focus_and_the_keys() {
+    let mut r = show(Layers { rows: 2, ..Layers::default() }, layers);
+    r.click("row1");
+    assert_eq!(r.focused().as_deref(), Some("row0"));
+    press(&mut r, Key::Delete);
+    r.paste("text");
+    assert_eq!((r.state.inside, r.state.behind), (1, 0));
+}
+
+#[test]
+fn escape_closes_what_is_on_top_and_the_focus_goes_back() {
+    let mut r = show(Layers { rows: 1, ..Layers::default() }, layers);
+    r.click("more");
+    assert_eq!(r.focused().as_deref(), Some("item"));
+    press(&mut r, Key::Escape);
+    assert_eq!((r.focused().as_deref(), r.state.is_menu_open, r.state.closed), (Some("more"), false, 0));
+    press(&mut r, Key::Escape);
+    assert_eq!((r.state.closed, r.state.behind), (1, 0));
+    press(&mut r, Key::Escape);
+    assert_eq!(r.state.behind, 1);
+}
+
+#[test]
+fn the_caret_blinks_as_calmly_after_days() {
+    for hours in [1.0, 12.0, 80.0] {
+        let mut r = show(TextEdit::new("hi"), |s, _| {
+            col().full().child(text_input(s).key("f").autofocus().on_edit(|s: &mut TextEdit| s))
+        });
+        r.frame(hours * 3600.0);
+        let (mut wakes, mut passed) = (0, 0.0);
+        while passed < 10.0 && wakes < 1000 {
+            let wait = r.frame(0.0).wake_in.unwrap();
+            r.frame(wait + 0.0001);
+            passed += wait;
+            wakes += 1;
+        }
+        assert!(wakes < 25, "{hours} hours: {wakes}");
+    }
+}

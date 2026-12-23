@@ -130,8 +130,7 @@ impl<S> App<S> {
                 match x11::run(app) {
                     Ok(()) => 0,
                     Err(message) => {
-                        eprintln!("can't open a window: {message}");
-                        eprintln!("to run without one, use --snap FILE, --tree or --script FILE");
+                        eprintln!("{message}");
                         1
                     }
                 }

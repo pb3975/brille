@@ -65,21 +65,22 @@ pub struct Core {
     pub height: f32,
     pub scale: f32,
     pub theme: Theme,
-    pub time: f32,
+    /// Seconds since the app started. An `f32` couldn't count milliseconds after some hours.
+    pub time: f64,
     stamp: u64,
 
     pub pointer: Option<(f32, f32)>,
     /// The node under the pointer.
     pub hot: Option<usize>,
-    rested: f32,
+    rested: f64,
     pub pressed: Option<u64>,
     pub focus: Option<u64>,
     /// Whether to draw the focus: after a key, but not after a click.
     pub shows_focus: bool,
-    /// The element that holds the focus while it is shown, and what had it before.
-    modal: Option<(u64, Option<u64>)>,
+    /// The elements that hold the focus while they are shown, each with what had it before. The last one has it now.
+    modals: Vec<(u64, Option<u64>)>,
     /// When the caret last moved. It doesn't blink right after.
-    pub touched: f32,
+    pub touched: f64,
     /// The elements with `autofocus` in the last view, which have had their turn.
     seen: Vec<u64>,
     /// What just got the focus, and is to be scrolled to once it is known where it is.
@@ -135,6 +136,11 @@ pub fn hidden_at(field: &Field, at: usize) -> usize {
     }
 }
 
+/// Seconds between two times.
+fn since(then: f64, now: f64) -> f32 {
+    (now - then) as f32
+}
+
 impl Core {
     pub fn new(width: f32, height: f32, scale: f32, is_dark: bool, fonts: Rc<Fonts>) -> Core {
         let theme = theme(is_dark);
@@ -154,7 +160,7 @@ impl Core {
             pressed: None,
             focus: None,
             shows_focus: false,
-            modal: None,
+            modals: Vec::new(),
             touched: 0.0,
             seen: Vec::new(),
             reveals: None,
@@ -314,21 +320,21 @@ impl Core {
 
     fn settle_focus(&mut self) {
         let modal = (0..self.nodes.len()).rev().find(|i| self.nodes[*i].style.modal);
-        match (modal, self.modal) {
-            (Some(i), old) if old.map(|m| m.0) != Some(self.nodes[i].id) => {
-                let before = match old {
-                    Some((_, before)) => before,
-                    None => self.focus,
-                };
-                self.modal = Some((self.nodes[i].id, before));
+        // What is gone gives the focus back, as a menu does to the dialog that it was in.
+        while let Some((id, before)) = self.modals.last().copied() {
+            if find(&self.nodes, id).is_some_and(|i| self.nodes[i].style.modal) {
+                break;
+            }
+            self.modals.pop();
+            self.focus = before;
+        }
+        if let Some(i) = modal {
+            let id = self.nodes[i].id;
+            if self.modals.last().map(|m| m.0) != Some(id) {
+                self.modals.push((id, self.focus));
                 let first = (i..self.nodes[i].end).find(|n| self.nodes[*n].can_focus());
                 self.focus = first.map(|n| self.nodes[n].id);
             }
-            (None, Some((_, before))) => {
-                self.modal = None;
-                self.focus = before;
-            }
-            _ => {}
         }
         for i in 0..self.nodes.len() {
             let node = &self.nodes[i];
@@ -344,6 +350,10 @@ impl Core {
                 self.focus = None;
             }
         }
+        // A dialog keeps the focus, even when what had it is gone.
+        if let (None, Some(i)) = (self.focus, modal) {
+            self.focus = (i..self.nodes[i].end).find(|n| self.nodes[*n].can_focus()).map(|n| self.nodes[n].id);
+        }
         self.seen = self.nodes.iter().filter(|n| n.style.autofocus).map(|n| n.id).collect();
     }
 
@@ -355,7 +365,7 @@ impl Core {
 
     /// Moves everything on by `dt` seconds. It gives whether anything still moves.
     pub fn step(&mut self, dt: f32) -> bool {
-        self.time += dt;
+        self.time += dt as f64;
         let mut is_moving = false;
         for i in 0..self.nodes.len() {
             let node = &self.nodes[i];
@@ -393,11 +403,11 @@ impl Core {
     pub fn wake_in(&self) -> Option<f32> {
         let mut soonest: Option<f32> = None;
         if self.focused_field().is_some() {
-            let phase = (self.time - self.touched) % BLINK;
+            let phase = ((self.time - self.touched) % BLINK as f64) as f32;
             soonest = Some((BLINK - phase).max(0.001));
         }
-        if self.help().is_some() && self.time - self.rested < HELP_DELAY {
-            let left = (HELP_DELAY - (self.time - self.rested)).max(0.001);
+        if self.help().is_some() && since(self.rested, self.time) < HELP_DELAY {
+            let left = (HELP_DELAY - since(self.rested, self.time)).max(0.001);
             soonest = Some(soonest.map_or(left, |s| s.min(left)));
         }
         soonest
@@ -485,21 +495,29 @@ impl Core {
         let Some(shown) = self.shown[i] else {
             return;
         };
+        // Where it will be once all that scrolls has arrived.
+        let (mut top, mut bottom) = (shown.rect.y, shown.rect.bottom());
         let mut from = self.nodes[i].parent;
         while let Some(outer) = self.above(from, |n| n.style.scroll) {
             if let Some(view) = self.shown[outer] {
-                // It may be on its way already.
-                let ahead = self.kept.get(&self.nodes[outer].id).map_or(0.0, |k| k.scroll.target - k.scroll.value);
-                let above = view.rect.y + 8.0 - shown.rect.y + ahead;
-                let below = shown.rect.bottom() - view.rect.bottom() + 8.0 - ahead;
+                let left = self.left_to_scroll(outer);
+                let above = view.rect.y + 8.0 - (top - left);
+                let below = (bottom - left) - view.rect.bottom() + 8.0;
                 if above > 0.0 {
                     self.scroll_by(outer, -above);
                 } else if below > 0.0 {
                     self.scroll_by(outer, below);
                 }
+                let left = self.left_to_scroll(outer);
+                top -= left;
+                bottom -= left;
             }
             from = self.nodes[outer].parent;
         }
+    }
+
+    fn left_to_scroll(&self, i: usize) -> f32 {
+        self.kept.get(&self.nodes[i].id).map_or(0.0, |kept| kept.scroll.target - kept.scroll.value)
     }
 
     // ---- The focus
@@ -521,13 +539,8 @@ impl Core {
 
     /// Moves the focus to the next node that takes it, or the one before.
     pub fn move_focus(&mut self, back: bool) {
-        let (from, to) = match self.modal {
-            Some((id, _)) => match find(&self.nodes, id) {
-                Some(i) => (i, self.nodes[i].end),
-                None => (0, self.nodes.len()),
-            },
-            None => (0, self.nodes.len()),
-        };
+        let from = self.ground();
+        let to = self.nodes[from].end;
         let stops: Vec<usize> = (from..to).filter(|i| self.nodes[*i].can_focus()).collect();
         if stops.is_empty() {
             return;
@@ -543,8 +556,13 @@ impl Core {
         self.reveal(stops[next]);
     }
 
+    /// Where keys go when nothing has the focus: to what holds it, or else to the root.
+    pub fn ground(&self) -> usize {
+        self.modals.last().and_then(|(id, _)| find(&self.nodes, *id)).unwrap_or(0)
+    }
+
     pub fn is_modal(&self) -> bool {
-        self.modal.is_some()
+        !self.modals.is_empty()
     }
 
     // ---- Showing
@@ -806,7 +824,7 @@ impl Core {
         } else {
             self.push_glyphs(font, &shown, left, top, color.fade(opacity), clip, out);
         }
-        let is_lit = (self.time - self.touched) % (BLINK * 2.0) < BLINK;
+        let is_lit = ((self.time - self.touched) % ((BLINK * 2.0) as f64)) < (BLINK as f64);
         if is_focused && is_lit {
             let thick = (1.5 * scale).round().max(1.0);
             let x = (at(field.caret) * scale).round();
@@ -830,7 +848,7 @@ impl Core {
     }
 
     fn show_help(&self, out: &mut Output) {
-        if self.pressed.is_some() || self.time - self.rested < HELP_DELAY {
+        if self.pressed.is_some() || since(self.rested, self.time) < HELP_DELAY {
             return;
         }
         let Some(i) = self.help() else {

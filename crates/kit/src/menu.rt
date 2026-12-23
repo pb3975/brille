@@ -17,7 +17,7 @@ fn popup<S: 'static>(
 ) -> El<S> {
     let t = cx.theme;
     let count = rows.len();
-    let mut list = col().key(&format!("{key}/list")).role(role).p(5.0).min_w(180.0).max_h(300.0).scroll()
+    let mut list = col().key(&format!("{key}/list")).role(role).p(5.0).min_w(180.0).max_h((cx.height - 12.0).max(44.0).min(300.0)).scroll()
         .radius(radius::CARD - 2.0).fill(t.raised).border(1.0, t.border).shadow(8.0, 28.0, t.shadow)
         .anchored(key, Side::Below, align, 6.0)
         .enter(0.0, -6.0, motion::QUICK)

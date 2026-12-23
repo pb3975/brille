@@ -501,7 +501,8 @@ impl<S> El<S> {
         self
     }
 
-    /// Keeps the focus within it while it is shown.
+    /// Keeps the focus within it while it is shown, and gives it back afterwards. Keys and what is pasted stay within it
+    /// too, so what is behind it hears nothing of them.
     pub fn modal(mut self) -> Self {
         self.style.modal = true;
         self.style.block = true;
@@ -556,7 +557,8 @@ impl<S> El<S> {
         self
     }
 
-    /// Runs when the button goes down on it, for each move until it comes up, and then.
+    /// Runs when the button goes down on it, for each move until it comes up, and then. If the element goes away before
+    /// that, it hears no end.
     pub fn on_drag<F: Fn(&mut S, Drag) + 'static>(mut self, run: F) -> Self {
         self.on.drag = Some(Rc::new(run));
         self
@@ -569,7 +571,8 @@ impl<S> El<S> {
         self
     }
 
-    /// Runs when the pointer comes and goes.
+    /// Runs when the pointer comes and goes. An element that goes away hears nothing more, so what you keep about it
+    /// has to go where you remove it.
     pub fn on_hover<F: Fn(&mut S, bool) + 'static>(mut self, run: F) -> Self {
         self.on.hover = Some(Rc::new(run));
         self
@@ -596,7 +599,7 @@ impl<S> El<S> {
         self
     }
 
-    /// Runs on Escape, or on a click outside it.
+    /// Runs on Escape, or on a click outside it. The one on top comes first, and what is behind it hears neither.
     pub fn on_dismiss<F: Fn(&mut S) + 'static>(self, run: F) -> Self
     where
         S: 'static,
@@ -611,7 +614,8 @@ impl<S> El<S> {
     }
 
     /// Runs for all that the pointer does on it, with any button: for a canvas. While a button is down, moves go on
-    /// outside it. An element inside it that takes the click has it instead.
+    /// outside it. An element inside it that takes the click has it instead. If the element goes away while a button is
+    /// down, it hears no end.
     pub fn on_pointer<F: Fn(&mut S, Pointer, &mut Tx) + 'static>(mut self, run: F) -> Self {
         self.on.pointer = Some(Rc::new(run));
         self

@@ -84,6 +84,7 @@ struct Window {
     copied: Option<String>,
     /// The keys that are down, by their numbers, and what each meant when it went down.
     held: Vec<(u8, Key)>,
+    layout_event: Option<u8>,
     net_name: u32,
     is_closed: bool,
 }
@@ -140,23 +141,26 @@ fn read_keyboard(connection: &mut Connection) -> Result<Keyboard, String> {
 
 /// Asks the display to repeat a key that is held by its presses alone. Otherwise each comes with a release, and a game
 /// would think that the key came up.
-fn repeat_without_release(connection: &mut Connection) -> Result<(), String> {
+fn repeat_without_release(connection: &mut Connection) -> Result<Option<u8>, String> {
     let name = b"XKEYBOARD";
     let extension = connection.ask(Request::new(QUERY_EXTENSION, 0).short(name.len() as u16).short(0).data(name))?;
     if extension.byte(8) == 0 {
-        return Ok(());
+        return Ok(None);
     }
-    let opcode = extension.byte(9);
+    let (opcode, event) = (extension.byte(9), extension.byte(10));
     // Version 1.0 for the core keyboard.
     if connection.ask(Request::new(opcode, 0).short(1).short(0))?.byte(1) == 0 {
-        return Ok(());
+        return Ok(None);
     }
     let mut flags = Request::new(opcode, 21).short(0x100).short(0).long(1).long(1);
     for _ in 0..3 {
         flags = flags.long(0);
     }
     connection.ask(flags)?;
-    Ok(())
+    // Having used XKEYBOARD, this client hears of a new layout only by the extension's own events.
+    let all: u16 = 0xff;
+    connection.send(Request::new(opcode, 1).short(0x100).short(3).short(0).short(3).short(all).short(all));
+    Ok(Some(event))
 }
 
 /// Each cursor's place in the font of them.
@@ -207,7 +211,7 @@ impl Window {
         };
         let net_name = atom(&mut connection, "_NET_WM_NAME")?;
         let keyboard = read_keyboard(&mut connection)?;
-        repeat_without_release(&mut connection)?;
+        let layout_event = repeat_without_release(&mut connection)?;
 
         let pixels = |points: f32| (points * scale).round().max(1.0).min(16384.0) as u32;
         let (width, height) = (pixels(size.0), pixels(size.1));
@@ -252,6 +256,7 @@ impl Window {
             height,
             copied: None,
             held: Vec::new(),
+            layout_event,
             net_name,
             is_closed: false,
         };
@@ -360,8 +365,9 @@ impl Window {
                 continue;
             }
             if event.long(20) != 0 {
-                let text = self.read_clipboard()?;
-                runtime.paste(&text);
+                if let Some(text) = self.read_clipboard()? {
+                    runtime.paste(&text);
+                }
             }
             break;
         }
@@ -380,15 +386,18 @@ impl Window {
         );
     }
 
-    fn read_clipboard(&mut self) -> Result<String, String> {
+    fn read_clipboard(&mut self) -> Result<Option<String>, String> {
         // It is deleted once read. A text of a megabyte is as long as this goes.
         let request = Request::new(GET_PROPERTY, 1).long(self.id).long(self.atoms.pasted).long(0).long(0).long(1 << 18);
         let reply = self.connection.ask(request)?;
-        if reply.long(8) != self.atoms.utf8 {
-            return Ok(String::new());
-        }
+        let kind = reply.long(8);
         let length = reply.long(16) as usize;
-        Ok(String::from_utf8_lossy(reply.bytes.get(32..32 + length).unwrap_or(&[])).to_string())
+        let bytes = reply.bytes.get(32..32 + length).unwrap_or(&[]);
+        if kind == STRING {
+            // Latin-1, by the rules.
+            return Ok(Some(bytes.iter().map(|b| *b as char).collect()));
+        }
+        Ok((kind == self.atoms.utf8).then(|| String::from_utf8_lossy(bytes).to_string()))
     }
 
     /// Gives another app what this one copied.
@@ -485,6 +494,7 @@ impl Window {
                 self.is_closed = true;
             }
             MAPPING => self.keyboard = read_keyboard(&mut self.connection)?,
+            kind if Some(kind) == self.layout_event => self.keyboard = read_keyboard(&mut self.connection)?,
             _ => {}
         }
         // At once, since the next event may be a paste.
@@ -510,7 +520,8 @@ fn until_due(drawn: Option<Instant>) -> f32 {
 pub fn run<S>(app: App<S>) -> Result<(), String> {
     let App { title, size, least, state, view, timer, is_dark, fonts, on_frame, on_close, opened, .. } = app;
     let ground = super::super::tok::theme(is_dark).bg.pack() & 0xffffff;
-    let mut window = Window::open(&title, size, least, ground)?;
+    let mut window = Window::open(&title, size, least, ground)
+        .map_err(|e| format!("can't open a window: {e}\nto run without one, use --snap FILE, --tree or --script FILE"))?;
     if let Some(title) = opened {
         window.set_title(&title);
     }
@@ -525,6 +536,7 @@ pub fn run<S>(app: App<S>) -> Result<(), String> {
     let mut wait: Option<f32> = Some(0.0);
     let mut is_mapped = false;
     let mut drawn: Option<Instant> = None;
+    let mut ticked: Option<Instant> = None;
     loop {
         window.connection.wait(wait)?;
 
@@ -532,7 +544,14 @@ pub fn run<S>(app: App<S>) -> Result<(), String> {
         let now = Instant::now();
         let dt = now.duration_since(last).as_secs_f32();
         last = now;
-        runtime.frame(dt);
+        let tick = if until_due(ticked) == 0.0 {
+            let tick = ticked.map_or(dt, |at| now.duration_since(at).as_secs_f32());
+            ticked = Some(now);
+            Some(tick)
+        } else {
+            None
+        };
+        runtime.advance(dt, tick);
         if let (Some(left), Some(timer)) = (until_timer, &timer) {
             let left = left - dt;
             until_timer = Some(left);
@@ -585,7 +604,7 @@ pub fn run<S>(app: App<S>) -> Result<(), String> {
                     window.put(&runtime, area);
                 }
                 window.connection.fence();
-                drawn = Some(Instant::now());
+                drawn = Some(now);
             }
         } else if !exposed.is_empty() {
             // These pixels were lost, so they are drawn again with the next frame.
@@ -594,7 +613,7 @@ pub fn run<S>(app: App<S>) -> Result<(), String> {
 
         wait = if pulse.is_moving || !is_due {
             // If the server is what this waits for, its answer ends the wait sooner.
-            Some(if window.connection.fences > 0 { FRAME } else { until_due(drawn).max(0.001) })
+            Some(if window.connection.fences > 0 { FRAME } else { until_due(drawn).max(until_due(ticked)).max(0.001) })
         } else {
             match (pulse.wake_in, until_timer) {
                 (Some(a), Some(b)) => Some(a.min(b.max(0.0))),

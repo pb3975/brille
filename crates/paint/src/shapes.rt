@@ -57,7 +57,7 @@ impl Round {
             self.hx - 0.5
         };
         // A pixel's center is half a pixel from its left edge.
-        Span::new((self.cx - half - 0.5).ceil() as i32, (self.cx + half - 0.5).floor() as i32 + 1)
+        Span::new((self.cx - half - 0.5).ceil() as i32, ((self.cx + half - 0.5).floor() as i32).saturating_add(1))
     }
 }
 
@@ -174,70 +174,10 @@ fn cumulative(x: f32) -> f32 {
     if x < 0.0 { rest } else { 1.0 - rest }
 }
 
-/// How strong a blurred box is at some distance from its middle. It is the same on all four sides.
-struct Blurred {
-    round: Round,
-    /// Turns points into standard deviations, for `cumulative`.
-    scale: f32,
-    reach: f32,
-    /// Up to this distance across from the middle, a row is as strong as it is there.
-    flat: f32,
-    /// `at` gives the strength at `flat` and at each of these steps beyond it.
-    step: f32,
-    count: usize,
-}
-
-impl Blurred {
-    /// The strengths of the row that is `down` from the middle.
-    ///
-    /// A blurred box is a product of two curves, but for its corners. For those, a row takes the average of the
-    /// box's width at a few heights nearby, as weighted by the curve.
-    fn at(&self, down: f32) -> Vec<f32> {
-        const SLICES: usize = 8;
-        let round = &self.round;
-        let mut levels = vec![0.0; self.count];
-        let top = (-round.hy).max(down - self.reach);
-        let bottom = round.hy.min(down + self.reach);
-        if bottom <= top {
-            return levels;
-        }
-        let share = |from: f32, to: f32| cumulative((to - down) * self.scale) - cumulative((from - down) * self.scale);
-        // Between the corners, one slice is enough.
-        let straight = round.hy - round.radius;
-        let (from, to) = (top.max(-straight), bottom.min(straight));
-        let mut slices = [(0.0, 0.0); 2 * SLICES + 1];
-        if to > from {
-            slices[0] = (share(from, to), round.hx);
-        }
-        for (side, (from, to)) in [(top, bottom.min(-straight)), (top.max(straight), bottom)].into_iter().enumerate() {
-            let step = (to - from) / SLICES as f32;
-            if step <= 0.0 {
-                continue;
-            }
-            for i in 0..SLICES {
-                let from = from + step * i as f32;
-                let high = (from + step / 2.0).abs() - straight;
-                let half = round.hx - round.radius + (round.radius * round.radius - high * high).max(0.0).sqrt();
-                slices[1 + side * SLICES + i] = (share(from, from + step), half);
-            }
-        }
-        for (share, half) in slices {
-            if share > 0.0002 {
-                for (i, level) in levels.iter_mut().enumerate() {
-                    let away = self.flat + self.step * i as f32;
-                    *level += share * (cumulative((half - away) * self.scale) - cumulative((-half - away) * self.scale));
-                }
-            }
-        }
-        levels
-    }
-}
-
-/// The shadow of a box, as if blurred. `blur` is twice the bell curve's standard deviation, as in CSS. `hide` is what
-/// will be drawn over, if anything.
+/// The shadow of a box, as if blurred. `blur` is twice the bell curve's standard deviation, as in CSS.
 ///
-/// What is blurred is smooth, so it is worked out only at some points, a fraction of the blur apart, and the pixels
-/// take what is between them.
+/// A blurred box is a product of two curves, but for its corners. For those, each row takes the average of the
+/// box's width at a few heights nearby, as weighted by the curve. `hide` is what will be drawn over, if anything.
 pub fn draw_shadow(target: &mut Pixmap, clip: &Clip, rect: Rect, radius: f32, blur: f32, color: Color, hide: Option<Rect>) {
     let sigma = (blur / 2.0).max(0.3);
     let reach = sigma * 3.0;
@@ -246,8 +186,8 @@ pub fn draw_shadow(target: &mut Pixmap, clip: &Clip, rect: Rect, radius: f32, bl
         return;
     }
     let round = Round::new(rect, radius);
-    let (cx, cy) = (round.cx, round.cy);
     let corners = corners(clip);
+    let scale = 1.0 / (sigma * 1.4142135);
     let covered = match hide {
         Some(under) => Bounds::new(
             (under.x + 1.0).ceil() as i32,
@@ -258,51 +198,83 @@ pub fn draw_shadow(target: &mut Pixmap, clip: &Clip, rect: Rect, radius: f32, bl
         None => Bounds::new(0, 0, 0, 0),
     };
 
-    let step = (sigma / 6.0).max((sigma / 3.0).min(0.5));
-    let flat = (round.hx - round.radius - reach).max(0.0);
-    let flat_down = (round.hy - round.radius - reach).max(0.0);
-    let count = ((round.hx + reach - flat) / step).ceil() as usize + 2;
-    let blurred = Blurred { scale: 1.0 / (sigma * 1.4142135), reach, flat, step, count, round };
-    // The rows at two steps, between which the current one is.
-    let mut rows: [(i32, Vec<f32>); 2] = [(-1, Vec::new()), (-1, Vec::new())];
-    let mut levels = vec![0.0; count];
-    let per_step = 1.0 / step;
-
+    let count = (area.x.to - area.x.from) as usize;
+    let mut levels: Vec<f32> = vec![0.0; count];
+    const SAMPLES: usize = 8;
+    // Each sample is a slice of the box, with its share of the curve and half its width.
+    let mut last: ([(f32, f32); SAMPLES], Span) = ([(0.0, 0.0); SAMPLES], Span::new(0, 0));
     for y in area.y.from..area.y.to {
         let center = y as f32 + 0.5;
-        let down = ((center - cy).abs() - flat_down).max(0.0) * per_step;
-        let first = down as i32;
-        // The last row's first may be this one's second, or the other way round.
-        if rows[0].0 == first + 1 || rows[1].0 == first {
-            rows.swap(0, 1);
+        // From the row's center.
+        let top = (round.cy - round.hy - center).max(-reach);
+        let bottom = (round.cy + round.hy - center).min(reach);
+        if bottom <= top {
+            continue;
         }
-        for (i, wanted) in [first, first + 1].into_iter().enumerate() {
-            if rows[i].0 != wanted {
-                rows[i] = (wanted, blurred.at(flat_down + step * wanted as f32));
+        let step = (bottom - top) / SAMPLES as f32;
+        let mut samples = [(0.0, 0.0); SAMPLES];
+        // Between the corners, all of them are as wide as the box.
+        let is_middle = (center - round.cy).abs() + reach < round.hy - round.radius;
+        let mut before = cumulative(top * scale);
+        for i in if is_middle { SAMPLES - 1 } else { 0 }..SAMPLES {
+            let from = top + step * i as f32;
+            let upto = cumulative((from + step) * scale);
+            let share = upto - before;
+            before = upto;
+            let qy = (center + from + step / 2.0 - round.cy).abs() - round.hy + round.radius;
+            let half = if qy > 0.0 {
+                round.hx - round.radius + (round.radius * round.radius - qy * qy).max(0.0).sqrt()
+            } else {
+                round.hx
+            };
+            // Slices as wide as the one before go with it, and leave it empty.
+            samples[i] = (share, half);
+            if i > 0 && samples[i - 1].1 == half {
+                samples[i].0 += samples[i - 1].0;
+                samples[i - 1].0 = 0.0;
             }
         }
-        let part = down - first as f32;
-        for (level, (a, b)) in levels.iter_mut().zip(rows[0].1.iter().zip(rows[1].1.iter())) {
-            *level = a + (b - a) * part;
+
+        // What is hidden isn't computed. The rows between the corners are all the same.
+        let skip = if covered.y.contains(y) { covered.x.clip(area.x) } else { Span::new(0, 0) };
+        let parts = if skip.is_empty() {
+            [Span::new(0, count as i32), Span::new(0, 0)]
+        } else {
+            [Span::new(0, skip.from - area.x.from), Span::new(skip.to - area.x.from, count as i32)]
+        };
+        if last != (samples, skip) {
+            last = (samples, skip);
+            for part in parts.iter().filter(|part| !part.is_empty()) {
+                let first = (area.x.from + part.from) as f32 + 0.5 - round.cx;
+                let levels = &mut levels[part.from as usize..part.to as usize];
+                levels.fill(0.0);
+                for (share, half) in samples {
+                    if share < 0.0005 {
+                        continue;
+                    }
+                    for (x, level) in levels.iter_mut().enumerate() {
+                        let away = (first + x as i32 as f32).abs();
+                        *level += share * cumulative((half - away) * scale);
+                    }
+                    if half < reach {
+                        // The other side of the box is near too.
+                        for (x, level) in levels.iter_mut().enumerate() {
+                            let away = (first + x as i32 as f32).abs();
+                            *level -= share * cumulative((-half - away) * scale);
+                        }
+                    }
+                }
+            }
         }
 
         let row = target.row_mut(y as usize);
-        let skip = if covered.y.contains(y) { covered.x } else { Span::new(0, 0) };
-        let mut x = area.x.from;
-        while x < area.x.to {
-            if skip.contains(x) {
-                x = skip.to;
-                continue;
-            }
-            let along = ((x as f32 + 0.5 - cx).abs() - flat).max(0.0) * per_step;
-            let i = along as usize;
-            if let (Some(a), Some(b)) = (levels.get(i), levels.get(i + 1)) {
-                let level = a + (b - a) * (along - i as f32);
+        for part in parts {
+            for x in part.from..part.to {
+                let level = levels[x as usize];
                 if level > 0.002 {
-                    mix_at(row, x, center, color, level.min(1.0), &corners);
+                    mix_at(row, area.x.from + x, center, color, level.min(1.0), &corners);
                 }
             }
-            x += 1;
         }
     }
 }
@@ -449,7 +421,7 @@ struct Pick {
 
 /// The picks of the target's columns `from` up to `to`, or rows. `start` is where the picture starts, `step` how much
 /// of it one of them covers, and `count` how many it has.
-fn picks(from: i32, to: i32, start: f32, step: f32, count: usize) -> Vec<Pick> {
+fn picks(from: i32, to: i32, start: f32, step: f32, count: usize, smooth: bool) -> Vec<Pick> {
     let last = count - 1;
     (from..to).map(|i| {
         let at = ((i as f32 - start) + 0.5) * step;
@@ -460,7 +432,9 @@ fn picks(from: i32, to: i32, start: f32, step: f32, count: usize) -> Vec<Pick> {
         } else {
             let at = (at - 0.5).max(0.0);
             let a = (at as usize).min(last);
-            Pick { a, b: (a + 1).min(last), t: (((at - a as f32) * 256.0) as u32).min(256) }
+            let t = (((at - a as f32) * 256.0) as u32).min(256);
+            // Without `smooth`, it is whichever of the two is nearer.
+            Pick { a, b: (a + 1).min(last), t: if smooth { t } else if t < 128 { 0 } else { 256 } }
         }
     }).collect()
 }
@@ -479,9 +453,10 @@ pub fn draw_image(target: &mut Pixmap, clip: &Clip, picture: &Pixmap, rect: Rect
     let is_plain = to_byte(opacity) == 255 && corners.is_none();
     let is_same = across == width as f32 && down == height as f32;
     let (step_x, step_y) = (width as f32 / across, height as f32 / down);
-    let is_smaller = step_x > 1.0 || step_y > 1.0;
-    let columns = if is_same { Vec::new() } else { picks(area.x.from, area.x.to, left, step_x, width) };
-    let lines = if is_same { Vec::new() } else { picks(area.y.from, area.y.to, top, step_y, height) };
+    let is_smaller = step_x > 1.0 && step_y > 1.0;
+    let is_mixed = smooth || step_x > 1.0 || step_y > 1.0;
+    let columns = if is_same { Vec::new() } else { picks(area.x.from, area.x.to, left, step_x, width, smooth) };
+    let lines = if is_same { Vec::new() } else { picks(area.y.from, area.y.to, top, step_y, height, smooth) };
     let count = (area.x.to - area.x.from) as usize;
     let mut mixed: Vec<u32> = if is_plain { Vec::new() } else { vec![0; count] };
     // Rows of the picture that are stretched already, as the next line mostly needs the same two.
@@ -501,7 +476,7 @@ pub fn draw_image(target: &mut Pixmap, clip: &Clip, picture: &Pixmap, rect: Rect
                 for (pixel, x) in out.iter_mut().zip(columns.iter()) {
                     *pixel = mean(upper[x.a], upper[x.b], lower[x.a], lower[x.b]);
                 }
-            } else if smooth {
+            } else if is_mixed {
                 if wide[1].0 == line.a {
                     wide.swap(0, 1);
                 }
@@ -517,7 +492,6 @@ pub fn draw_image(target: &mut Pixmap, clip: &Clip, picture: &Pixmap, rect: Rect
                     *pixel = between(*a, *b, line.t);
                 }
             } else {
-                // Whichever of the two is nearer.
                 let nearest = if line.t < 128 { upper } else { lower };
                 for (pixel, x) in out.iter_mut().zip(columns.iter()) {
                     *pixel = nearest[if x.t < 128 { x.a } else { x.b }];
@@ -657,6 +631,9 @@ mod tests {
             (Rect::new(35.0, 35.0, 30.0, 30.0), 15.0, 30.0),
             (Rect::new(20.0, 40.0, 60.0, 20.0), 4.0, 6.0),
             (Rect::new(40.0, 20.0, 20.0, 60.0), 0.0, 12.0),
+            // All corner, but far larger than the blur.
+            (Rect::new(20.3, 19.6, 60.0, 60.0), 30.0, 4.0),
+            (Rect::new(-3000.0, -3000.0, 3080.0, 3080.0), 200.0, 40.0),
         ] {
             let mut target = Pixmap::new(100, 100, Color::BLACK);
             let clip = Clip { bounds: target.bounds(), round: None };
@@ -731,5 +708,59 @@ mod tests {
             };
             assert!(draw(None).data() == draw(Some(rect.grow(-0.3 * radius))).data(), "{blur}");
         }
+    }
+
+    /// As from a bar whose length was divided by 0.
+    #[test]
+    fn what_reaches_far_outside_is_drawn_up_to_the_edge() {
+        let far = [3e9, 1e20, f32::INFINITY];
+        for w in far {
+            for radius in [0.0, 4.0] {
+                let (mut target, clip) = canvas();
+                draw_box(&mut target, &clip, Rect::new(10.0, 10.0, w, 20.0), radius, &Fill::Solid(Color::WHITE));
+                draw_border(&mut target, &clip, Rect::new(10.0, 32.0, w, 6.0), radius, 1.0, Color::WHITE);
+                assert_eq!((target.at(20, 20).r, target.at(20, 5).r), (255, 0), "{w}");
+            }
+        }
+        for size in [1e6, 1e9, 1e20, f32::INFINITY, f32::NAN] {
+            let (mut target, clip) = canvas();
+            draw_shadow(&mut target, &clip, Rect::new(20.0 - size, 20.0 - size, size * 2.0, size * 2.0), size, 8.0, Color::WHITE, None);
+        }
+    }
+
+    #[test]
+    fn a_shadow_is_the_same_however_little_of_it_shows() {
+        for x in [-300.0, -150.0, -60.0, 10.0, 41.0] {
+            let rect = Rect::new(x, 5.0, 200.0, 22.0);
+            let draw = |width: usize, by: f32| {
+                let mut target = Pixmap::new(width, 40, Color::BLACK);
+                let clip = Clip { bounds: target.bounds(), round: None };
+                draw_shadow(&mut target, &clip, rect.offset(by, 0.0), 9.0, 14.0, Color::WHITE, None);
+                target
+            };
+            let (part, whole) = (draw(40, 0.0), draw(1000, 400.0));
+            for y in 0..40 {
+                for i in 0..40 {
+                    assert!((part.at(i, y).r as i32 - whole.at(i + 400, y).r as i32).abs() <= 1, "{x}: {i}, {y}");
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn a_picture_that_shrinks_one_way_stays_sharp_the_other_way() {
+        let mut picture = Pixmap::new(20, 20, Color::WHITE);
+        for y in 0..20 {
+            picture.row_mut(y)[10] = Color::BLACK.pack();
+        }
+        let draw = |w: f32, h: f32, smooth: bool| {
+            let (mut target, clip) = canvas();
+            draw_image(&mut target, &clip, &picture, Rect::new(0.0, 0.0, w, h), 1.0, smooth);
+            (8..13).map(|x| target.at(x, 5).r).collect::<Vec<_>>()
+        };
+        for h in [20.0, 19.0, 10.0, 30.0] {
+            assert_eq!(draw(20.0, h, true), [255, 255, 0, 255, 255], "{h}");
+        }
+        assert_eq!(draw(40.0, 19.0, false), [255; 5]);
     }
 }

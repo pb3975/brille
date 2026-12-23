@@ -48,6 +48,13 @@ impl Keyboard {
             symbol = self.symbol(code, if shift { 1 } else { 0 });
         }
 
+        // Ctrl+C is the same key while a Greek or Cyrillic layout is on.
+        if has(CONTROL) && !(0x20..0x7f).contains(&symbol) {
+            let latin = self.symbol(code, 0);
+            if (0x61..0x7b).contains(&latin) {
+                symbol = latin;
+            }
+        }
         let mut key = to_key(symbol)?;
         if has(CAPS_LOCK) {
             if let Key::Char(c) = key {
@@ -102,9 +109,32 @@ fn to_key(symbol: u32) -> Option<Key> {
         // The first 256 are those of Latin-1, and any other character has its own number plus this one.
         0x20..=0x7e | 0xa0..=0xff => Key::Char(char::from_u32(symbol)?),
         0x01000100..=0x0110ffff => Key::Char(char::from_u32(symbol - 0x01000000)?),
-        _ => return None,
+        _ => Key::Char(old_letter(symbol)?),
     };
     Some(key)
+}
+
+/// The numbers that letters had before Unicode, which layouts still use: from the first, each with the next character.
+/// A space is a number without one.
+const OLD_LETTERS: [(u32, &str); 7] = [
+    (0x1a1, "Ą˘Ł ĽŚ  ŠŞŤŹ ŽŻ ą˛ł ľśˇ šşťź˝žżŔ  Ă ĹĆ Č Ę Ě  ĎĐŃŇ  Ő  ŘŮ Ű  Ţ ŕ  ă ĺć č ę ě  ďđńň  ő  řů ű  ţ˙"),
+    (0x2a1, "Ħ    Ĥ  İ ĞĴ    ħ    ĥ  ı ğĵ        ĊĈ              Ġ  Ĝ    ŬŜ      ċĉ              ġ  ĝ    ŭŝ"),
+    (0x3a2, "ĸŖ ĨĻ   ĒĢŦ      ŗ ĩļ   ēģŧŊ ŋĀ      Į    Ė  Ī ŅŌĶ     Ų   ŨŪ ā      į    ė  ī ņōķ     ų   ũū"),
+    (0x6a1, "ђѓёєѕіїјљњћќґўџ№ЂЃЁЄЅІЇЈЉЊЋЌҐЎЏюабцдефгхийклмнопярстужвьызшэщчъЮАБЦДЕФГХИЙКЛМНОПЯРСТУЖВЬЫЗШЭЩЧЪ"),
+    (0x7a1, "ΆΈΉΊΪ ΌΎΫ Ώ  ΅― άέήίϊΐόύϋΰώ     ΑΒΓΔΕΖΗΘΙΚΛΜΝΞΟΠΡΣ ΤΥΦΧΨΩ       αβγδεζηθικλμνξοπρσςτυφχψω"),
+    (0xaa9, "—– ␣ …‥⅓⅔⅕⅖⅗⅘⅙⅚℅  ‒⟨.⟩    ⅛⅜⅝⅞  ™☓ ◁▷○▯‘’“”℞‰′″ ✝ ▬◀▶●▮◦▫▭△▽☆•▪▲▼☜☞♣♦♥ ✠†‡✓✗♯♭♂♀☎⌕℗‸‚„"),
+    (0x13bc, "ŒœŸ"),
+];
+
+fn old_letter(symbol: u32) -> Option<char> {
+    for (first, letters) in OLD_LETTERS.iter() {
+        if symbol >= *first {
+            if let Some(c) = letters.chars().nth((symbol - *first) as usize) {
+                return if c == ' ' { None } else { Some(c) };
+            }
+        }
+    }
+    None
 }
 
 #[cfg(test)]
@@ -151,5 +181,21 @@ mod tests {
     fn a_key_outside_the_table_means_nothing() {
         assert_eq!(keyboard().read(3, 0), None);
         assert_eq!(keyboard().read(200, 0), None);
+    }
+
+    #[test]
+    fn letters_have_old_numbers_too() {
+        for (symbol, c) in [(0x1b1, 'ą'), (0x1b3, 'ł'), (0x1ec, 'ě'), (0x2bb, 'ğ'), (0x3bf, 'ŋ'), (0x7e1, 'α'), (0x6c6, 'ф'), (0xafe, '„')] {
+            assert_eq!(to_key(symbol), Some(Key::Char(c)), "{symbol:x}");
+        }
+        assert_eq!(to_key(0x1a4 + 0x1000), None);
+    }
+
+    #[test]
+    fn shortcuts_work_in_any_script() {
+        // The key of `c` with `с` in its second layout.
+        let k = Keyboard { first: 8, per_key: 4, symbols: vec![0x63, 0x43, 0x6d3, 0x6f3] };
+        assert_eq!(k.read(8, 1 << 13).unwrap().key, Key::Char('с'));
+        assert_eq!(k.read(8, 1 << 13 | CONTROL).unwrap().key, Key::Char('c'));
     }
 }

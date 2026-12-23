@@ -24,7 +24,6 @@ impl Raster {
         }
         let (direction, top, bottom) = if a.y < b.y { (1.0, a, b) } else { (-1.0, b, a) };
         let slope = (bottom.x - top.x) / (bottom.y - top.y);
-        let limit = self.width as f32;
         let first = top.y.max(0.0);
         let last = bottom.y.min(self.height as f32);
         let mut x = top.x + (first - top.y) * slope;
@@ -34,10 +33,26 @@ impl Raster {
             let from = first.max(y as f32);
             let to = last.min((y + 1) as f32);
             let next = x + slope * (to - from);
-            self.span(y, direction * (to - from), x.max(0.0).min(limit), next.max(0.0).min(limit));
+            self.cut(y, direction * (to - from), x, next);
             x = next;
             y += 1;
         }
+    }
+
+    /// Adds the part of an edge that is within one row, and may reach out at its sides. What is left of the row still
+    /// covers all of it, and what is right of it covers nothing.
+    fn cut(&mut self, y: usize, rise: f32, a: f32, b: f32) {
+        let limit = self.width as f32;
+        let (left, right) = (a.min(b), a.max(b));
+        if left >= 0.0 && right <= limit {
+            self.span(y, rise, left, right);
+            return;
+        }
+        let across = right - left;
+        let before = if right <= 0.0 { 1.0 } else { (-left / across).max(0.0).min(1.0) };
+        let after = if left >= limit { 1.0 } else { ((right - limit) / across).max(0.0).min(1.0) };
+        self.span(y, rise * before, 0.0, 0.0);
+        self.span(y, rise * (1.0 - before - after).max(0.0), left.max(0.0).min(limit), right.max(0.0).min(limit));
     }
 
     /// Adds the part of an edge that is within one row. `rise` is its signed height.

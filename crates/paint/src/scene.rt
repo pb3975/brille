@@ -211,13 +211,9 @@ fn draw_item(item: &Item, target: &mut Pixmap, fonts: &Fonts, clip: &Clip) {
         }
         Item::Stroke { points, width, color } => shapes::draw_stroke(target, clip, points, *width, *color),
         Item::Polygon { points, fill } => {
-            let bounds = shapes::stroke_bounds(points, 0.0);
-            let area = Rect::new(
-                bounds.x.from as f32,
-                bounds.y.from as f32,
-                (bounds.x.to - bounds.x.from) as f32,
-                (bounds.y.to - bounds.y.from) as f32,
-            );
+            // Only what is in the picture, and not only what is in `clip`, since a part has to come out the same as
+            // when all is drawn.
+            let area = shapes::stroke_bounds(points, 0.0).clip(target.bounds());
             if let Some(bitmap) = font::draw_polygon(points, area) {
                 shapes::draw_bitmap(target, clip, &bitmap, 0, 0, *fill, 0.0);
             }
@@ -348,6 +344,40 @@ mod tests {
                     assert!(areas[i].clip(areas[j]).is_empty());
                 }
             }
+        }
+    }
+
+    #[test]
+    fn a_polygon_that_leaves_the_picture_is_the_same_within_it() {
+        let draw = |points: Vec<Point>, width: usize, height: usize| {
+            let mut scene = Scene::new(Color::BLACK);
+            let clip = Clip { bounds: Bounds::new(0, 0, width as i32, height as i32), round: None };
+            scene.push(Item::Polygon { points: points.into(), fill: Color::WHITE }, clip);
+            let mut target = Pixmap::new(width, height, Color::BLACK);
+            scene.draw_all(&mut target, &Fonts::new());
+            target
+        };
+        let mut seed: u32 = 7;
+        let mut next = || {
+            seed = seed.wrapping_mul(1664525).wrapping_add(1013904223);
+            (seed >> 8) as f32 % 2200.0 / 10.0 - 80.0
+        };
+        for round in 0..200 {
+            let points: Vec<Point> = (0..3 + round % 4).map(|_| Point { x: next(), y: next() }).collect();
+            let part = draw(points.clone(), 60, 50);
+            let whole = draw(points.iter().map(|p| Point { x: p.x + 80.0, y: p.y + 80.0 }).collect(), 240, 240);
+            for y in 0..50 {
+                for x in 0..60 {
+                    let (a, b) = (part.at(x, y).r as i32, whole.at(x + 80, y + 80).r as i32);
+                    assert!((a - b).abs() <= 2, "{round}: {x}, {y} is {a} and not {b}");
+                }
+            }
+        }
+        for far in [17000.0, 3e9, 1e30, f32::INFINITY] {
+            let points = [(-20.0, 10.0), (far, 10.0), (far, 40.0), (-20.0, 40.0)];
+            let picture = draw(points.iter().map(|(x, y)| Point { x: *x, y: *y }).collect(), 60, 50);
+            // What is infinitely far has no slope to draw, but it doesn't end the app either.
+            assert!(picture.at(30, 25).r == 255 || far == f32::INFINITY, "{far}");
         }
     }
 }

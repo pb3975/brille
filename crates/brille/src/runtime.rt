@@ -96,7 +96,7 @@ struct Press {
 /// The last click, to tell whether the next is a double one.
 #[derive(Clone, Copy)]
 struct Click {
-    time: f32,
+    time: f64,
     x: f32,
     y: f32,
     button: Button,
@@ -202,7 +202,7 @@ impl<S> Runtime<S> {
                 height: self.core.height,
                 scale: self.core.scale,
                 theme: self.core.theme,
-                time: self.core.time,
+                time: self.core.time as f32,
                 fonts: self.core.fonts.clone(),
                 sizes: self.sizes.clone(),
                 focus: self.focus.clone(),
@@ -257,10 +257,16 @@ impl<S> Runtime<S> {
 
     /// Moves everything on by `dt` seconds.
     pub fn frame(&mut self, dt: f32) -> Pulse {
+        self.advance(dt, if dt > 0.0 { Some(dt) } else { None })
+    }
+
+    /// The same for a window, which wakes more often than it draws: `on_frame` runs only if `tick` has the seconds
+    /// since it last did.
+    pub(crate) fn advance(&mut self, dt: f32, tick: Option<f32>) -> Pulse {
         // A state that an event changed gets its frame before the view runs, so that the view runs only once.
-        let ticks = (self.ticks || self.is_stale) && dt > 0.0;
-        if let (Some(run), true) = (self.on_frame, ticks) {
-            let goes_on = run(&mut self.state, dt.min(LONGEST_TICK));
+        let ticks = self.ticks || self.is_stale;
+        if let (Some(run), true, Some(tick)) = (self.on_frame, ticks, tick) {
+            let goes_on = run(&mut self.state, tick.min(LONGEST_TICK));
             self.is_stale = true;
             self.settle();
             self.ticks = goes_on;
@@ -447,7 +453,10 @@ impl<S> Runtime<S> {
             return;
         };
         if self.core.nodes[i].is_field() {
-            self.place_caret(i, x, true);
+            // What a double click selected stays as it is.
+            if press.clicks == 1 {
+                self.place_caret(i, x, true);
+            }
         } else {
             if press.button == Button::Left {
                 self.drag(i, Phase::Move, x, y, x - press.x, y - press.y);
@@ -577,7 +586,7 @@ impl<S> Runtime<S> {
                 }
                 self.tell(i, Act::Down, press, x, y);
                 if button == Button::Right {
-                    if let Some(run) = self.handlers[i].menu.clone() {
+                    if let Some(run) = find(&self.core.nodes, id).and_then(|i| self.handlers[i].menu.clone()) {
                         run(&mut self.state, x, y);
                         self.is_stale = true;
                     }
@@ -599,13 +608,16 @@ impl<S> Runtime<S> {
         self.core.pressed = None;
         self.core.recolor();
         if let Some(i) = find(&self.core.nodes, press.id) {
+            let is_over = self.core.hot.is_some_and(|hot| is_within(&self.core.nodes, i, hot));
             if button == Button::Left {
                 self.drag(i, Phase::End, x, y, x - press.x, y - press.y);
             }
             self.tell(i, Act::Up, press, x, y);
-            let is_over = self.core.hot.is_some_and(|hot| is_within(&self.core.nodes, i, hot));
             if is_over && button == Button::Left {
-                self.activate(i);
+                // The handler may have changed the view, so it can be elsewhere among the nodes now.
+                if let Some(i) = find(&self.core.nodes, press.id) {
+                    self.activate(i);
+                }
             }
         }
         self.show();
@@ -641,7 +653,7 @@ impl<S> Runtime<S> {
 
     /// Runs the `on_dismiss` of what is on top, if the pointer isn't on it. That uses up the click.
     fn dismiss_outside(&mut self) -> bool {
-        let Some(i) = (0..self.core.nodes.len()).rev().find(|i| self.core.nodes[*i].can_dismiss) else {
+        let Some(i) = self.top() else {
             return false;
         };
         if self.core.hot.is_some_and(|hot| is_within(&self.core.nodes, i, hot)) {
@@ -782,7 +794,7 @@ impl<S> Runtime<S> {
         if let Some(i) = self.core.focused_field() {
             self.edit(i, |edit| edit.insert(text));
         } else {
-            let mut at = Some(self.core.focused().unwrap_or(0));
+            let mut at = Some(self.core.focused().unwrap_or(self.core.ground()));
             while let Some(i) = at {
                 if let Some(run) = self.handlers[i].paste.clone() {
                     let mut tx = Tx::new();
@@ -790,7 +802,7 @@ impl<S> Runtime<S> {
                     self.absorb(tx);
                     break;
                 }
-                at = self.core.nodes[i].parent;
+                at = if self.core.nodes[i].style.modal { None } else { self.core.nodes[i].parent };
             }
         }
         self.settle();
@@ -869,7 +881,7 @@ impl<S> Runtime<S> {
             return;
         }
         let mut hearers = Vec::new();
-        let mut at = Some(self.core.focused().unwrap_or(0));
+        let mut at = Some(self.core.focused().unwrap_or(self.core.ground()));
         while let Some(i) = at {
             if self.handlers[i].key_up.is_some() {
                 hearers.push(self.core.nodes[i].id);
@@ -913,9 +925,21 @@ impl<S> Runtime<S> {
                 return true;
             }
         }
-        let mut at = Some(focused.unwrap_or(0));
+        // Escape is for what is on top, and what is behind that doesn't hear it.
+        let top = if press.key == Key::Escape { self.top() } else { None };
+        // By id, since a handler may change the view.
+        let mut path = Vec::new();
+        let mut at = Some(focused.unwrap_or(self.core.ground()));
+        if let (Some(top), Some(i)) = (top, at) {
+            at = is_within(&self.core.nodes, top, i).then_some(i);
+        }
         while let Some(i) = at {
-            if let Some(run) = self.handlers[i].key.clone() {
+            path.push(self.core.nodes[i].id);
+            at = if top == Some(i) || self.core.nodes[i].style.modal { None } else { self.core.nodes[i].parent };
+        }
+        let top = top.map(|i| self.core.nodes[i].id);
+        for id in path {
+            if let Some(run) = find(&self.core.nodes, id).and_then(|i| self.handlers[i].key.clone()) {
                 let mut tx = Tx::new();
                 let is_used = run(&mut self.state, press, &mut tx);
                 self.absorb(tx);
@@ -923,9 +947,16 @@ impl<S> Runtime<S> {
                     return true;
                 }
             }
-            at = self.core.nodes[i].parent;
         }
-        false
+        if let Some(i) = top.and_then(|id| find(&self.core.nodes, id)) {
+            self.dismiss(i);
+        }
+        top.is_some()
+    }
+
+    /// What is shown on top of the rest and can be dismissed.
+    fn top(&self) -> Option<usize> {
+        (0..self.core.nodes.len()).rev().find(|i| self.core.nodes[*i].can_dismiss)
     }
 
     fn usual_key(&mut self, press: KeyPress) {
@@ -933,13 +964,7 @@ impl<S> Runtime<S> {
         self.settle();
         match press.key {
             Key::Tab => self.core.move_focus(press.mods.shift),
-            Key::Escape => {
-                if let Some(i) = (0..self.core.nodes.len()).rev().find(|i| self.core.nodes[*i].can_dismiss) {
-                    self.dismiss(i);
-                } else {
-                    self.core.focus = None;
-                }
-            }
+            Key::Escape => self.core.focus = None,
             Key::Enter | Key::Char(' ') => {
                 if let Some(i) = self.core.focused() {
                     self.core.shows_focus = true;

@@ -120,6 +120,8 @@ pub struct Connection {
     /// Events that came while a reply was awaited.
     waiting: VecDeque<Packet>,
     next_id: u32,
+    /// How many requests were sent, as far as errors tell them apart.
+    sent: u16,
     pub setup: Setup,
     /// Fences that the server hasn't answered yet.
     pub fences: u32,
@@ -211,6 +213,7 @@ impl Connection {
             incoming: Vec::new(),
             waiting: VecDeque::new(),
             next_id: body.long(4),
+            sent: 0,
             setup,
             fences: 0,
         })
@@ -225,6 +228,7 @@ impl Connection {
 
     /// Adds a request to those that `flush` sends.
     pub fn send(&mut self, request: Request) {
+        self.sent = self.sent.wrapping_add(1);
         self.outgoing.extend_from_slice(&request.finish());
     }
 
@@ -287,10 +291,13 @@ impl Connection {
     pub fn ask(&mut self, request: Request) -> Result<Packet, String> {
         self.wait_for_fences()?;
         self.send(request);
+        let own = self.sent;
         self.flush()?;
         loop {
             while let Some(packet) = self.cut() {
                 match packet.byte(0) {
+                    // An older request's, such as an answer to an app that is gone by now.
+                    0 if packet.short(2) != own => {}
                     0 => return Err(format!("the display refused request {} with error {}", packet.byte(10), packet.byte(1))),
                     1 => return Ok(packet),
                     _ => self.waiting.push_back(packet),

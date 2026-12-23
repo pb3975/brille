@@ -2,25 +2,50 @@
 //!
 //! What is read may be damaged, or made to do harm. Bad data gives `None`, and a limit bounds the memory.
 
-fn crc_table() -> Vec<u32> {
-    let mut table = Vec::with_capacity(256);
-    for n in 0..256 {
-        let mut c: u32 = n;
-        for _ in 0..8 {
+/// What a byte does to the checksum, and in the other three what it does if one, two or three more follow it.
+const CRC: [[u32; 256]; 4] = crc_tables();
+
+const fn crc_tables() -> [[u32; 256]; 4] {
+    let mut tables = [[0; 256]; 4];
+    let mut n = 0;
+    while n < 256 {
+        let mut c = n as u32;
+        let mut i = 0;
+        while i < 8 {
             c = if c & 1 != 0 { 0xedb88320 ^ (c >> 1) } else { c >> 1 };
+            i += 1;
         }
-        table.push(c);
+        tables[0][n] = c;
+        n += 1;
     }
-    table
+    let mut n = 0;
+    while n < 256 {
+        let mut i = 1;
+        while i < 4 {
+            let before = tables[i - 1][n];
+            tables[i][n] = tables[0][(before & 255) as usize] ^ (before >> 8);
+            i += 1;
+        }
+        n += 1;
+    }
+    tables
 }
 
 /// The checksum of PNG and ZIP.
 pub fn crc32(parts: &[&[u8]]) -> u32 {
-    let table = crc_table();
+    let tables = &CRC;
+    let at = |i: usize, c: u32| tables[i][(c & 255) as usize];
     let mut crc: u32 = 0xffffffff;
     for part in parts {
-        for byte in *part {
-            crc = table[((crc ^ *byte as u32) & 255) as usize] ^ (crc >> 8);
+        // Four bytes at once, as this is done for whole pictures.
+        let fours = part.chunks_exact(4);
+        let rest = fours.remainder();
+        for b in fours {
+            let c = crc ^ (b[0] as u32 | (b[1] as u32) << 8 | (b[2] as u32) << 16 | (b[3] as u32) << 24);
+            crc = at(3, c) ^ at(2, c >> 8) ^ at(1, c >> 16) ^ at(0, c >> 24);
+        }
+        for byte in rest {
+            crc = at(0, crc ^ *byte as u32) ^ (crc >> 8);
         }
     }
     crc ^ 0xffffffff
@@ -311,6 +336,9 @@ fn read_codes(reader: &mut Reader) -> Option<(Code, Code)> {
 pub fn inflate(data: &[u8], most: usize) -> Option<Vec<u8>> {
     let mut reader = Reader { data, at: 0, pending: 0, count: 0 };
     let mut out: Vec<u8> = Vec::new();
+    // The codes that every file may use without saying what they are. A block can be so short that making them for each
+    // would take most of the time.
+    let mut fixed: Option<(Code, Code)> = None;
     loop {
         let is_last = reader.take(1)? == 1;
         match reader.take(2)? {
@@ -326,14 +354,18 @@ pub fn inflate(data: &[u8], most: usize) -> Option<Vec<u8>> {
                 }
             }
             1 => {
-                let mut lengths = [8u8; 288];
-                for i in 144..256 {
-                    lengths[i] = 9;
+                if fixed.is_none() {
+                    let mut lengths = [8u8; 288];
+                    for i in 144..256 {
+                        lengths[i] = 9;
+                    }
+                    for i in 256..280 {
+                        lengths[i] = 7;
+                    }
+                    fixed = Some((Code::new(&lengths)?, Code::new(&[5; 30])?));
                 }
-                for i in 256..280 {
-                    lengths[i] = 7;
-                }
-                inflate_block(&mut reader, &Code::new(&lengths)?, &Code::new(&[5; 30])?, &mut out, most)?;
+                let (literals, distances) = fixed.as_ref()?;
+                inflate_block(&mut reader, literals, distances, &mut out, most)?;
             }
             2 => {
                 let (literals, distances) = read_codes(&mut reader)?;
@@ -464,5 +496,13 @@ mod tests {
     fn the_checksums_are_the_usual_ones() {
         assert_eq!(crc32(&[b"1234", b"56789"]), 0xcbf43926);
         assert_eq!(adler32(b"Wikipedia"), 0x11e60398);
+    }
+
+    /// Each of these blocks has nothing in it, and is only ten bits long.
+    #[test]
+    fn many_empty_blocks_take_no_time() {
+        let start = std::time::Instant::now();
+        assert_eq!(inflate(&[2u8, 8, 32, 128, 0].repeat(100_000), 1000), None);
+        assert!(start.elapsed().as_secs_f32() < 0.5);
     }
 }

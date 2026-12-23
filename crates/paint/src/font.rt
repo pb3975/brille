@@ -4,8 +4,9 @@
 //! to look wrong. There is no hinting and no OpenType layout, only the `kern` table's pairs.
 
 use super::faces;
-use super::geometry::{Point, Rect};
+use super::geometry::Point;
 use super::outline::Raster;
+use brille_kernel::span::Bounds;
 
 pub struct Face {
     data: Vec<u8>,
@@ -504,13 +505,14 @@ fn trace_contour(points: &[(Point, bool)], raster: &mut Raster) {
 }
 
 /// A closed shape of straight sides as a picture, for charts and icons.
-pub fn draw_polygon(points: &[Point], area: Rect) -> Option<Bitmap> {
-    let bounds = area.bounds();
-    let width = bounds.x.to - bounds.x.from;
-    let height = bounds.y.to - bounds.y.from;
-    if width <= 0 || height <= 0 || width > 16384 || height > 16384 || points.len() < 3 {
+///
+/// `bounds` is the part of it to draw, which has to be within a picture.
+pub fn draw_polygon(points: &[Point], bounds: Bounds) -> Option<Bitmap> {
+    if bounds.is_empty() || points.len() < 3 {
         return None;
     }
+    let width = bounds.x.to - bounds.x.from;
+    let height = bounds.y.to - bounds.y.from;
     let mut raster = Raster::new(width as usize, height as usize);
     let (dx, dy) = (bounds.x.from as f32, bounds.y.from as f32);
     let mut from = points[points.len() - 1];
