@@ -240,13 +240,15 @@ impl<S> Runtime<S> {
 
     /// Moves everything on by `dt` seconds.
     pub fn frame(&mut self, dt: f32) -> Pulse {
-        self.settle();
-        if let (Some(run), true, true) = (self.on_frame, self.ticks, dt > 0.0) {
+        // A state that an event changed gets its frame before the view runs, so that the view runs only once.
+        let ticks = (self.ticks || self.is_stale) && dt > 0.0;
+        if let (Some(run), true) = (self.on_frame, ticks) {
             let goes_on = run(&mut self.state, dt.min(LONGEST_TICK));
             self.is_stale = true;
             self.settle();
             self.ticks = goes_on;
         }
+        self.settle();
         let is_moving = self.core.step(dt);
         self.show();
         self.tell_hover();

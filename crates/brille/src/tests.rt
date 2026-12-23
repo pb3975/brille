@@ -531,6 +531,11 @@ fn frames_run_until_nothing_moves_and_an_event_wakes_them() {
         r.frame(0.01);
     }
     assert_eq!(r.state.frames, 10);
+    // After an event the view runs once for the frame, and not once before it too.
+    let views = r.state.seen.borrow().len();
+    r.touch();
+    r.frame(0.01);
+    assert_eq!((r.state.frames, r.state.seen.borrow().len()), (11, views + 1));
 }
 
 #[test]
