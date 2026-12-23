@@ -133,6 +133,7 @@ Usually far less is redrawn, since only the areas that changed are. An app where
 
 - **X11 only.** On a Wayland desktop it needs XWayland. So far it has been tested on Xvfb, a virtual display, and not on a real desktop or under a window manager.
 - **Text** covers Latin, Greek and Cyrillic letters, in Inter and JetBrains Mono. Accents can be typed with dead keys. There is no input method and no Compose key, so Chinese, Japanese and Korean can't be typed or shown.
+- **Keyboard layouts** can be switched while an app runs, but only the first two that are set up. With the third one on, the first one's letters come.
 - **Fields** hold a single line.
 - **The clipboard** takes text only, up to what fits in one X11 request.
 - **Rounded clips** don't nest: only the innermost one rounds its corners.
