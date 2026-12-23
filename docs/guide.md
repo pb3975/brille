@@ -19,6 +19,7 @@ A file that starts with `#![dialect(Rust)]` is Rust to read and to write, with m
 - **No `unsafe`.** Rattle proves that code without it has no undefined behavior, with nothing for you to write.
 - A panic ends the program, as an index out of range does, or an integer that overflows. Use `get`, `checked_add`, `saturating_sub` or `wrapping_mul` where a value comes from outside.
 - `include_bytes!` and a build script aren't there. Data goes in the source, as in [faces.rt](../crates/paint/src/faces.rt).
+- A `static` that holds a pointer, as a `&[u8]` or a `&str` does, can't be proved yet when another crate reads it. Keep it private, and give it out with a function.
 
 ## State, view, handlers
 

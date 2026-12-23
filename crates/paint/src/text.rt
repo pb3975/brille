@@ -1,6 +1,5 @@
 //! Lays out lines of text, and keeps the glyphs that have been drawn.
 
-use super::faces;
 use super::font::{Bitmap, Face};
 use std::cell::RefCell;
 use std::collections::HashMap;
@@ -65,11 +64,7 @@ pub struct Fonts {
 impl Fonts {
     /// With the four fonts that `Font` names. An app can `add` its own, and give them to `App::fonts`.
     pub fn new() -> Fonts {
-        let mut fonts = Fonts { faces: Vec::new(), drawn: RefCell::new(HashMap::new()) };
-        for data in [faces::INTER_REGULAR, faces::INTER_MEDIUM, faces::INTER_SEMIBOLD, faces::JETBRAINS_MONO] {
-            fonts.add(data.to_vec());
-        }
-        fonts
+        Fonts { faces: Face::all(), drawn: RefCell::new(HashMap::new()) }
     }
 
     /// Adds a TrueType font, and gives the number to use as `Font::face`.

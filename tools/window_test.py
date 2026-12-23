@@ -18,7 +18,7 @@ import zlib
 
 HOME = pathlib.Path(__file__).resolve().parent.parent
 LOCAL = HOME / ".toolchain/x11/root/usr"
-DISPLAY = f":{90 + os.getpid() % 100}"
+DISPLAY = None  # Set by `serve`.
 WIDTH, HEIGHT = 760, 620
 
 # Each step does the same to the window and to the headless run.
@@ -141,20 +141,30 @@ def close(title="Gallery"):
     atom(b"WM_PROTOCOLS")
 
 
-def main():
-    program = str(HOME / (sys.argv[1] if len(sys.argv) > 1 else "build/dev/gallery"))
-    folder = pathlib.Path(tempfile.mkdtemp(prefix="brille-window-"))
+def serve(folder, size):
+    """Starts a private display, which writes what it shows to `folder`. The server itself picks a number that is free."""
+    global DISPLAY
     command, extra = tool("Xvfb")
     # The patched local copy looks for xkbcomp in the folder that it runs in.
     where = LOCAL / "bin" if extra else HOME
-    server = subprocess.Popen(command + [DISPLAY, "-screen", "0", "1000x700x24", "-nolisten", "tcp", "-fbdir", str(folder)],
-                              cwd=where, env=os.environ | extra, stderr=subprocess.DEVNULL)
+    number, theirs = os.pipe()
+    server = subprocess.Popen(command + ["-displayfd", str(theirs), "-screen", "0", f"{size}x24", "-nolisten", "tcp", "-fbdir", str(folder)],
+                              cwd=where, env=os.environ | extra, stderr=subprocess.DEVNULL, pass_fds=[theirs])
+    os.close(theirs)
+    with open(number) as answer:
+        line = answer.readline().strip()
+    if not line:
+        sys.exit("Xvfb didn't start")
+    DISPLAY = f":{line}"
+    return server
+
+
+def main():
+    program = str(HOME / (sys.argv[1] if len(sys.argv) > 1 else "build/dev/gallery"))
+    folder = pathlib.Path(tempfile.mkdtemp(prefix="brille-window-"))
+    server = serve(folder, "1000x700")
     window = None
     try:
-        for _ in range(100):
-            if os.path.exists(f"/tmp/.X11-unix/X{DISPLAY[1:]}"):
-                break
-            time.sleep(0.02)
         window = subprocess.Popen([program], env=os.environ | {"DISPLAY": DISPLAY, "BRILLE_SCALE": "1"})
         shown = run("xdotool", "search", "--sync", "--onlyvisible", "--name", "Gallery").split()[0]
         # With no window manager, keys go to where the pointer is unless a window has the focus.

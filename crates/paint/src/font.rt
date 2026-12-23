@@ -3,6 +3,7 @@
 //! A font file is input that may be damaged. Every read outside it gives 0, so the worst that a bad font can do is
 //! to look wrong. There is no hinting and no OpenType layout, only the `kern` table's pairs.
 
+use super::faces;
 use super::geometry::{Point, Rect};
 use super::outline::Raster;
 
@@ -116,6 +117,12 @@ fn find(data: &[u8], tag: &[u8; 4]) -> Option<Table> {
 }
 
 impl Face {
+    /// The fonts that come with Brille: Inter in three weights, regular, medium and semibold, then JetBrains Mono.
+    pub fn all() -> Vec<Face> {
+        let all = [faces::INTER_REGULAR, faces::INTER_MEDIUM, faces::INTER_SEMIBOLD, faces::JETBRAINS_MONO];
+        all.into_iter().filter_map(|data| Face::parse(data.to_vec())).collect()
+    }
+
     /// Gives `None` if this isn't a TrueType font. One with PostScript outlines isn't.
     pub fn parse(data: Vec<u8>) -> Option<Face> {
         let head = find(&data, b"head")?;
@@ -522,7 +529,6 @@ pub fn draw_polygon(points: &[Point], area: Rect) -> Option<Bitmap> {
 
 #[cfg(test)]
 mod tests {
-    use super::super::faces;
     use super::*;
 
     fn face(data: &[u8]) -> Face {
@@ -531,8 +537,8 @@ mod tests {
 
     #[test]
     fn it_reads_the_fonts_that_it_ships() {
-        for data in [faces::INTER_REGULAR, faces::INTER_MEDIUM, faces::INTER_SEMIBOLD, faces::JETBRAINS_MONO] {
-            let face = face(data);
+        assert_eq!(Face::all().len(), 4);
+        for face in Face::all() {
             for c in ['A', 'g', '0', '~', 'é', '…', '→', 'π', '√', '≈', '◆', '›'] {
                 assert!(face.glyph(c) != 0, "{c:?}");
                 assert!(face.advance(face.glyph(c), 16.0) > 0.0, "{c:?}");
