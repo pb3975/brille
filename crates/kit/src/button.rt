@@ -1,0 +1,43 @@
+use super::icon::{Icon, icon};
+use brille::tok::{radius, type_};
+use brille::{Cx, El, row, text};
+
+pub(crate) const HEIGHT: f32 = 32.0;
+
+fn face<S>(label: &str) -> El<S> {
+    row().role("button").label(label).h(HEIGHT).px(13.0).gap(7.0).center().radius(radius::CONTROL).font(type_::LABEL)
+        .child(text(label).font(type_::LABEL))
+}
+
+/// A button for what can be done here, but isn't the main thing.
+pub fn button<S>(cx: &Cx, label: &str) -> El<S> {
+    let t = cx.theme;
+    face(label).fill(t.control).hover_fill(t.control_hover).press_fill(t.control_press).color(t.text)
+}
+
+/// The main button. A window has at most one.
+pub fn primary<S>(cx: &Cx, label: &str) -> El<S> {
+    let t = cx.theme;
+    face(label).fill(t.accent).hover_fill(t.accent_hover).press_fill(t.accent_press).color(t.on_accent)
+}
+
+/// A button for what can't be undone.
+pub fn danger<S>(cx: &Cx, label: &str) -> El<S> {
+    let t = cx.theme;
+    let soft = t.danger_soft;
+    face(label).fill(soft).hover_fill(soft.fade(1.6)).press_fill(soft.fade(1.2)).color(t.danger)
+}
+
+/// A button with no face until the pointer is on it.
+pub fn quiet<S>(cx: &Cx, label: &str) -> El<S> {
+    let t = cx.theme;
+    face(label).fill(t.control.fade(0.0)).hover_fill(t.control).press_fill(t.control_press).color(t.text)
+}
+
+/// A square button with an icon. `label` says what it does, and shows when the pointer rests on it.
+pub fn icon_button<S>(cx: &Cx, picture: Icon, label: &str) -> El<S> {
+    let t = cx.theme;
+    row().role("button").label(label).help(label).size(HEIGHT, HEIGHT).center().radius(radius::CONTROL)
+        .fill(t.control.fade(0.0)).hover_fill(t.control).press_fill(t.control_press).color(t.muted)
+        .child(icon(picture, 16.0))
+}

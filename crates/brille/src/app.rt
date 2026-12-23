@@ -1,0 +1,99 @@
+//! An app's entry point: its window, or its headless run if the command line asks for one.
+
+use super::el::El;
+use super::headless;
+use super::runtime::Cx;
+use super::x11;
+
+/// A state to start in, by name, so that a picture can be taken of it.
+pub struct Scene<S> {
+    pub name: &'static str,
+    pub set: fn(&mut S),
+}
+
+/// Something to do again and again, such as reading a sensor.
+pub struct Timer<S> {
+    /// In seconds.
+    pub every: f32,
+    pub run: fn(&mut S),
+}
+
+pub struct App<S> {
+    pub(crate) title: String,
+    pub(crate) size: (f32, f32),
+    pub(crate) least: (f32, f32),
+    pub(crate) state: S,
+    pub(crate) view: fn(&S, &Cx) -> El<S>,
+    pub(crate) scenes: Vec<Scene<S>>,
+    pub(crate) timer: Option<Timer<S>>,
+    pub(crate) is_dark: bool,
+}
+
+impl<S> App<S> {
+    /// `size` is the window's first size, in points.
+    pub fn new(title: &str, size: (f32, f32), state: S, view: fn(&S, &Cx) -> El<S>) -> App<S> {
+        App {
+            title: title.to_string(),
+            size,
+            least: (size.0.min(240.0), size.1.min(160.0)),
+            state,
+            view,
+            scenes: Vec::new(),
+            timer: None,
+            is_dark: true,
+        }
+    }
+
+    /// The least size that the window can be given.
+    pub fn min_size(mut self, width: f32, height: f32) -> Self {
+        self.least = (width, height);
+        self
+    }
+
+    /// Starts with the light colors.
+    pub fn light(mut self) -> Self {
+        self.is_dark = false;
+        self
+    }
+
+    /// A state that `--scene NAME` starts in.
+    pub fn scene(mut self, name: &'static str, set: fn(&mut S)) -> Self {
+        self.scenes.push(Scene { name, set });
+        self
+    }
+
+    /// Runs this every so many seconds, and then the view.
+    pub fn every(mut self, seconds: f32, run: fn(&mut S)) -> Self {
+        self.timer = Some(Timer { every: seconds, run });
+        self
+    }
+
+    /// Opens the window, and returns once it is closed. If the command line has an option such as `--snap`, it runs
+    /// without a window instead. It gives the process's exit status.
+    pub fn run(self) -> u8 {
+        match headless::Options::read(std::env::args().skip(1).collect()) {
+            Err(message) => {
+                eprintln!("{message}");
+                2
+            }
+            Ok(options) if options.is_headless => headless::run(self, options),
+            Ok(options) => {
+                let app = match headless::prepare(self, &options) {
+                    Ok(app) => app,
+                    Err(message) => {
+                        eprintln!("{message}");
+                        return 2;
+                    }
+                };
+                match x11::run(app) {
+                    Ok(()) => 0,
+                    Err(message) => {
+                        eprintln!("can't open a window: {message}");
+                        eprintln!("to run without one, use --snap FILE, --tree or --script FILE");
+                        1
+                    }
+                }
+            }
+        }
+    }
+}

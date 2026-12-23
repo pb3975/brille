@@ -1,0 +1,96 @@
+//! The 48 cards of Rune's `perf-bench`, for a comparison.
+#![dialect(Rust)]
+
+use brille::runtime::{Env, Runtime};
+use brille::{Align, Cx, El, Font, Justify, col, el, rgb, rgba, row, text};
+use brille_paint::png;
+use std::time::Instant;
+
+struct Card {
+    title: String,
+    subtitle: String,
+    badge: String,
+}
+
+struct State {
+    cards: Vec<Card>,
+    tick: usize,
+    all: bool,
+}
+
+fn new_state(all: bool) -> State {
+    let mut cards = Vec::new();
+    for i in 0..48usize {
+        cards.push(Card {
+            title: format!("Service Node {i:02}"),
+            subtitle: format!("Steady-state telemetry tile {i} reporting latency, throughput, and cache health."),
+            badge: format!("OK-{}", 100 + i),
+        });
+    }
+    State { cards, tick: 0, all }
+}
+
+fn step(s: &mut State) {
+    s.tick += 1;
+    let count = if s.all { s.cards.len() } else { 1 };
+    let tick = s.tick;
+    for (i, card) in s.cards.iter_mut().take(count).enumerate() {
+        card.badge = format!("OK-{}", 100 + (i + tick) % 900);
+    }
+}
+
+fn card(i: usize, c: &Card) -> El<State> {
+    let accent = rgb(0x4d94fa);
+    let white = rgb(0xffffff);
+    let badge = el().px(6.0).py(2.0).radius(4.0).fill(accent.fade(0.2))
+        .child(text(&c.badge).font(Font::new(Font::MEDIUM, 11.0, 14.0)).color(accent));
+    let header = row().w_full().items_center().between()
+        .child(text(&c.title).font(Font::new(Font::SEMIBOLD, 14.0, 18.0)).color(white)).child(badge);
+    let body = text(&c.subtitle).font(Font::new(Font::REGULAR, 12.0, 16.0)).color(white.fade(0.72)).wrap().w_full();
+    col().key(&format!("card-{i}")).w(292.0).p(12.0).gap(6.0).radius(8.0).fill(rgb(0x3c4148)).border(1.0, white.fade(0.09))
+        .child(header).child(body)
+}
+
+fn view(s: &State, _: &Cx) -> El<State> {
+    // Four to a row, which is where the others wrap.
+    let rows = s.cards.chunks(4).enumerate()
+        .map(|(r, some)| row().gap(12.0).children(some.iter().enumerate().map(|(i, c)| card(r * 4 + i, c))));
+    col().full().fill(rgb(0x20232a)).p(16.0).gap(12.0).children(rows)
+}
+
+fn main() -> u8 {
+    let mut r = Runtime::new(new_state(true), view, (1280.0, 820.0), Env { is_dark: true, scale: 2.0 });
+    r.finish_motion();
+    r.render();
+    let _ = std::fs::write("build/cards.png", png::encode(r.pixels()));
+    for all in [true, false] {
+        r.state.all = all;
+        for whole in [false, true] {
+            let mut lists = Vec::new();
+            let mut frames = Vec::new();
+            let mut pixels = 0u64;
+            for _ in 0..1000 {
+                if whole {
+                    r.invalidate();
+                }
+                let start = Instant::now();
+                step(&mut r.state);
+                r.touch();
+                r.frame(1.0 / 120.0);
+                lists.push(start.elapsed().as_secs_f64() * 1000.0);
+                for area in r.render() {
+                    pixels += (area.x.to - area.x.from) as u64 * (area.y.to - area.y.from) as u64;
+                }
+                frames.push(start.elapsed().as_secs_f64() * 1000.0);
+            }
+            lists.sort_by(|a, b| a.total_cmp(b));
+            frames.sort_by(|a, b| a.total_cmp(b));
+            println!(
+                "brille {} {}: view and layout {:.3} ms, whole frame {:.3} ms, p95 {:.3} ms, {} pixels",
+                if all { "all" } else { "one" }, if whole { "full repaint" } else { "damage only" },
+                lists[500], frames[500], frames[950], pixels / 1000
+            );
+        }
+    }
+    0
+}

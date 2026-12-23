@@ -1,0 +1,116 @@
+from RattleGenerated.Prelude use ThisTarget
+mod proofs ⦃this_target : ThisTarget⦄ where
+
+pub mod Lists
+pub mod Products
+
+from Prim.Native.Nat use suc, zero
+from Rattle.brille_kernel.crate.needs use
+    blend-blend-returns-clause-high-goal, blend-blend-returns-clause-low-goal, pixels-fill-loop-i-preserved-goal,
+    share-portion-returns-clause-rest-goal, share-share-loop-weight-preserved-goal, span-topmost-loop-i-init-goal,
+    span-topmost-loop-i-preserved-goal, span-topmost-returns-then-contains-clause-hit-goal
+from Rattle.brille_kernel.crate.proofs.Lists use below-pushed, drop-pushed, hit_is, none_past, sum-pushed
+from Rattle.brille_kernel.crate.proofs.Products use Cut, mean_above, mean_below, rest_fits
+from Rattle.brille_kernel.specs use sum
+from Rattle.core.specs.Lemmas.Auto use auto
+from Rattle.core.specs.Lemmas.Unsafe.Elements use at_bound, at_set_other, at_set_same, same_or_not
+from RattleGenerated.Prelude use
+    List, None, Option, Some, [], drop, false, inl, inr, length, refl, true, ℕ, ℤ, ⊤, ◌*◌, ◌++◌, ◌+◌, ◌-◌, ◌/◌, ◌<◌,
+    ◌^◌, ◌∷◌, ◌≡◌, ◌≢◌, ◌≤◌, ◌⊎◌
+from native.List use get_elem?, length-append
+from std.Path use ap, sym, ◌∙◌
+
+pub ruleset default_tactic = (auto, sum-pushed)
+
+pub blend-blend-returns-clause-low {𝓁} : blend-blend-returns-clause-low-goal {𝓁}
+blend-blend-returns-clause-low known =
+    rw (known.kept.is, known.added.is) (mean_above known.args.under known.args.over known.args.alpha omega)
+
+pub blend-blend-returns-clause-high {𝓁} : blend-blend-returns-clause-high-goal {𝓁}
+blend-blend-returns-clause-high known =
+    rw (known.kept.is, known.added.is) (mean_below known.args.under known.args.over known.args.alpha omega)
+
+pub share-portion-returns-clause-rest {𝓁} : share-portion-returns-clause-rest-goal {𝓁}
+share-portion-returns-clause-rest known =
+    rest_fits known.args.space known.args.weight known.args.all known.requires.0 known.requires.1
+
+pub span-topmost-loop-i-init {𝓁} : span-topmost-loop-i-init-goal {𝓁}
+span-topmost-loop-i-init known =
+    (grind, λ j past. none_past known.args.all.now j known.args.x known.args.y (grind))
+
+pub span-topmost-returns-then-contains-clause-hit {𝓁} : span-topmost-returns-then-contains-clause-hit-goal {𝓁}
+span-topmost-returns-then-contains-clause-hit known i found =
+    let is_i : known.i.result ≡ i = grind only found in
+    let has : get_elem? known.args.all.now i ≡ Some known.element-all.value =
+        rw (sym is_i) known.element-all.is in
+    (hit_is known.args.all.now i known.element-all.value known.args.x known.args.y has).1
+      (known.contains.ensures.value.0 known.if-contains.is)
+
+pub span-topmost-loop-i-preserved {𝓁} : span-topmost-loop-i-preserved-goal {𝓁}
+span-topmost-loop-i-preserved known =
+    ( omega
+    , λ j from hit.
+        let cases : (j ≡ known.i.result) ⊎ (known.loop-i.i ≤ j) = omega in
+        elim cases [
+          | inl here ↦
+              let has : get_elem? known.args.all.now j ≡ Some known.element-all.value =
+                  rw here known.element-all.is in
+              let is_hit : known.contains.result ≡ true =
+                  known.contains.ensures.value.1
+                    ((hit_is known.args.all.now j known.element-all.value known.args.x known.args.y has).0 hit) in
+              absurd (grind only (is_hit, known.if-contains.is))
+          | inr above ↦ known.loop-i.invariant.1 j above hit
+        ]
+    )
+
+pub pixels-fill-loop-i-preserved {𝓁} : pixels-fill-loop-i-preserved-goal {𝓁}
+pixels-fill-loop-i-preserved known =
+    let i : ℕ = known.loop-i.i in
+    let row : List ℕ = known.loop-i.row in
+    let color : ℕ = known.args.color in
+    let bound : i < length row = at_bound row i known.element-row.is in
+    ( omega
+    , inr omega
+    , (λ j from below. elim (same_or_not j i) [
+          | inl here ↦ rw here (at_set_same row i color bound)
+          | inr other ↦ at_set_other row i j color other ∙ known.loop-i.invariant.2 j from (omega other)
+        ])
+    , (λ j outside.
+        let other : j ≢ i = λ here. elim outside [ inl before ↦ omega (here, before) | inr after ↦ omega (here, after) ] in
+        let was : (j < known.args.from) ⊎ (i ≤ j) =
+            elim outside [ inl before ↦ inl before | inr after ↦ inr (omega after) ] in
+        at_set_other row i j color other ∙ known.loop-i.invariant.3 j was)
+    )
+
+pub share-share-loop-weight-preserved {𝓁} : share-share-loop-weight-preserved-goal {𝓁}
+share-share-loop-weight-preserved known =
+    let weights : List ℕ = known.args.weights.now in
+    let parts : List ℕ = known.loop-weight.parts in
+    let space : ℕ = known.loop-weight.space_left in
+    let all : ℕ = known.loop-weight.weight_left in
+    let weight : ℕ = known.in-Some.field-0.now in
+    let part : ℕ = known.after-if-weight_left-gt0.part in
+    let left : ℕ = known.after-if-weight_left-gt0.weight_left in
+    let to_come : List ℕ = known.borrow-next.new in
+    let was = known.loop-weight.invariant in
+    let split : known.loop-weight.weight-iterator ≡ weight ∷ to_come = grind in
+    let found : drop (length parts) weights ≡ weight ∷ to_come = was.1 ∙ split in
+    let summed : sum known.loop-weight.weight-iterator ≡ weight + sum to_come = ap sum split in
+    let cut : Cut space weight all part left = grind in
+    rw known.push.ensures.value
+      ( omega (length-append parts [ part ], was.0, ap length split)
+      , drop-pushed parts weights part weight to_come found
+      , omega (sum-pushed parts part, was.2, known.space_left.is, cut.0)
+      , (λ fits. omega (was.3 fits, summed, cut.1 (omega (was.3 fits, summed))))
+      , (λ some fits none.
+          elim (cut.4 (omega (was.3 fits, summed)) none) [
+            | inl empty ↦ omega (was.4 some fits empty, known.space_left.is)
+            | inr everything ↦ omega (everything, known.space_left.is)
+          ])
+      , (λ enough fits.
+          let light : weight ≤ all = omega (was.3 fits, summed) in
+          let kept = was.5 enough fits in
+          ( omega (cut.1 light, cut.3 light kept.0, known.space_left.is, cut.0)
+          , below-pushed parts weights part weight to_come kept.1 found (cut.2 light kept.0)
+          ))
+      )

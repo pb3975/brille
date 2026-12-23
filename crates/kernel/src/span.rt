@@ -1,0 +1,160 @@
+//! Ranges on one axis, and rectangles made of two.
+
+/// The whole numbers from `from` up to, but not including, `to`. It is empty if `to` isn't above `from`.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub struct Span {
+    pub from: i32,
+    pub to: i32,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub struct Bounds {
+    pub x: Span,
+    pub y: Span,
+}
+
+impl Span {
+    #[total]
+    pub fn new(from: i32, to: i32) -> Span
+        ensures { (result.from ≡ from) × (result.to ≡ to) }
+    {
+        Span { from, to }
+    }
+
+    #[total]
+    pub fn contains(self, at: i32) -> bool
+        ensures { (result ≡ true) ↔ specs.Within self.from self.to at }
+    {
+        self.from <= at && at < self.to
+    }
+
+    #[total]
+    pub fn is_empty(self) -> bool
+        ensures { (result ≡ true) ↔ (self.to ≤ℤ self.from) }
+    {
+        self.to <= self.from
+    }
+
+    /// What is in both, and nothing else.
+    #[total]
+    pub fn clip(self, other: Span) -> Span
+        ensures {
+            (at : ℤ) → specs.Within result.from result.to at ↔
+                (specs.Within self.from self.to at × specs.Within other.from other.to at)
+        }
+    {
+        let from = if self.from < other.from { other.from } else { self.from };
+        let to = if self.to < other.to { self.to } else { other.to };
+        Span { from, to }
+    }
+
+    /// The least span that has both. An empty one adds nothing.
+    #[total]
+    pub fn cover(self, other: Span) -> Span
+        ensures {
+            (at : ℤ) → (specs.Within self.from self.to at ⊎ specs.Within other.from other.to at) →
+                specs.Within result.from result.to at
+        }
+    {
+        if self.is_empty() {
+            return other;
+        }
+        if other.is_empty() {
+            return self;
+        }
+        let from = if self.from < other.from { self.from } else { other.from };
+        let to = if self.to < other.to { other.to } else { self.to };
+        Span { from, to }
+    }
+}
+
+impl Bounds {
+    #[total]
+    pub fn new(left: i32, top: i32, right: i32, bottom: i32) -> Bounds
+        ensures {
+            (result.x.from ≡ left) × (result.x.to ≡ right) × (result.y.from ≡ top) × (result.y.to ≡ bottom)
+        }
+    {
+        Bounds { x: Span { from: left, to: right }, y: Span { from: top, to: bottom } }
+    }
+
+    #[total]
+    pub fn contains(self, x: i32, y: i32) -> bool
+        ensures { (result ≡ true) ↔ specs.Inside self.x.from self.x.to self.y.from self.y.to x y }
+    {
+        self.x.contains(x) && self.y.contains(y)
+    }
+
+    #[total]
+    pub fn is_empty(self) -> bool
+        ensures { (result ≡ true) ↔ ((self.x.to ≤ℤ self.x.from) ⊎ (self.y.to ≤ℤ self.y.from)) }
+    {
+        self.x.is_empty() || self.y.is_empty()
+    }
+
+    #[total]
+    pub fn clip(self, other: Bounds) -> Bounds
+        ensures {
+            (x y : ℤ) → specs.Inside result.x.from result.x.to result.y.from result.y.to x y ↔
+                (specs.Inside self.x.from self.x.to self.y.from self.y.to x y ×
+                    specs.Inside other.x.from other.x.to other.y.from other.y.to x y)
+        }
+    {
+        Bounds { x: self.x.clip(other.x), y: self.y.clip(other.y) }
+    }
+
+    /// The least rectangle that has both. An empty one adds nothing.
+    #[total]
+    pub fn cover(self, other: Bounds) -> Bounds
+        ensures {
+            (x y : ℤ) → (specs.Inside self.x.from self.x.to self.y.from self.y.to x y ⊎
+                    specs.Inside other.x.from other.x.to other.y.from other.y.to x y) →
+                specs.Inside result.x.from result.x.to result.y.from result.y.to x y
+        }
+    {
+        if self.is_empty() {
+            return other;
+        }
+        if other.is_empty() {
+            return self;
+        }
+        Bounds { x: self.x.cover(other.x), y: self.y.cover(other.y) }
+    }
+}
+
+/// The last of these rectangles that has the point. They are in painting order, so that is the one on top.
+#[total]
+pub fn topmost(all: &[Bounds], x: i32, y: i32) -> Option<usize>
+    ensures hit { (i : ℕ) → result ≡ Some i → specs.HitAt all.now i x y }
+    ensures top { (i j : ℕ) → result ≡ Some i → i < j → ¬ specs.HitAt all.now j x y }
+    ensures miss { result ≡ None → (j : ℕ) → ¬ specs.HitAt all.now j x y }
+{
+    let mut i = all.len();
+    while i > 0 {
+        i -= 1;
+        if all[i].contains(x, y) {
+            return Some(i);
+        }
+    }
+    None
+}
+
+/// Where an item goes that leaves `free` room. `Middle` rounds toward the start.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Place {
+    Start,
+    Middle,
+    End,
+}
+
+/// How far from the start the item goes. It never goes past the end.
+#[total]
+pub fn offset(free: u32, place: Place) -> u32
+    ensures { result ≤ free }
+{
+    match place {
+        Place::Start => 0,
+        Place::Middle => free / 2,
+        Place::End => free,
+    }
+}

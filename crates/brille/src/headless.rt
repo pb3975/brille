@@ -1,0 +1,344 @@
+//! Runs an app with no window, on a clock of its own: it saves pictures, prints the tree, and follows a script.
+//!
+//! The same script gives the same pixels each time, on any machine.
+
+use super::app::App;
+use super::input::{Key, KeyPress, Mods};
+use super::runtime::{Env, Runtime};
+use brille_paint::png;
+use std::fs;
+use std::time::Instant;
+
+pub struct Options {
+    pub is_headless: bool,
+    snap: Option<String>,
+    tree: bool,
+    script: Option<String>,
+    scene: Option<String>,
+    list_scenes: bool,
+    help: bool,
+    size: Option<(f32, f32)>,
+    scale: f32,
+    is_dark: Option<bool>,
+    wait: Option<f32>,
+    bench: Option<f32>,
+}
+
+const USAGE: &str = "options:
+  --snap FILE       save a picture as PNG, once everything that moves has arrived
+  --tree            print every element: its role, its text, its key and its place
+  --script FILE     follow a script, with one step a line; - reads it from standard input
+  --scene NAME      start in this scene
+  --scenes          list the scenes
+  --size WxH        the window's size in points
+  --scale N         pixels for each point, 1 by default
+  --light, --dark   the colors
+  --wait SECONDS    let this much time pass before --snap or --tree, and not until all is still
+  --bench SECONDS   draw each frame of this much time, and print how long they took
+  --help            print this
+
+steps of a script:
+  click KEY         press the element with this key, or \"the text\" that it shows
+  hover KEY         move the pointer to an element
+  move X Y          move the pointer; down and up press and release its button there
+  drag KEY DX DY    press an element, move this far in ten steps, and release
+  wheel KEY DY      scroll over an element
+  key NAME          a key, as in Enter, a, ctrl+a or shift+Tab
+  type TEXT         type this into the field with the focus
+  paste TEXT        put this there at once, as from the clipboard
+  wait SECONDS      let time pass; settle waits until nothing moves
+  snap FILE         save a picture
+  tree              print every element
+  expect TEXT       fail unless some element shows exactly this
+  absent TEXT       fail if one does
+  focus KEY         fail unless this element has the focus";
+
+impl Options {
+    pub fn read(arguments: Vec<String>) -> Result<Options, String> {
+        let mut options = Options {
+            is_headless: false,
+            snap: None,
+            tree: false,
+            script: None,
+            scene: None,
+            list_scenes: false,
+            help: false,
+            size: None,
+            scale: 1.0,
+            is_dark: None,
+            wait: None,
+            bench: None,
+        };
+        let mut rest = arguments.into_iter();
+        while let Some(name) = rest.next() {
+            let mut value = || rest.next().ok_or(format!("{name} needs a value"));
+            match name.as_str() {
+                "--snap" => options.snap = Some(value()?),
+                "--script" => options.script = Some(value()?),
+                "--scene" => options.scene = Some(value()?),
+                "--size" => {
+                    let text = value()?;
+                    let size = text.split_once('x').and_then(|(w, h)| Some((number(w)?, number(h)?)));
+                    options.size = Some(size.ok_or(format!("--size {text} isn't like 800x600"))?);
+                }
+                "--scale" => {
+                    let text = value()?;
+                    options.scale = number(&text).filter(|s| *s >= 0.5 && *s <= 8.0).ok_or("--scale goes from 0.5 to 8")?;
+                }
+                "--bench" => {
+                    let text = value()?;
+                    options.bench = Some(number(&text).ok_or(format!("--bench {text} isn't a number"))?);
+                }
+                "--wait" => {
+                    let text = value()?;
+                    options.wait = Some(number(&text).ok_or(format!("--wait {text} isn't a number"))?);
+                }
+                "--tree" => options.tree = true,
+                "--scenes" => options.list_scenes = true,
+                "--help" => options.help = true,
+                "--light" => options.is_dark = Some(false),
+                "--dark" => options.is_dark = Some(true),
+                _ => return Err(format!("unknown option {name}\n\n{USAGE}")),
+            }
+        }
+        options.is_headless = options.snap.is_some()
+            || options.tree
+            || options.script.is_some()
+            || options.list_scenes
+            || options.bench.is_some()
+            || options.help;
+        Ok(options)
+    }
+}
+
+fn number(text: &str) -> Option<f32> {
+    text.trim().parse::<f32>().ok().filter(|n| n.is_finite())
+}
+
+/// Applies the options that a window has too.
+pub fn prepare<S>(mut app: App<S>, options: &Options) -> Result<App<S>, String> {
+    if let Some(size) = options.size {
+        app.size = size;
+    }
+    if let Some(is_dark) = options.is_dark {
+        app.is_dark = is_dark;
+    }
+    if let Some(name) = &options.scene {
+        let set = match app.scenes.iter().find(|s| s.name == name.as_str()) {
+            Some(scene) => scene.set,
+            None => return Err(format!("there is no scene {name}; --scenes lists them")),
+        };
+        set(&mut app.state);
+    }
+    Ok(app)
+}
+
+pub fn run<S>(app: App<S>, options: Options) -> u8 {
+    if options.help {
+        println!("{USAGE}");
+        return 0;
+    }
+    if options.list_scenes {
+        for scene in &app.scenes {
+            println!("{}", scene.name);
+        }
+        return 0;
+    }
+    match drive(app, options) {
+        Ok(()) => 0,
+        Err(message) => {
+            eprintln!("{message}");
+            1
+        }
+    }
+}
+
+struct Session<S> {
+    runtime: Runtime<S>,
+    timer: Option<super::app::Timer<S>>,
+    /// Until the timer runs again.
+    left: f32,
+}
+
+const FRAME: f32 = 1.0 / 60.0;
+
+impl<S> Session<S> {
+    fn wait(&mut self, seconds: f32) {
+        let mut rest = seconds;
+        while rest > 0.0 {
+            let dt = rest.min(FRAME);
+            if let Some(timer) = &self.timer {
+                self.left -= dt;
+                if self.left <= 0.0 {
+                    (timer.run)(&mut self.runtime.state);
+                    self.runtime.touch();
+                    self.left += timer.every.max(FRAME);
+                }
+            }
+            self.runtime.frame(dt);
+            rest -= dt;
+        }
+    }
+
+    /// Draws every frame of this much time, as a window would, and prints what that cost.
+    fn bench(&mut self, seconds: f32) {
+        let (mut thinking, mut drawing, mut worst, mut pixels) = (0.0f32, 0.0f32, 0.0f32, 0u64);
+        let count = ((seconds / FRAME).ceil() as u32).max(1);
+        for _ in 0..count {
+            let start = Instant::now();
+            self.wait(FRAME);
+            let thought = start.elapsed().as_secs_f32();
+            for area in self.runtime.render() {
+                pixels += (area.x.to - area.x.from) as u64 * (area.y.to - area.y.from) as u64;
+            }
+            let all = start.elapsed().as_secs_f32();
+            thinking += thought;
+            drawing += all - thought;
+            worst = worst.max(all);
+        }
+        let mean = |total: f32| total / count as f32 * 1000.0;
+        println!(
+            "{count} frames: {:.2} ms each, {:.2} for the view and layout and {:.2} for {} pixels; the worst took {:.2} ms",
+            mean(thinking + drawing), mean(thinking), mean(drawing), pixels / count as u64, worst * 1000.0
+        );
+    }
+
+    fn snap(&mut self, path: &str) -> Result<(), String> {
+        self.runtime.render();
+        fs::write(path, png::encode(self.runtime.pixels())).map_err(|e| format!("can't write {path}: {e}"))
+    }
+
+    fn place(&mut self, target: &str) -> Result<(f32, f32), String> {
+        let found = match target.strip_prefix('"') {
+            Some(text) => self.runtime.find_text(text.trim_end_matches('"')),
+            None => self.runtime.find(target).or(self.runtime.find_text(target)),
+        };
+        found.ok_or(format!("nothing shows or is called {target}"))
+    }
+}
+
+fn drive<S>(app: App<S>, options: Options) -> Result<(), String> {
+    let app = prepare(app, &options)?;
+    let env = Env { is_dark: app.is_dark, scale: options.scale };
+    let mut session = Session { runtime: Runtime::new(app.state, app.view, app.size, env), timer: app.timer, left: 0.0 };
+    if let Some(timer) = &session.timer {
+        session.left = timer.every;
+    }
+    session.runtime.frame(0.0);
+
+    if let Some(path) = &options.script {
+        let script = if path == "-" { read_input() } else { fs::read_to_string(path) }
+            .map_err(|e| format!("can't read {path}: {e}"))?;
+        let mut line_number = 0;
+        for line in script.lines() {
+            line_number += 1;
+            step(&mut session, line.trim()).map_err(|e| format!("{path}:{line_number}: {line}\n  {e}"))?;
+        }
+    }
+    if let Some(seconds) = options.bench {
+        session.bench(seconds);
+        return Ok(());
+    }
+    match options.wait {
+        Some(seconds) => session.wait(seconds),
+        None => session.runtime.finish_motion(),
+    }
+    if options.tree {
+        print!("{}", session.runtime.tree());
+    }
+    if let Some(path) = &options.snap {
+        session.snap(path)?;
+    }
+    Ok(())
+}
+
+fn read_input() -> std::io::Result<String> {
+    let mut text = String::new();
+    std::io::Read::read_to_string(&mut std::io::stdin(), &mut text)?;
+    Ok(text)
+}
+
+/// Reads a key such as `ctrl+shift+z`.
+fn key_press(name: &str) -> Option<KeyPress> {
+    let mut mods = Mods::NONE;
+    let mut rest = name;
+    while let Some((first, after)) = rest.split_once('+') {
+        match first {
+            "ctrl" => mods.ctrl = true,
+            "shift" => mods.shift = true,
+            "alt" => mods.alt = true,
+            _ => break,
+        }
+        rest = after;
+    }
+    Some(KeyPress { key: Key::named(rest)?, mods })
+}
+
+fn step<S>(session: &mut Session<S>, line: &str) -> Result<(), String> {
+    if line.is_empty() || line.starts_with('#') {
+        return Ok(());
+    }
+    let (verb, rest) = line.split_once(' ').unwrap_or((line, ""));
+    let rest = rest.trim();
+    let words: Vec<&str> = rest.split(' ').filter(|w| !w.is_empty()).collect();
+    let numeric = |i: usize| words.get(i).and_then(|w| number(w)).ok_or(format!("{verb} needs a number"));
+    match verb {
+        "click" => {
+            let (x, y) = session.place(rest)?;
+            session.runtime.pointer_down(x, y);
+            session.wait(FRAME * 3.0);
+            session.runtime.pointer_up(x, y);
+        }
+        "move" | "down" | "up" => {
+            let (x, y) = (numeric(0)?, numeric(1)?);
+            match verb {
+                "move" => session.runtime.pointer_move(x, y),
+                "down" => session.runtime.pointer_down(x, y),
+                _ => session.runtime.pointer_up(x, y),
+            }
+        }
+        "hover" => {
+            let (x, y) = session.place(rest)?;
+            session.runtime.pointer_move(x, y);
+        }
+        "drag" => {
+            let (x, y) = session.place(words.get(0).copied().unwrap_or(""))?;
+            let (dx, dy) = (numeric(1)?, numeric(2)?);
+            session.runtime.pointer_down(x, y);
+            for i in 1..11 {
+                let part = i as f32 / 10.0;
+                session.runtime.pointer_move(x + dx * part, y + dy * part);
+                session.wait(FRAME);
+            }
+            session.runtime.pointer_up(x + dx, y + dy);
+        }
+        "wheel" => {
+            let (x, y) = session.place(words.get(0).copied().unwrap_or(""))?;
+            session.runtime.pointer_move(x, y);
+            session.runtime.wheel(numeric(1)?);
+        }
+        "key" => session.runtime.key(key_press(rest).ok_or(format!("there is no key {rest}"))?),
+        "type" => session.runtime.type_text(rest),
+        "paste" => session.runtime.paste(rest),
+        "wait" => session.wait(numeric(0)?),
+        "settle" => session.runtime.finish_motion(),
+        "snap" => session.snap(rest)?,
+        "tree" => print!("{}", session.runtime.tree()),
+        "expect" => {
+            session.runtime.find_text(rest).ok_or("nothing shows this".to_string())?;
+        }
+        "absent" => {
+            if session.runtime.find_text(rest).is_some() {
+                return Err("something shows this".to_string());
+            }
+        }
+        "focus" => {
+            let focused = session.runtime.focused();
+            if focused.as_deref() != Some(rest) {
+                return Err(format!("the focus is on {}", focused.unwrap_or("nothing with a key".to_string())));
+            }
+        }
+        _ => return Err(format!("there is no step {verb}")),
+    }
+    Ok(())
+}

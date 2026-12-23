@@ -1,0 +1,424 @@
+//! Draws rounded boxes, borders, shadows and strokes, with smooth edges.
+//!
+//! Coverage comes from the distance between a pixel's center and the shape's edge. Only pixels near an edge need
+//! that: each row's middle is one plain fill.
+
+use super::color::Color;
+use super::font::Bitmap;
+use super::geometry::{Point, Rect};
+use super::pixmap::{self, Pixmap};
+use super::scene::{Clip, Fill};
+use brille_kernel::span::{Bounds, Span};
+
+/// A box with round corners, in the form that distances are computed from.
+#[derive(Clone, Copy)]
+struct Round {
+    cx: f32,
+    cy: f32,
+    /// Half its size.
+    hx: f32,
+    hy: f32,
+    radius: f32,
+}
+
+impl Round {
+    fn new(rect: Rect, radius: f32) -> Round {
+        let (hx, hy) = (rect.w.max(0.0) / 2.0, rect.h.max(0.0) / 2.0);
+        Round { cx: rect.x + hx, cy: rect.y + hy, hx, hy, radius: radius.max(0.0).min(hx).min(hy) }
+    }
+
+    /// How much of the pixel with this center is inside.
+    fn coverage(&self, x: f32, y: f32) -> f32 {
+        if self.radius < 0.01 {
+            // With square corners it is a product, which is exact. A box thinner than a pixel can't fill one.
+            let across = (self.hx - (x - self.cx).abs() + 0.5).max(0.0).min(1.0).min(self.hx * 2.0);
+            let down = (self.hy - (y - self.cy).abs() + 0.5).max(0.0).min(1.0).min(self.hy * 2.0);
+            return across * down;
+        }
+        let qx = (x - self.cx).abs() - self.hx + self.radius;
+        let qy = (y - self.cy).abs() - self.hy + self.radius;
+        let distance = if qx > 0.0 && qy > 0.0 { (qx * qx + qy * qy).sqrt() } else { qx.max(qy) };
+        (0.5 - (distance - self.radius)).max(0.0).min(1.0)
+    }
+
+    /// The pixels of a row that are surely all inside.
+    fn solid(&self, y: f32) -> Span {
+        let qy = (y - self.cy).abs() - self.hy + self.radius;
+        let reach = self.radius - 0.5;
+        let half = if qy > 0.0 {
+            if reach < qy {
+                return Span::new(0, 0);
+            }
+            self.hx - self.radius + (reach * reach - qy * qy).sqrt()
+        } else {
+            if qy > reach {
+                return Span::new(0, 0);
+            }
+            self.hx - 0.5
+        };
+        // A pixel's center is half a pixel from its left edge.
+        Span::new((self.cx - half - 0.5).ceil() as i32, (self.cx + half - 0.5).floor() as i32 + 1)
+    }
+}
+
+fn to_byte(coverage: f32) -> u8 {
+    (coverage * 255.0 + 0.5) as u8
+}
+
+/// The part of a clip that isn't a plain rectangle.
+fn corners(clip: &Clip) -> Option<Round> {
+    clip.round.map(|(rect, radius)| Round::new(rect, radius))
+}
+
+/// Whether all of a row's pixels in this span are inside the clip's corners.
+fn is_whole(corners: &Option<Round>, y: f32, span: Span) -> bool {
+    match corners {
+        None => true,
+        Some(round) => {
+            let solid = round.solid(y);
+            solid.from <= span.from && span.to <= solid.to
+        }
+    }
+}
+
+fn mix_at(row: &mut [u32], x: i32, y: f32, color: Color, coverage: f32, corners: &Option<Round>) {
+    let mut coverage = coverage;
+    if let Some(round) = corners {
+        coverage *= round.coverage(x as f32 + 0.5, y);
+    }
+    if coverage > 0.0 {
+        let pixel = &mut row[x as usize];
+        *pixel = pixmap::mix(*pixel, color, to_byte(coverage));
+    }
+}
+
+/// The color of a fill at a pixel's center.
+fn color_at(fill: &Fill, rect: Rect, x: f32, y: f32) -> Color {
+    match fill {
+        Fill::Solid(color) => *color,
+        Fill::Down(from, to) => from.mix(*to, (y - rect.y) / rect.h.max(1.0)),
+        Fill::Across(from, to) => from.mix(*to, (x - rect.x) / rect.w.max(1.0)),
+    }
+}
+
+pub fn draw_box(target: &mut Pixmap, clip: &Clip, rect: Rect, radius: f32, fill: &Fill) {
+    let area = rect.bounds().clip(clip.bounds).clip(target.bounds());
+    if area.is_empty() {
+        return;
+    }
+    let round = Round::new(rect, radius);
+    let corners = corners(clip);
+
+    // A fill that goes across has the same colors in each row, so they are computed once.
+    let across: Vec<Color> = match fill {
+        Fill::Across(..) => (area.x.from..area.x.to).map(|x| color_at(fill, rect, x as f32 + 0.5, 0.0)).collect(),
+        _ => Vec::new(),
+    };
+
+    for y in area.y.from..area.y.to {
+        let center = y as f32 + 0.5;
+        let solid = round.solid(center).clip(area.x);
+        let color = color_at(fill, rect, rect.x, center);
+        let row = target.row_mut(y as usize);
+        let plain = !solid.is_empty() && across.is_empty() && is_whole(&corners, center, solid);
+        if plain {
+            pixmap::fill(row, solid.from, solid.to, color);
+        }
+        let mut x = area.x.from;
+        while x < area.x.to {
+            if plain && x == solid.from {
+                x = solid.to;
+                continue;
+            }
+            let color = if across.is_empty() { color } else { across[(x - area.x.from) as usize] };
+            mix_at(row, x, center, color, round.coverage(x as f32 + 0.5, center), &corners);
+            x += 1;
+        }
+    }
+}
+
+/// A line of this width along the inside of a box's edge.
+pub fn draw_border(target: &mut Pixmap, clip: &Clip, rect: Rect, radius: f32, width: f32, color: Color) {
+    let area = rect.bounds().clip(clip.bounds).clip(target.bounds());
+    if area.is_empty() || width <= 0.0 {
+        return;
+    }
+    let outer = Round::new(rect, radius);
+    let inner = Round::new(rect.grow(-width), (radius - width).max(0.0));
+    let is_open = inner.hx > 0.0 && inner.hy > 0.0;
+    let corners = corners(clip);
+
+    for y in area.y.from..area.y.to {
+        let center = y as f32 + 0.5;
+        let hole = if is_open { inner.solid(center).clip(area.x) } else { Span::new(0, 0) };
+        let row = target.row_mut(y as usize);
+        let mut x = area.x.from;
+        while x < area.x.to {
+            if x == hole.from && !hole.is_empty() {
+                x = hole.to;
+                continue;
+            }
+            let at = x as f32 + 0.5;
+            let within = if is_open { inner.coverage(at, center) } else { 0.0 };
+            mix_at(row, x, center, color, (outer.coverage(at, center) - within).max(0.0), &corners);
+            x += 1;
+        }
+    }
+}
+
+/// The share of a bell curve that is below `x`, where `x` is in standard deviations times the square root of 2.
+fn cumulative(x: f32) -> f32 {
+    let a = x.abs();
+    let p = 1.0 + a * (0.278393 + a * (0.230389 + a * (0.000972 + a * 0.078108)));
+    let rest = 0.5 / (p * p * p * p);
+    if x < 0.0 { rest } else { 1.0 - rest }
+}
+
+/// The shadow of a box, as if blurred. `blur` is twice the bell curve's standard deviation, as in CSS.
+///
+/// A blurred box is a product of two curves, but for its corners. For those, each row takes the average of the
+/// box's width at a few heights nearby, as weighted by the curve. `hide` is what will be drawn over, if anything.
+pub fn draw_shadow(target: &mut Pixmap, clip: &Clip, rect: Rect, radius: f32, blur: f32, color: Color, hide: Option<Rect>) {
+    let sigma = (blur / 2.0).max(0.3);
+    let reach = sigma * 3.0;
+    let area = rect.grow(reach).bounds().clip(clip.bounds).clip(target.bounds());
+    if area.is_empty() || color.a == 0 {
+        return;
+    }
+    let round = Round::new(rect, radius);
+    let corners = corners(clip);
+    let scale = 1.0 / (sigma * 1.4142135);
+    let covered = match hide {
+        Some(under) => Bounds::new(
+            (under.x + 1.0).ceil() as i32,
+            (under.y + 1.0).ceil() as i32,
+            (under.right() - 1.0).floor() as i32,
+            (under.bottom() - 1.0).floor() as i32,
+        ),
+        None => Bounds::new(0, 0, 0, 0),
+    };
+
+    let count = (area.x.to - area.x.from) as usize;
+    let mut levels: Vec<f32> = vec![0.0; count];
+    const SAMPLES: usize = 8;
+    for y in area.y.from..area.y.to {
+        let center = y as f32 + 0.5;
+        for level in levels.iter_mut() {
+            *level = 0.0;
+        }
+
+        // Each sample is a slice of the box, with its share of the curve and half its width.
+        let top = (round.cy - round.hy).max(center - reach);
+        let bottom = (round.cy + round.hy).min(center + reach);
+        if bottom <= top {
+            continue;
+        }
+        let step = (bottom - top) / SAMPLES as f32;
+        for i in 0..SAMPLES {
+            let from = top + step * i as f32;
+            let share = cumulative((from + step - center) * scale) - cumulative((from - center) * scale);
+            let qy = (from + step / 2.0 - round.cy).abs() - round.hy + round.radius;
+            let half = if qy > 0.0 {
+                round.hx - round.radius + (round.radius * round.radius - qy * qy).max(0.0).sqrt()
+            } else {
+                round.hx
+            };
+            if share < 0.0005 {
+                continue;
+            }
+            // In the middle, the curve has reached all of its height.
+            let flat = (half - reach).max(0.0);
+            for x in 0..count {
+                let away = ((area.x.from + x as i32) as f32 + 0.5 - round.cx).abs();
+                levels[x] += if away < flat {
+                    share
+                } else {
+                    share * (cumulative((half - away) * scale) - cumulative((-half - away) * scale))
+                };
+            }
+        }
+
+        let row = target.row_mut(y as usize);
+        let skip = if covered.y.contains(y) { covered.x } else { Span::new(0, 0) };
+        for x in 0..count {
+            let at = area.x.from + x as i32;
+            if !skip.contains(at) && levels[x] > 0.002 {
+                mix_at(row, at, center, color, levels[x].min(1.0), &corners);
+            }
+        }
+    }
+}
+
+/// A line through these points, with round ends and corners. Where it crosses itself, it is no darker.
+pub fn draw_stroke(target: &mut Pixmap, clip: &Clip, points: &[Point], width: f32, color: Color) {
+    let half = width.max(0.0) / 2.0;
+    let area = stroke_bounds(points, width).clip(clip.bounds).clip(target.bounds());
+    if area.is_empty() {
+        return;
+    }
+    let corners = corners(clip);
+    let columns = (area.x.to - area.x.from) as usize;
+    let rows = (area.y.to - area.y.from) as usize;
+    let mut coverage: Vec<f32> = vec![0.0; columns * rows];
+
+    for i in 0..points.len() {
+        // A single point is a dot.
+        let (a, b) = if i + 1 < points.len() {
+            (points[i], points[i + 1])
+        } else if points.len() == 1 {
+            (points[0], points[0])
+        } else {
+            break;
+        };
+        let (dx, dy) = (b.x - a.x, b.y - a.y);
+        let square = dx * dx + dy * dy;
+        let near = stroke_bounds(&[a, b], width).clip(area);
+        for y in near.y.from..near.y.to {
+            let start = (y - area.y.from) as usize * columns;
+            for x in near.x.from..near.x.to {
+                let (px, py) = (x as f32 + 0.5 - a.x, y as f32 + 0.5 - a.y);
+                let t = if square > 0.0 { ((px * dx + py * dy) / square).max(0.0).min(1.0) } else { 0.0 };
+                let (ox, oy) = (px - dx * t, py - dy * t);
+                let covered = (half + 0.5 - (ox * ox + oy * oy).sqrt()).max(0.0).min(1.0).min(width);
+                let slot = &mut coverage[start + (x - area.x.from) as usize];
+                if covered > *slot {
+                    *slot = covered;
+                }
+            }
+        }
+    }
+
+    for y in area.y.from..area.y.to {
+        let start = (y - area.y.from) as usize * columns;
+        let row = target.row_mut(y as usize);
+        for x in area.x.from..area.x.to {
+            let covered = coverage[start + (x - area.x.from) as usize];
+            mix_at(row, x, y as f32 + 0.5, color, covered, &corners);
+        }
+    }
+}
+
+pub fn stroke_bounds(points: &[Point], width: f32) -> Bounds {
+    if points.is_empty() {
+        return Bounds::new(0, 0, 0, 0);
+    }
+    let (mut left, mut top, mut right, mut bottom) = (points[0].x, points[0].y, points[0].x, points[0].y);
+    for p in points {
+        left = left.min(p.x);
+        top = top.min(p.y);
+        right = right.max(p.x);
+        bottom = bottom.max(p.y);
+    }
+    Rect::new(left, top, right - left, bottom - top).grow(width / 2.0 + 1.0).bounds()
+}
+
+/// A picture of coverage, in one color. `contrast` is from `text_contrast`, and 0 for shapes.
+pub fn draw_bitmap(target: &mut Pixmap, clip: &Clip, bitmap: &Bitmap, x: i32, y: i32, color: Color, contrast: f32) {
+    let (left, top) = (x + bitmap.left, y + bitmap.top);
+    let area = Bounds::new(left, top, left + bitmap.width as i32, top + bitmap.height as i32)
+        .clip(clip.bounds)
+        .clip(target.bounds());
+    if area.is_empty() {
+        return;
+    }
+    let corners = corners(clip);
+    for y in area.y.from..area.y.to {
+        let start = (y - top) as usize * bitmap.width;
+        let row = target.row_mut(y as usize);
+        for x in area.x.from..area.x.to {
+            let covered = bitmap.coverage[start + (x - left) as usize];
+            if covered == 0 {
+                continue;
+            }
+            let c = covered as f32 / 255.0;
+            mix_at(row, x, y as f32 + 0.5, color, c + c * (1.0 - c) * contrast, &corners);
+        }
+    }
+}
+
+/// Mixing in sRGB makes dark text on a light ground look thin. This says how much to thicken its edges.
+pub fn text_contrast(color: Color) -> f32 {
+    (0.75 - color.lightness()).max(0.0) * 0.6
+}
+
+#[cfg(test)]
+mod tests {
+    use super::super::color::rgb;
+    use super::*;
+
+    fn canvas() -> (Pixmap, Clip) {
+        let target = Pixmap::new(40, 40, Color::BLACK);
+        let clip = Clip { bounds: target.bounds(), round: None };
+        (target, clip)
+    }
+
+    fn light(target: &Pixmap) -> f32 {
+        target.data().iter().map(|p| (*p & 255) as f32 / 255.0).sum()
+    }
+
+    #[test]
+    fn a_box_on_the_grid_is_sharp() {
+        let (mut target, clip) = canvas();
+        draw_box(&mut target, &clip, Rect::new(5.0, 6.0, 10.0, 8.0), 0.0, &Fill::Solid(Color::WHITE));
+        assert_eq!(light(&target), 80.0);
+        assert_eq!(target.at(5, 6), Color::WHITE);
+        assert_eq!(target.at(14, 13), Color::WHITE);
+        assert_eq!(target.at(4, 6), Color::BLACK);
+        assert_eq!(target.at(15, 13), Color::BLACK);
+    }
+
+    #[test]
+    fn a_circle_has_its_area() {
+        let (mut target, clip) = canvas();
+        draw_box(&mut target, &clip, Rect::new(4.0, 4.0, 30.0, 30.0), 15.0, &Fill::Solid(Color::WHITE));
+        assert!((light(&target) - 706.86).abs() < 4.0, "{}", light(&target));
+    }
+
+    /// The fast middle of a row and the slow edges have to agree, wherever the box is.
+    #[test]
+    fn a_shifted_box_keeps_its_area() {
+        for shift in [0.0, 0.25, 0.5, 0.8] {
+            let (mut target, clip) = canvas();
+            draw_box(&mut target, &clip, Rect::new(5.0 + shift, 5.0 + shift, 12.0, 9.0), 0.0, &Fill::Solid(Color::WHITE));
+            assert!((light(&target) - 108.0).abs() < 0.2, "{shift}: {}", light(&target));
+        }
+    }
+
+    #[test]
+    fn a_border_stays_inside() {
+        let (mut target, clip) = canvas();
+        draw_border(&mut target, &clip, Rect::new(5.0, 5.0, 20.0, 20.0), 0.0, 1.0, Color::WHITE);
+        assert_eq!(light(&target), 76.0);
+        assert_eq!(target.at(6, 6), Color::BLACK);
+    }
+
+    #[test]
+    fn nothing_leaves_the_clip() {
+        let (mut target, _) = canvas();
+        let clip = Clip { bounds: Bounds::new(10, 10, 20, 20), round: None };
+        let all = Rect::new(-5.0, -5.0, 60.0, 60.0);
+        draw_box(&mut target, &clip, all, 3.0, &Fill::Solid(Color::WHITE));
+        draw_shadow(&mut target, &clip, all, 3.0, 9.0, Color::WHITE, None);
+        draw_stroke(&mut target, &clip, &[Point { x: 0.0, y: 0.0 }, Point { x: 40.0, y: 40.0 }], 9.0, Color::WHITE);
+        assert_eq!(light(&target), 100.0);
+    }
+
+    #[test]
+    fn a_shadow_fades_evenly() {
+        let (mut target, clip) = canvas();
+        draw_shadow(&mut target, &clip, Rect::new(10.0, 10.0, 20.0, 20.0), 4.0, 8.0, Color::WHITE, None);
+        assert!((light(&target) - 386.0).abs() < 12.0, "{}", light(&target));
+        assert_eq!(target.at(9, 20), target.at(30, 20));
+        assert_eq!(target.at(20, 9), target.at(20, 30));
+        assert!(target.at(5, 20).r < target.at(8, 20).r);
+    }
+
+    #[test]
+    fn a_gradient_reaches_both_colors() {
+        let (mut target, clip) = canvas();
+        draw_box(&mut target, &clip, Rect::new(0.0, 0.0, 40.0, 40.0), 0.0, &Fill::Down(rgb(0xff0000), rgb(0x0000ff)));
+        assert!(target.at(3, 0).r > 240);
+        assert!(target.at(3, 39).b > 240);
+        assert_eq!(target.at(3, 20), target.at(30, 20));
+    }
+}

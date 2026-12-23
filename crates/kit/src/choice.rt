@@ -1,0 +1,151 @@
+//! Controls that hold one of a few values.
+
+use super::icon::{Icon, icon};
+use brille::tok::{motion, radius, type_};
+use brille::{Cx, El, Key, KeyPress, Tx, col, el, row, text};
+use std::rc::Rc;
+
+/// A switch with its label on the left. It takes effect at once.
+pub fn switch<S: 'static, F: Fn(&mut S, bool) + 'static>(cx: &Cx, key: &str, label: &str, is_on: bool, set: F) -> El<S> {
+    let t = cx.theme;
+    let knob = el().key(&format!("{key}/knob")).size(16.0, 16.0).radius(radius::FULL).fill(t.knob)
+        .shadow(1.0, 2.0, t.shadow)
+        .absolute(if is_on { 18.0 } else { 2.0 }, 2.0)
+        .motion(motion::SNAPPY);
+    let track = el().key(&format!("{key}/track")).size(36.0, 20.0).radius(radius::FULL)
+        .fill(if is_on { t.accent } else { t.border_strong })
+        .child(knob);
+    row().key(key).role("switch").label(label).checked(is_on).items_center().gap(12.0).radius(radius::SMALL)
+        .on_press(move |s: &mut S| set(s, !is_on))
+        .child(text(label).grow(1.0).truncate())
+        .child(track)
+}
+
+/// A box to tick, with its label on the right.
+pub fn checkbox<S: 'static, F: Fn(&mut S, bool) + 'static>(cx: &Cx, key: &str, label: &str, is_on: bool, set: F) -> El<S> {
+    let t = cx.theme;
+    let mark = icon(Icon::Check, 14.0).key(&format!("{key}/mark")).opacity(if is_on { 1.0 } else { 0.0 }).motion(motion::QUICK);
+    let square = row().size(18.0, 18.0).center().radius(radius::SMALL)
+        .fill(if is_on { t.accent } else { t.sunken })
+        .border(1.5, if is_on { t.accent } else { t.border_strong })
+        .color(t.on_accent)
+        .child(mark);
+    row().key(key).role("checkbox").label(label).checked(is_on).items_center().gap(9.0).radius(radius::SMALL)
+        .align_self(brille::Align::Start)
+        .on_press(move |s: &mut S| set(s, !is_on))
+        .child(square)
+        .child(text(label))
+}
+
+/// Which option an arrow key goes to. It stops at both ends.
+fn step(press: KeyPress, at: usize, count: usize) -> Option<usize> {
+    if press.mods.ctrl || press.mods.alt {
+        return None;
+    }
+    match press.key {
+        Key::Left | Key::Up => Some(at.saturating_sub(1)),
+        Key::Right | Key::Down => Some((at + 1).min(count.saturating_sub(1))),
+        Key::Home => Some(0),
+        Key::End => Some(count.saturating_sub(1)),
+        _ => None,
+    }
+}
+
+/// Makes the arrow keys choose, as in every group of options, and takes the focus along.
+fn with_arrows<S: 'static>(group: El<S>, key: &str, selected: usize, count: usize, set: Rc<dyn Fn(&mut S, usize)>) -> El<S> {
+    let key = key.to_string();
+    group.on_key(move |s: &mut S, press: KeyPress, tx: &mut Tx| match step(press, selected, count) {
+        Some(to) => {
+            set(s, to);
+            tx.focus(&format!("{key}/{to}"));
+            true
+        }
+        None => false,
+    })
+}
+
+/// Options of which one holds, each on its own line.
+pub fn radio_group<S: 'static, F: Fn(&mut S, usize) + 'static>(cx: &Cx, key: &str, options: &[&str], selected: usize, set: F) -> El<S> {
+    let t = cx.theme;
+    let set: Rc<dyn Fn(&mut S, usize)> = Rc::new(set);
+    let mut group = col().key(key).role("radiogroup").gap(10.0).items_start();
+    for (i, label) in options.iter().enumerate() {
+        let is_on = i == selected;
+        let choose = set.clone();
+        let dot = el().key(&format!("{key}/{i}/dot")).size(8.0, 8.0).radius(radius::FULL).fill(t.on_accent)
+            .opacity(if is_on { 1.0 } else { 0.0 }).motion(motion::QUICK);
+        let ring = row().size(18.0, 18.0).center().radius(radius::FULL)
+            .fill(if is_on { t.accent } else { t.sunken })
+            .border(1.5, if is_on { t.accent } else { t.border_strong })
+            .child(dot);
+        group = group.child(
+            row().key(&format!("{key}/{i}")).role("radio").label(label).checked(is_on).items_center().gap(9.0)
+                .radius(radius::SMALL)
+                .on_press(move |s: &mut S| choose(s, i))
+                .child(ring)
+                .child(text(label)),
+        );
+    }
+    with_arrows(group, key, selected, options.len(), set)
+}
+
+/// Two to five short options side by side, of which one holds. The thumb slides to it.
+pub fn segmented<S: 'static, F: Fn(&mut S, usize) + 'static>(cx: &Cx, key: &str, options: &[&str], selected: usize, set: F) -> El<S> {
+    let t = cx.theme;
+    let set: Rc<dyn Fn(&mut S, usize)> = Rc::new(set);
+    let count = options.len().max(1) as f32;
+    let thumb = el().key(&format!("{key}/thumb")).radius(radius::SMALL)
+        .fill(if t.is_dark { t.control_hover } else { t.surface })
+        .shadow(1.0, 3.0, t.shadow.fade(0.6))
+        .grow(1.0)
+        .motion(motion::SNAPPY);
+    // The thumb is in a layer of its own, between empty columns that are as wide as the options.
+    let mut layer = row().inset(Some(3.0), Some(3.0), Some(3.0), Some(3.0));
+    if selected > 0 {
+        layer = layer.child(el().grow(selected as f32));
+    }
+    layer = layer.child(thumb);
+    let after = count - 1.0 - selected as f32;
+    if after > 0.0 {
+        layer = layer.child(el().grow(after));
+    }
+
+    let mut group = row().key(key).role("radiogroup").h(32.0).p(3.0).radius(radius::CONTROL).fill(t.control)
+        .align_self(brille::Align::Start).child(layer);
+    for (i, label) in options.iter().enumerate() {
+        let is_on = i == selected;
+        let choose = set.clone();
+        group = group.child(
+            row().key(&format!("{key}/{i}")).role("radio").label(label).checked(is_on).center().px(14.0).min_w(56.0)
+                .grow(1.0)
+                .radius(radius::SMALL)
+                .on_press(move |s: &mut S| choose(s, i))
+                .child(text(label).font(type_::LABEL).color(if is_on { t.text } else { t.muted })),
+        );
+    }
+    with_arrows(group, key, selected, options.len(), set)
+}
+
+/// The names of a window's pages. The line below slides to the one that is shown.
+pub fn tabs<S: 'static, F: Fn(&mut S, usize) + 'static>(cx: &Cx, key: &str, names: &[&str], selected: usize, set: F) -> El<S> {
+    let t = cx.theme;
+    let set: Rc<dyn Fn(&mut S, usize)> = Rc::new(set);
+    let mut group = row().key(key).role("tablist").gap(20.0)
+        .child(el().inset(Some(0.0), None, Some(0.0), Some(0.0)).h(1.0).fill(t.border));
+    for (i, name) in names.iter().enumerate() {
+        let is_on = i == selected;
+        let choose = set.clone();
+        let mut tab = row().key(&format!("{key}/{i}")).role("tab").label(name).checked(is_on).h(36.0).items_center()
+            .on_press(move |s: &mut S| choose(s, i))
+            .child(text(name).font(type_::LABEL).color(if is_on { t.text } else { t.muted }));
+        if is_on {
+            // The same key wherever it is, so it moves from one tab to the next.
+            tab = tab.child(
+                el().key(&format!("{key}/line")).inset(Some(0.0), None, Some(0.0), Some(0.0)).h(2.0).radius(1.0)
+                    .fill(t.accent).motion(motion::SNAPPY),
+            );
+        }
+        group = group.child(tab);
+    }
+    with_arrows(group, key, selected, names.len(), set)
+}

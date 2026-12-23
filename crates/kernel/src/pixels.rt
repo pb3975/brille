@@ -1,0 +1,16 @@
+//! Writes to a row of pixels.
+
+/// Sets the pixels from `from` up to `to`, and no others. What is past the end of the row is ignored.
+#[total]
+pub fn fill(row: &mut [u32], from: usize, to: usize, color: u32)
+    ensures size { length row.new ≡ length row.old }
+    ensures inside { (i : ℕ) → from ≤ i → i < to → i < length row.old → specs.pixel_at row.new i ≡ Some color }
+    ensures outside { (i : ℕ) → (i < from) ⊎ (to ≤ i) → specs.pixel_at row.new i ≡ specs.pixel_at row.old i }
+{
+    let end = if to < row.len() { to } else { row.len() };
+    let mut i = from;
+    while i < end {
+        row[i] = color;
+        i += 1;
+    }
+}

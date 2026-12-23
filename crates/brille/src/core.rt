@@ -1,0 +1,891 @@
+//! What is kept from one view to the next, and how a tree is shown. None of it depends on the app's type.
+
+use super::input::Cursor;
+use super::layout::lay_out;
+use super::motion::{Shade, Spring, Track};
+use super::style::{Align, Field, Kind, Mark, Position, Side};
+use super::tok::{Theme, motion, theme, type_};
+use super::tree::{Node, find, is_within, key_id, points};
+use brille_kernel::span::{Bounds, topmost};
+use brille_paint::{Clip, Color, Fill, Font, Fonts, Item, Pixmap, Point, Rect, Scene};
+use std::collections::HashMap;
+
+/// What an element has from one view to the next.
+struct Kept {
+    /// The last update that had it.
+    stamp: u64,
+    /// Its place in its parent and its size, in points.
+    x: Track,
+    y: Track,
+    w: Track,
+    h: Track,
+    opacity: Track,
+    fill: Shade,
+    border: Shade,
+    color: Shade,
+    /// How far its content is scrolled.
+    scroll: Track,
+    /// How far a field's text is moved left, to show the caret.
+    field_shift: f32,
+}
+
+/// Where a node was last shown, in points from the window's corner.
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub struct Shown {
+    pub rect: Rect,
+    /// The part of the window that it can be seen in.
+    pub clip: Rect,
+}
+
+/// What a frame leaves to do.
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub struct Pulse {
+    /// Something moves, so the next frame should come soon.
+    pub is_moving: bool,
+    /// If nothing moves, how many seconds later something will change by itself.
+    pub wake_in: Option<f32>,
+}
+
+/// How long the pointer rests on an element before its `help` shows.
+const HELP_DELAY: f32 = 0.55;
+const BLINK: f32 = 0.53;
+const CLOSE: f32 = 0.02;
+/// How near floating elements come to the window's edge.
+const MARGIN: f32 = 6.0;
+
+pub struct Core {
+    pub fonts: Fonts,
+    pub nodes: Vec<Node>,
+    kept: HashMap<u64, Kept>,
+    pub width: f32,
+    pub height: f32,
+    pub scale: f32,
+    pub theme: Theme,
+    pub time: f32,
+    stamp: u64,
+
+    pub pointer: Option<(f32, f32)>,
+    /// The node under the pointer.
+    pub hot: Option<usize>,
+    rested: f32,
+    pub pressed: Option<u64>,
+    pub focus: Option<u64>,
+    /// Whether to draw the focus: after a key, but not after a click.
+    pub shows_focus: bool,
+    /// The element that holds the focus while it is shown, and what had it before.
+    modal: Option<(u64, Option<u64>)>,
+    /// When the caret last moved. It doesn't blink right after.
+    pub touched: f32,
+    /// The elements with `autofocus` in the last view, which have had their turn.
+    seen: Vec<u64>,
+
+    pub shown: Vec<Option<Shown>>,
+    hits: Vec<Bounds>,
+    hit_nodes: Vec<usize>,
+    scene: Scene,
+    drawn: Option<Scene>,
+    pixels: Pixmap,
+}
+
+/// What a node takes from those around it.
+#[derive(Clone, Copy)]
+struct Around {
+    x: f32,
+    y: f32,
+    clip: Rect,
+    round: Option<(Rect, f32)>,
+    opacity: f32,
+    color: Color,
+    is_moving: bool,
+    /// It or what is around it is on its way to another opacity.
+    is_fading: bool,
+}
+
+struct Output {
+    scene: Scene,
+    shown: Vec<Option<Shown>>,
+    hits: Vec<Bounds>,
+    hit_nodes: Vec<usize>,
+    floating: Vec<(usize, Color)>,
+}
+
+fn intersect(a: Rect, b: Rect) -> Rect {
+    let (x, y) = (a.x.max(b.x), a.y.max(b.y));
+    Rect::new(x, y, (a.right().min(b.right()) - x).max(0.0), (a.bottom().min(b.bottom()) - y).max(0.0))
+}
+
+fn enlarge(rect: Rect, by: f32) -> Rect {
+    Rect::new(rect.x * by, rect.y * by, rect.w * by, rect.h * by)
+}
+
+/// Moves each side to the nearest pixel. Boxes that touch still touch.
+fn snap(rect: Rect) -> Rect {
+    let (x, y) = (rect.x.round(), rect.y.round());
+    Rect::new(x, y, rect.right().round() - x, rect.bottom().round() - y)
+}
+
+/// The text that a field shows, and where a byte of its own text is in that.
+pub fn visible(field: &Field) -> String {
+    if field.is_secret { "•".repeat(field.text.chars().count()) } else { field.text.clone() }
+}
+
+pub fn visible_at(field: &Field, at: usize) -> usize {
+    if field.is_secret { field.text[..at].chars().count() * '•'.len_utf8() } else { at }
+}
+
+/// The byte of a field's own text for one of what it shows.
+pub fn hidden_at(field: &Field, at: usize) -> usize {
+    if !field.is_secret {
+        return at;
+    }
+    match field.text.char_indices().nth(at / '•'.len_utf8()) {
+        Some((byte, _)) => byte,
+        None => field.text.len(),
+    }
+}
+
+impl Core {
+    pub fn new(width: f32, height: f32, scale: f32, is_dark: bool) -> Core {
+        let theme = theme(is_dark);
+        let mut core = Core {
+            fonts: Fonts::new(),
+            nodes: Vec::new(),
+            kept: HashMap::new(),
+            width,
+            height,
+            scale,
+            theme,
+            time: 0.0,
+            stamp: 0,
+            pointer: None,
+            hot: None,
+            rested: 0.0,
+            pressed: None,
+            focus: None,
+            shows_focus: false,
+            modal: None,
+            touched: 0.0,
+            seen: Vec::new(),
+            shown: Vec::new(),
+            hits: Vec::new(),
+            hit_nodes: Vec::new(),
+            scene: Scene::new(theme.bg),
+            drawn: None,
+            pixels: Pixmap::new(1, 1, theme.bg),
+        };
+        core.resize(width, height, scale);
+        core
+    }
+
+    pub fn resize(&mut self, width: f32, height: f32, scale: f32) {
+        self.width = width;
+        self.height = height;
+        self.scale = scale;
+        let size = |points: f32| (points * scale).round().max(1.0).min(16384.0) as usize;
+        self.pixels = Pixmap::new(size(width), size(height), self.theme.bg);
+        self.drawn = None;
+    }
+
+    pub fn set_dark(&mut self, is_dark: bool) {
+        self.theme = theme(is_dark);
+    }
+
+    // ---- A new view
+
+    /// Takes a new tree, lays it out, and sends what it keeps toward the new places and colors.
+    pub fn update(&mut self, nodes: Vec<Node>) {
+        self.nodes = nodes;
+        self.stamp += 1;
+        lay_out(&mut self.nodes, &self.fonts, self.width, self.height);
+        // The pointer's node may have another place now, or be gone.
+        self.hot = None;
+        for i in 0..self.nodes.len() {
+            self.keep(i);
+        }
+        let stamp = self.stamp;
+        self.kept.retain(|_, kept| kept.stamp == stamp);
+        self.settle_focus();
+    }
+
+    /// The colors that a node should have now: its fill, its border and its text.
+    fn colors(&self, i: usize) -> (Fill, Fill, Fill) {
+        let style = &self.nodes[i].style;
+        let is_hot = !self.nodes[i].is_off && self.hot.is_some_and(|hot| is_within(&self.nodes, i, hot));
+        let is_pressed = is_hot && self.pressed == Some(self.nodes[i].id);
+        let mut fill = style.fill;
+        if is_hot && self.pressed.is_none() || is_pressed {
+            fill = style.hover_fill.or(fill);
+        }
+        if is_pressed {
+            fill = style.press_fill.or(fill);
+        }
+        let clear = Fill::Solid(Color::CLEAR);
+        let border = style.border.map(|(_, color)| Fill::Solid(color));
+        let color = style.color.map(Fill::Solid);
+        (fill.unwrap_or(clear), border.unwrap_or(clear), color.unwrap_or(clear))
+    }
+
+    fn keep(&mut self, i: usize) {
+        let (fill, border, color) = self.colors(i);
+        let node = &self.nodes[i];
+        let frame = node.frame;
+        let (x, y, w, h) = (points(frame.x), points(frame.y), points(frame.w), points(frame.h));
+        let style = &node.style;
+        let stamp = self.stamp;
+        let shift = self.field_shift(i);
+
+        if let Some(kept) = self.kept.get_mut(&node.id) {
+            // With two nodes of one key, the first has it.
+            if kept.stamp == stamp {
+                return;
+            }
+            kept.stamp = stamp;
+            kept.field_shift = shift;
+            kept.opacity.target = style.opacity;
+            if style.motion.is_some() {
+                kept.x.target = x;
+                kept.y.target = y;
+                kept.w.target = w;
+                kept.h.target = h;
+                kept.border.aim(border);
+                kept.color.aim(color);
+            } else {
+                // An entrance that is under way goes on.
+                if kept.x.is_still() || style.entrance.is_none() {
+                    kept.x.jump(x);
+                    kept.y.jump(y);
+                } else {
+                    kept.x.target = x;
+                    kept.y.target = y;
+                }
+                kept.w.jump(w);
+                kept.h.jump(h);
+                kept.border = Shade::at(border);
+                kept.color = Shade::at(color);
+                if style.entrance.is_none() {
+                    kept.opacity.jump(style.opacity);
+                }
+            }
+            if style.motion.is_some() || style.hover_fill.is_some() {
+                kept.fill.aim(fill);
+            } else {
+                kept.fill = Shade::at(fill);
+            }
+            let most = (points(node.content_height) - h).max(0.0);
+            kept.scroll.target = kept.scroll.target.max(0.0).min(most);
+            return;
+        }
+
+        let mut kept = Kept {
+            stamp,
+            x: Track::at(x),
+            y: Track::at(y),
+            w: Track::at(w),
+            h: Track::at(h),
+            opacity: Track::at(style.opacity),
+            fill: Shade::at(fill),
+            border: Shade::at(border),
+            color: Shade::at(color),
+            scroll: Track::at(0.0),
+            field_shift: shift,
+        };
+        if let Some(entrance) = style.entrance {
+            // Nothing moves in the first frame.
+            if stamp > 1 {
+                kept.x.value = x + entrance.x;
+                kept.y.value = y + entrance.y;
+                kept.opacity.value = 0.0;
+            }
+        }
+        self.kept.insert(node.id, kept);
+    }
+
+    /// How far to move a field's text so that the caret can be seen, and as little as possible.
+    fn field_shift(&self, i: usize) -> f32 {
+        let node = &self.nodes[i];
+        let Kind::Field(field) = &node.style.kind else {
+            return 0.0;
+        };
+        let before = self.kept.get(&node.id).map_or(0.0, |kept| kept.field_shift);
+        let room = (points(node.frame.w) - node.style.pad[0] - node.style.pad[2]).max(1.0);
+        let shown = visible(field);
+        let font = node.style.font;
+        let caret = self.fonts.x_at(font, &shown, visible_at(field, field.caret));
+        let width = self.fonts.width(font, &shown);
+        let most = (width + 2.0 - room).max(0.0);
+        before.max(caret + 2.0 - room).min(caret).min(most).max(0.0)
+    }
+
+    fn settle_focus(&mut self) {
+        let modal = (0..self.nodes.len()).rev().find(|i| self.nodes[*i].style.modal);
+        match (modal, self.modal) {
+            (Some(i), old) if old.map(|m| m.0) != Some(self.nodes[i].id) => {
+                let before = match old {
+                    Some((_, before)) => before,
+                    None => self.focus,
+                };
+                self.modal = Some((self.nodes[i].id, before));
+                let first = (i..self.nodes[i].end).find(|n| self.nodes[*n].can_focus());
+                self.focus = first.map(|n| self.nodes[n].id);
+            }
+            (None, Some((_, before))) => {
+                self.modal = None;
+                self.focus = before;
+            }
+            _ => {}
+        }
+        for i in 0..self.nodes.len() {
+            let node = &self.nodes[i];
+            let is_new = !self.shown_before(node.id);
+            if node.style.autofocus && node.can_focus() && is_new {
+                self.focus = Some(node.id);
+                self.touched = self.time;
+            }
+        }
+        if let Some(id) = self.focus {
+            if !find(&self.nodes, id).is_some_and(|i| self.nodes[i].can_focus()) {
+                self.focus = None;
+            }
+        }
+        self.seen = self.nodes.iter().filter(|n| n.style.autofocus).map(|n| n.id).collect();
+    }
+
+    fn shown_before(&self, id: u64) -> bool {
+        self.seen.contains(&id)
+    }
+
+    // ---- Time
+
+    /// Moves everything on by `dt` seconds. It gives whether anything still moves.
+    pub fn step(&mut self, dt: f32) -> bool {
+        self.time += dt;
+        let mut is_moving = false;
+        for i in 0..self.nodes.len() {
+            let node = &self.nodes[i];
+            let style = &node.style;
+            let Some(kept) = self.kept.get_mut(&node.id) else {
+                continue;
+            };
+            let place = style.motion.or(style.entrance.map(|e| e.spring)).unwrap_or(motion::QUICK);
+            // A bounce would show an element fainter again, or brighter than it can be.
+            let fade = Spring { bounce: 0.0, ..place };
+            let shade = style.motion.unwrap_or(motion::QUICK);
+            kept.x.step(place, dt, CLOSE);
+            kept.y.step(place, dt, CLOSE);
+            kept.w.step(place, dt, CLOSE);
+            kept.h.step(place, dt, CLOSE);
+            kept.opacity.step(fade, dt, 0.004);
+            kept.fill.step(if style.hover_fill.is_some() { motion::QUICK } else { shade }, dt);
+            kept.border.step(shade, dt);
+            kept.color.step(shade, dt);
+            kept.scroll.step(motion::QUICK, dt, CLOSE);
+            is_moving |= !(kept.x.is_still()
+                && kept.y.is_still()
+                && kept.w.is_still()
+                && kept.h.is_still()
+                && kept.opacity.is_still()
+                && kept.fill.is_still()
+                && kept.border.is_still()
+                && kept.color.is_still()
+                && kept.scroll.is_still());
+        }
+        is_moving
+    }
+
+    /// When something next changes by itself: the caret blinks, or help appears.
+    pub fn wake_in(&self) -> Option<f32> {
+        let mut soonest: Option<f32> = None;
+        if self.focused_field().is_some() {
+            let phase = (self.time - self.touched) % BLINK;
+            soonest = Some((BLINK - phase).max(0.001));
+        }
+        if self.help().is_some() && self.time - self.rested < HELP_DELAY {
+            let left = (HELP_DELAY - (self.time - self.rested)).max(0.001);
+            soonest = Some(soonest.map_or(left, |s| s.min(left)));
+        }
+        soonest
+    }
+
+    // ---- The pointer
+
+    /// Finds what is under the pointer. It gives whether that has changed.
+    pub fn point(&mut self) -> bool {
+        let hot = match self.pointer {
+            Some((x, y)) => {
+                let (px, py) = ((x * self.scale).floor() as i32, (y * self.scale).floor() as i32);
+                topmost(&self.hits, px, py).map(|i| self.hit_nodes[i])
+            }
+            None => None,
+        };
+        if hot == self.hot {
+            return false;
+        }
+        let old = self.help();
+        self.hot = hot;
+        if self.help() != old {
+            self.rested = self.time;
+        }
+        self.recolor();
+        true
+    }
+
+    /// Sends fills to their new colors after the pointer moved, or its button did.
+    pub fn recolor(&mut self) {
+        for i in 0..self.nodes.len() {
+            if self.nodes[i].style.hover_fill.is_none() && self.nodes[i].style.press_fill.is_none() {
+                continue;
+            }
+            let (fill, _, _) = self.colors(i);
+            if let Some(kept) = self.kept.get_mut(&self.nodes[i].id) {
+                kept.fill.aim(fill);
+            }
+        }
+    }
+
+    /// The nearest node, from the one under the pointer up, for which `wanted` holds.
+    pub fn above<F: Fn(&Node) -> bool>(&self, from: Option<usize>, wanted: F) -> Option<usize> {
+        let mut at = from;
+        while let Some(i) = at {
+            if wanted(&self.nodes[i]) {
+                return Some(i);
+            }
+            at = self.nodes[i].parent;
+        }
+        None
+    }
+
+    fn help(&self) -> Option<usize> {
+        self.above(self.hot, |n| n.style.help.is_some())
+    }
+
+    pub fn cursor(&self) -> Cursor {
+        let from = match self.pressed {
+            Some(id) => find(&self.nodes, id),
+            None => self.hot,
+        };
+        match self.above(from, |n| n.style.cursor.is_some()) {
+            Some(i) if !self.nodes[i].is_off => self.nodes[i].style.cursor.unwrap_or(Cursor::Arrow),
+            _ => Cursor::Arrow,
+        }
+    }
+
+    /// Scrolls what is under the pointer, or what is around that if it is at its end.
+    pub fn wheel(&mut self, dy: f32) -> bool {
+        let mut from = self.hot;
+        while let Some(i) = self.above(from, |n| n.style.scroll) {
+            if self.scroll_by(i, dy) {
+                return true;
+            }
+            from = self.nodes[i].parent;
+        }
+        false
+    }
+
+    pub fn scroll_by(&mut self, i: usize, dy: f32) -> bool {
+        let node = &self.nodes[i];
+        let most = (points(node.content_height) - points(node.frame.h)).max(0.0);
+        let Some(kept) = self.kept.get_mut(&node.id) else {
+            return false;
+        };
+        let target = (kept.scroll.target + dy).max(0.0).min(most);
+        if target == kept.scroll.target {
+            return false;
+        }
+        kept.scroll.target = target;
+        true
+    }
+
+    /// Scrolls so that a node can be seen, for the keyboard's focus.
+    pub fn reveal(&mut self, i: usize) {
+        let Some(shown) = self.shown[i] else {
+            return;
+        };
+        let mut from = self.nodes[i].parent;
+        while let Some(outer) = self.above(from, |n| n.style.scroll) {
+            if let Some(view) = self.shown[outer] {
+                let above = view.rect.y + 8.0 - shown.rect.y;
+                let below = shown.rect.bottom() - view.rect.bottom() + 8.0;
+                if above > 0.0 {
+                    self.scroll_by(outer, -above);
+                } else if below > 0.0 {
+                    self.scroll_by(outer, below);
+                }
+            }
+            from = self.nodes[outer].parent;
+        }
+    }
+
+    // ---- The focus
+
+    pub fn focused(&self) -> Option<usize> {
+        find(&self.nodes, self.focus?)
+    }
+
+    pub fn focused_field(&self) -> Option<usize> {
+        self.focused().filter(|i| self.nodes[*i].is_field())
+    }
+
+    /// Moves the focus to the next node that takes it, or the one before.
+    pub fn move_focus(&mut self, back: bool) {
+        let (from, to) = match self.modal {
+            Some((id, _)) => match find(&self.nodes, id) {
+                Some(i) => (i, self.nodes[i].end),
+                None => (0, self.nodes.len()),
+            },
+            None => (0, self.nodes.len()),
+        };
+        let stops: Vec<usize> = (from..to).filter(|i| self.nodes[*i].can_focus()).collect();
+        if stops.is_empty() {
+            return;
+        }
+        let at = self.focused().and_then(|f| stops.iter().position(|s| *s == f));
+        let next = match at {
+            None => if back { stops.len() - 1 } else { 0 },
+            Some(at) => if back { (at + stops.len() - 1) % stops.len() } else { (at + 1) % stops.len() },
+        };
+        self.focus = Some(self.nodes[stops[next]].id);
+        self.shows_focus = true;
+        self.touched = self.time;
+        self.reveal(stops[next]);
+    }
+
+    pub fn is_modal(&self) -> bool {
+        self.modal.is_some()
+    }
+
+    // ---- Showing
+
+    /// Works out where everything is now, and what the frame looks like.
+    pub fn show(&mut self) {
+        let mut out = Output {
+            scene: Scene::new(self.theme.bg),
+            shown: vec![None; self.nodes.len()],
+            hits: Vec::new(),
+            hit_nodes: Vec::new(),
+            floating: Vec::new(),
+        };
+        let around = Around {
+            x: 0.0,
+            y: 0.0,
+            clip: Rect::new(0.0, 0.0, self.width, self.height),
+            round: None,
+            opacity: 1.0,
+            color: self.theme.text,
+            is_moving: false,
+            is_fading: false,
+        };
+        self.show_node(0, around, &mut out);
+        // Floating nodes may have more of them inside.
+        let mut n = 0;
+        while n < out.floating.len() {
+            let (i, color) = out.floating[n];
+            let (x, y) = self.beside_anchor(i, &out);
+            self.show_node(i, Around { x, y, color, ..around }, &mut out);
+            n += 1;
+        }
+        self.show_help(&mut out);
+        self.scene = out.scene;
+        self.shown = out.shown;
+        self.hits = out.hits;
+        self.hit_nodes = out.hit_nodes;
+    }
+
+    /// Where a floating node goes: on the side that it asks for, unless only the other has room.
+    fn beside_anchor(&self, i: usize, out: &Output) -> (f32, f32) {
+        let node = &self.nodes[i];
+        let Position::Anchored { key, side, align, gap } = &node.style.position else {
+            return (0.0, 0.0);
+        };
+        let Some(anchor) = find(&self.nodes, key_id(key)).and_then(|a| out.shown[a]) else {
+            return (0.0, 0.0);
+        };
+        self.beside(anchor.rect, points(node.frame.w), points(node.frame.h), *side, *align, *gap)
+    }
+
+    fn beside(&self, anchor: Rect, w: f32, h: f32, side: Side, align: Align, gap: f32) -> (f32, f32) {
+        let below = anchor.bottom() + gap;
+        let above = anchor.y - gap - h;
+        let fits_below = below + h <= self.height - MARGIN;
+        let fits_above = above >= MARGIN;
+        let y = match side {
+            Side::Below => if fits_below || !fits_above { below } else { above },
+            Side::Above => if fits_above || !fits_below { above } else { below },
+        };
+        let x = match align {
+            Align::Start | Align::Stretch => anchor.x,
+            Align::Center => anchor.x + (anchor.w - w) / 2.0,
+            Align::End => anchor.right() - w,
+        };
+        (x.min(self.width - MARGIN - w).max(MARGIN), y.min(self.height - MARGIN - h).max(MARGIN))
+    }
+
+    fn show_node(&self, i: usize, around: Around, out: &mut Output) {
+        let node = &self.nodes[i];
+        let style = &node.style;
+        let Some(kept) = self.kept.get(&node.id) else {
+            return;
+        };
+        let color = if style.color.is_some() { kept.color.color() } else { around.color };
+        if node.is_floating() && out.shown[i].is_none() && !out.floating.iter().any(|f| f.0 == i) {
+            out.floating.push((i, color));
+            return;
+        }
+
+        let rect = Rect::new(around.x + kept.x.value, around.y + kept.y.value, kept.w.value.max(0.0), kept.h.value.max(0.0));
+        let mut opacity = around.opacity * kept.opacity.value.max(0.0).min(1.0);
+        if style.disabled {
+            opacity *= 0.45;
+        }
+        out.shown[i] = Some(Shown { rect, clip: around.clip });
+        // What only starts to fade in is there already, for the pointer and for a test.
+        let is_fading = around.is_fading || !kept.opacity.is_still();
+        if opacity < 0.004 && !is_fading {
+            return;
+        }
+
+        // What moves is drawn between pixels, and what is still is on them.
+        let is_moving = around.is_moving
+            || !(kept.x.is_still() && kept.y.is_still() && kept.w.is_still() && kept.h.is_still() && kept.scroll.is_still());
+        let scale = self.scale;
+        let place = if is_moving { enlarge(rect, scale) } else { snap(enlarge(rect, scale)) };
+        let radius = style.radius.min(rect.w / 2.0).min(rect.h / 2.0).max(0.0) * scale;
+        let clip = Clip { bounds: snap(enlarge(around.clip, scale)).bounds(), round: around.round };
+
+        let fill = kept.fill.value();
+        if let Some(shadow) = style.shadow {
+            // The box hides the middle of its shadow, if it isn't see-through. A corner hides less.
+            let hide = if fill.is_opaque() && opacity == 1.0 { Some(place.grow(-0.3 * radius)) } else { None };
+            out.scene.push(
+                Item::Shadow {
+                    rect: place.offset(0.0, shadow.y * scale),
+                    radius,
+                    blur: shadow.blur * scale,
+                    color: shadow.color.fade(opacity),
+                    hide,
+                },
+                clip,
+            );
+        }
+        if !fill.is_clear() {
+            out.scene.push(Item::Box { rect: place, radius, fill: fill.fade(opacity) }, clip);
+        }
+        if node.is_solid() {
+            let bounds = place.bounds().clip(clip.bounds);
+            if !bounds.is_empty() {
+                out.hits.push(bounds);
+                out.hit_nodes.push(i);
+            }
+        }
+
+        let inner = Rect::new(
+            rect.x + style.pad[0],
+            rect.y + style.pad[1],
+            (rect.w - style.pad[0] - style.pad[2]).max(0.0),
+            (rect.h - style.pad[1] - style.pad[3]).max(0.0),
+        );
+        match &style.kind {
+            Kind::Box => {}
+            Kind::Text(text) => self.show_text(node, text, inner, color.fade(opacity), clip, out),
+            Kind::Field(field) => self.show_field(i, field, kept.field_shift, inner, color, opacity, around, out),
+            Kind::Drawing { width, height, marks } => {
+                let to = |p: &Point| Point {
+                    x: (inner.x + p.x / width.max(0.001) * inner.w) * scale,
+                    y: (inner.y + p.y / height.max(0.001) * inner.h) * scale,
+                };
+                for mark in marks {
+                    let item = match mark {
+                        Mark::Stroke { points, width: thick, color: own } => Item::Stroke {
+                            points: points.iter().map(to).collect(),
+                            width: thick * scale,
+                            color: own.unwrap_or(color).fade(opacity),
+                        },
+                        Mark::Area { points, color: own } => Item::Polygon {
+                            points: points.iter().map(to).collect(),
+                            fill: own.unwrap_or(color).fade(opacity),
+                        },
+                    };
+                    out.scene.push(item, clip);
+                }
+            }
+        }
+
+        let mut inside = Around { x: rect.x, y: rect.y - kept.scroll.value, opacity, color, is_moving, is_fading, ..around };
+        if style.clip {
+            inside.clip = intersect(around.clip, rect);
+            if radius > 0.5 {
+                inside.round = Some((place, radius));
+            }
+        }
+        for c in &node.children {
+            self.show_node(*c, inside, out);
+        }
+
+        if let Some((width, _)) = style.border {
+            let color = kept.border.color().fade(opacity);
+            // A thin line is at least a pixel, so that it is sharp.
+            let width = (width * scale).round().max(1.0);
+            out.scene.push(Item::Border { rect: place, radius, width, color }, clip);
+        }
+        if style.scroll {
+            self.show_thumb(node, kept.scroll.value, rect, opacity, clip, out);
+        }
+        if self.shows_focus && self.focus == Some(node.id) && !node.is_field() {
+            let ring = Rect::new(place.x, place.y, place.w, place.h).grow(3.0 * scale);
+            let clip = Clip { bounds: snap(enlarge(around.clip, scale).grow(4.0 * scale)).bounds(), round: None };
+            let width = 2.0 * scale;
+            out.scene.push(Item::Border { rect: ring, radius: radius + 3.0 * scale, width, color: self.theme.ring }, clip);
+        }
+    }
+
+    fn push_glyphs(&self, font: Font, text: &str, x: f32, top: f32, color: Color, clip: Clip, out: &mut Output) {
+        let large = font.scale(self.scale);
+        let glyphs = self.fonts.place(large, text);
+        if glyphs.is_empty() || color.a == 0 {
+            return;
+        }
+        let y = top * self.scale + self.fonts.baseline(large);
+        out.scene.push(Item::Glyphs { font: large, x: x * self.scale, y, glyphs, color }, clip);
+    }
+
+    fn show_text(&self, node: &Node, text: &str, inner: Rect, color: Color, clip: Clip, out: &mut Output) {
+        let style = &node.style;
+        let mut top = inner.y;
+        for line in &node.lines {
+            let whole = &text[line.start..line.end];
+            let is_long = style.truncate && line.width > inner.w + 0.05;
+            let short = if is_long { self.fonts.truncate(style.font, whole, inner.w) } else { String::new() };
+            let (shown, width) = if is_long { (short.as_str(), inner.w) } else { (whole, line.width) };
+            let x = match style.text_align {
+                Align::Start | Align::Stretch => inner.x,
+                Align::Center => inner.x + (inner.w - width) / 2.0,
+                Align::End => inner.right() - width,
+            };
+            self.push_glyphs(style.font, shown, x, top, color, clip, out);
+            top += style.font.line;
+        }
+    }
+
+    fn show_field(
+        &self,
+        i: usize,
+        field: &Field,
+        shift: f32,
+        inner: Rect,
+        color: Color,
+        opacity: f32,
+        around: Around,
+        out: &mut Output,
+    ) {
+        let node = &self.nodes[i];
+        let font = node.style.font;
+        let scale = self.scale;
+        // A little more room, for the caret at either end.
+        let area = intersect(around.clip, Rect::new(inner.x - 1.0, inner.y, inner.w + 2.0, inner.h));
+        let clip = Clip { bounds: snap(enlarge(area, scale)).bounds(), round: around.round };
+        let top = inner.y + (inner.h - font.line) / 2.0;
+        let left = inner.x - shift;
+        let is_focused = self.focus == Some(node.id);
+        let shown = visible(field);
+
+        let at = |byte: usize| left + self.fonts.x_at(font, &shown, visible_at(field, byte));
+        if is_focused && field.caret != field.anchor {
+            let (from, to) = (at(field.caret.min(field.anchor)), at(field.caret.max(field.anchor)));
+            let rect = snap(enlarge(Rect::new(from, top, to - from, font.line), scale));
+            let fill = Fill::Solid(self.theme.selection.fade(opacity));
+            out.scene.push(Item::Box { rect, radius: 2.0 * scale, fill }, clip);
+        }
+        if field.text.is_empty() {
+            self.push_glyphs(font, &field.placeholder, left, top, self.theme.faint.fade(opacity), clip, out);
+        } else {
+            self.push_glyphs(font, &shown, left, top, color.fade(opacity), clip, out);
+        }
+        let is_lit = (self.time - self.touched) % (BLINK * 2.0) < BLINK;
+        if is_focused && is_lit {
+            let thick = (1.5 * scale).round().max(1.0);
+            let x = (at(field.caret) * scale).round();
+            let rect = Rect::new(x, ((top + 1.0) * scale).round(), thick, ((font.line - 2.0) * scale).round());
+            out.scene.push(Item::Box { rect, radius: 0.0, fill: Fill::Solid(self.theme.accent.fade(opacity)) }, clip);
+        }
+    }
+
+    /// The bar that says where a box is scrolled to.
+    fn show_thumb(&self, node: &Node, scroll: f32, rect: Rect, opacity: f32, clip: Clip, out: &mut Output) {
+        let content = points(node.content_height);
+        if content <= rect.h + 0.5 {
+            return;
+        }
+        let room = rect.h - 6.0;
+        let length = (room * rect.h / content).max(24.0).min(room);
+        let along = (scroll / (content - rect.h)).max(0.0).min(1.0);
+        let thumb = Rect::new(rect.right() - 7.0, rect.y + 3.0 + (room - length) * along, 4.0, length);
+        let fill = Fill::Solid(self.theme.faint.fade(0.55 * opacity));
+        out.scene.push(Item::Box { rect: enlarge(thumb, self.scale), radius: 2.0 * self.scale, fill }, clip);
+    }
+
+    fn show_help(&self, out: &mut Output) {
+        if self.pressed.is_some() || self.time - self.rested < HELP_DELAY {
+            return;
+        }
+        let Some(i) = self.help() else {
+            return;
+        };
+        let (Some(help), Some(shown)) = (&self.nodes[i].style.help, out.shown[i]) else {
+            return;
+        };
+        let font = type_::CAPTION;
+        let (w, h) = (self.fonts.width(font, help).ceil() + 16.0, font.line + 8.0);
+        let (x, y) = self.beside(shown.rect, w, h, Side::Below, Align::Center, 7.0);
+        let clip = Clip { bounds: enlarge(Rect::new(0.0, 0.0, self.width, self.height), self.scale).bounds(), round: None };
+        let place = snap(enlarge(Rect::new(x, y, w, h), self.scale));
+        let radius = 6.0 * self.scale;
+        // It has the other theme's colors, so that it stands out.
+        let (fill, color) = (self.theme.text, self.theme.bg);
+        let shadow = Item::Shadow {
+            rect: place.offset(0.0, 3.0 * self.scale),
+            radius,
+            blur: 12.0 * self.scale,
+            color: self.theme.shadow,
+            hide: Some(place.grow(-0.3 * radius)),
+        };
+        out.scene.push(shadow, clip);
+        out.scene.push(Item::Box { rect: place, radius, fill: Fill::Solid(fill) }, clip);
+        self.push_glyphs(font, help, x + 8.0, y + 4.0, color, clip, out);
+    }
+
+    // ---- Pixels
+
+    /// Brings the pixels up to date. It gives the areas that changed.
+    pub fn render(&mut self) -> Vec<Bounds> {
+        let all = self.pixels.bounds();
+        let areas = match &self.drawn {
+            Some(before) => self.scene.damage(before, all),
+            None => vec![all],
+        };
+        for area in &areas {
+            self.scene.draw(&mut self.pixels, &mut self.fonts, *area);
+        }
+        if !areas.is_empty() {
+            self.drawn = Some(self.scene.clone());
+        }
+        areas
+    }
+
+    pub fn invalidate(&mut self) {
+        self.drawn = None;
+    }
+
+    pub fn pixels(&self) -> &Pixmap {
+        &self.pixels
+    }
+
+    /// Where a node is within its content box, from an x in the window. For fields.
+    pub fn field_index(&self, i: usize, x: f32) -> usize {
+        let node = &self.nodes[i];
+        let (Kind::Field(field), Some(shown)) = (&node.style.kind, self.shown[i]) else {
+            return 0;
+        };
+        let shift = self.kept.get(&node.id).map_or(0.0, |kept| kept.field_shift);
+        let within = x - shown.rect.x - node.style.pad[0] + shift;
+        hidden_at(field, self.fonts.index_at(node.style.font, &visible(field), within))
+    }
+}

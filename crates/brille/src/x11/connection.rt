@@ -1,0 +1,446 @@
+//! The socket: how to find and open it, and how requests, replies and events are cut out of its bytes.
+
+use std::collections::VecDeque;
+use std::env;
+use std::fs;
+use std::io::{Read, Write};
+use std::net::TcpStream;
+use std::os::fd::AsRawFd;
+use std::os::linux;
+use std::os::unix::net::UnixStream;
+use std::time::Instant;
+
+enum Stream {
+    Local(UnixStream),
+    Remote(TcpStream),
+}
+
+impl Stream {
+    fn read(&mut self, buffer: &mut [u8]) -> std::io::Result<usize> {
+        match self {
+            Stream::Local(s) => s.read(buffer),
+            Stream::Remote(s) => s.read(buffer),
+        }
+    }
+
+    fn write_all(&mut self, bytes: &[u8]) -> std::io::Result<()> {
+        match self {
+            Stream::Local(s) => s.write_all(bytes),
+            Stream::Remote(s) => s.write_all(bytes),
+        }
+    }
+
+    fn descriptor(&self) -> i32 {
+        match self {
+            Stream::Local(s) => s.as_raw_fd(),
+            Stream::Remote(s) => s.as_raw_fd(),
+        }
+    }
+}
+
+/// An event, an error or a reply, whole. A short one reads as zeros past its end.
+pub struct Packet {
+    pub bytes: Vec<u8>,
+}
+
+impl Packet {
+    pub fn byte(&self, at: usize) -> u8 {
+        self.bytes.get(at).copied().unwrap_or(0)
+    }
+
+    pub fn short(&self, at: usize) -> u16 {
+        u16::from_le_bytes([self.byte(at), self.byte(at + 1)])
+    }
+
+    pub fn long(&self, at: usize) -> u32 {
+        u32::from_le_bytes([self.byte(at), self.byte(at + 1), self.byte(at + 2), self.byte(at + 3)])
+    }
+
+    /// What it is, without the bit that says that another client sent it.
+    pub fn kind(&self) -> u8 {
+        self.byte(0) & 0x7f
+    }
+}
+
+/// One request while it is written. Its length goes in at the end.
+pub struct Request {
+    bytes: Vec<u8>,
+}
+
+impl Request {
+    pub fn new(opcode: u8, detail: u8) -> Request {
+        Request { bytes: vec![opcode, detail, 0, 0] }
+    }
+
+    pub fn byte(mut self, value: u8) -> Self {
+        self.bytes.push(value);
+        self
+    }
+
+    pub fn short(mut self, value: u16) -> Self {
+        self.bytes.extend_from_slice(&value.to_le_bytes());
+        self
+    }
+
+    pub fn long(mut self, value: u32) -> Self {
+        self.bytes.extend_from_slice(&value.to_le_bytes());
+        self
+    }
+
+    pub fn data(mut self, data: &[u8]) -> Self {
+        self.bytes.extend_from_slice(data);
+        self
+    }
+
+    pub fn finish(mut self) -> Vec<u8> {
+        while self.bytes.len() % 4 != 0 {
+            self.bytes.push(0);
+        }
+        let length = ((self.bytes.len() / 4) as u16).to_le_bytes();
+        self.bytes[2] = length[0];
+        self.bytes[3] = length[1];
+        self.bytes
+    }
+}
+
+/// What the server said of itself when the connection was made.
+pub struct Setup {
+    pub root: u32,
+    pub visual: u32,
+    pub first_key: u8,
+    pub last_key: u8,
+    /// The longest request, in bytes.
+    pub longest: usize,
+}
+
+pub struct Connection {
+    stream: Stream,
+    outgoing: Vec<u8>,
+    incoming: Vec<u8>,
+    /// Events that came while a reply was awaited.
+    waiting: VecDeque<Packet>,
+    next_id: u32,
+    pub setup: Setup,
+    /// Fences that the server hasn't answered yet.
+    pub fences: u32,
+}
+
+/// The host and the number of a display, from a name such as `:0` or `there:10.0`.
+fn read_name(name: &str) -> Option<(String, u16)> {
+    let (host, rest) = name.rsplit_once(':')?;
+    let number = rest.split('.').next()?.parse::<u16>().ok()?;
+    Some((host.to_string(), number))
+}
+
+/// The secret that lets a client in, as `xauth` keeps it.
+fn read_secret(number: u16) -> Option<(Vec<u8>, Vec<u8>)> {
+    let path = env::var("XAUTHORITY").ok().or(env::var("HOME").ok().map(|home| format!("{home}/.Xauthority")))?;
+    let data = fs::read(&path).ok()?;
+    let host = fs::read_to_string("/proc/sys/kernel/hostname").unwrap_or(String::new());
+    let display = format!("{number}");
+    let mut at = 0;
+    let mut second_best = None;
+    while at + 2 <= data.len() {
+        let family = u16::from_be_bytes([data[at], data[at + 1]]);
+        at += 2;
+        let mut parts: Vec<Vec<u8>> = Vec::new();
+        for _ in 0..4 {
+            let length = u16::from_be_bytes([*data.get(at)?, *data.get(at + 1)?]) as usize;
+            parts.push(data.get(at + 2..at + 2 + length)?.to_vec());
+            at += 2 + length;
+        }
+        let secret = parts.pop()?;
+        let kind = parts.pop()?;
+        let is_ours = parts[1].is_empty() || &parts[1] == display.as_bytes();
+        if !is_ours || &kind != b"MIT-MAGIC-COOKIE-1" {
+            continue;
+        }
+        // 256 is this machine and 65535 any.
+        if family == 65535 || family == 256 && &parts[0] == host.trim().as_bytes() {
+            return Some((kind, secret));
+        }
+        second_best = Some((kind, secret));
+    }
+    second_best
+}
+
+fn pad(bytes: &mut Vec<u8>) {
+    while bytes.len() % 4 != 0 {
+        bytes.push(0);
+    }
+}
+
+impl Connection {
+    /// Opens the display that `DISPLAY` names.
+    pub fn open() -> Result<Connection, String> {
+        let name = env::var("DISPLAY").map_err(|_| "DISPLAY isn't set, so there is no X11 or XWayland display".to_string())?;
+        let (host, number) = read_name(&name).ok_or(format!("DISPLAY is {name}, which isn't like :0"))?;
+        let mut stream = if host.is_empty() || host == "unix" {
+            let path = format!("/tmp/.X11-unix/X{number}");
+            Stream::Local(UnixStream::connect(&path).map_err(|e| format!("can't connect to {path}: {e}"))?)
+        } else {
+            let address = format!("{host}:{}", 6000 + number as u32);
+            let socket = TcpStream::connect(address.as_str()).map_err(|e| format!("can't connect to {address}: {e}"))?;
+            let _ = socket.set_nodelay(true);
+            Stream::Remote(socket)
+        };
+
+        let (kind, secret) = read_secret(number).unwrap_or((Vec::new(), Vec::new()));
+        let mut hello = vec![b'l', 0, 11, 0, 0, 0];
+        hello.extend_from_slice(&(kind.len() as u16).to_le_bytes());
+        hello.extend_from_slice(&(secret.len() as u16).to_le_bytes());
+        hello.extend_from_slice(&[0, 0]);
+        hello.extend_from_slice(&kind);
+        pad(&mut hello);
+        hello.extend_from_slice(&secret);
+        pad(&mut hello);
+        stream.write_all(&hello).map_err(|e| format!("can't write to the display: {e}"))?;
+
+        let mut head = Packet { bytes: read_exactly(&mut stream, 8)? };
+        let body = Packet { bytes: read_exactly(&mut stream, head.short(6) as usize * 4)? };
+        if head.byte(0) != 1 {
+            let length = head.byte(1) as usize;
+            let reason = String::from_utf8_lossy(body.bytes.get(..length).unwrap_or(&[])).to_string();
+            return Err(format!("the display refused: {}", reason.trim()));
+        }
+        head.bytes.clear();
+        let setup = read_setup(&body)?;
+        Ok(Connection {
+            stream,
+            outgoing: Vec::new(),
+            incoming: Vec::new(),
+            waiting: VecDeque::new(),
+            next_id: body.long(4),
+            setup,
+            fences: 0,
+        })
+    }
+
+    /// A new name for a window or the like. An app makes a handful, so they don't run out.
+    pub fn new_id(&mut self) -> u32 {
+        let id = self.next_id;
+        self.next_id += 1;
+        id
+    }
+
+    /// Adds a request to those that `flush` sends.
+    pub fn send(&mut self, request: Request) {
+        self.outgoing.extend_from_slice(&request.finish());
+    }
+
+    pub fn flush(&mut self) -> Result<(), String> {
+        if self.outgoing.is_empty() {
+            return Ok(());
+        }
+        let result = self.stream.write_all(&self.outgoing);
+        self.outgoing.clear();
+        result.map_err(|e| format!("the display went away: {e}"))
+    }
+
+    /// Cuts the next packet from the bytes that have come, if it is whole.
+    fn cut(&mut self) -> Option<Packet> {
+        if self.incoming.len() < 32 {
+            return None;
+        }
+        let kind = self.incoming[0];
+        let mut length = 32;
+        if kind == 1 || kind & 0x7f == 35 {
+            let more = u32::from_le_bytes([self.incoming[4], self.incoming[5], self.incoming[6], self.incoming[7]]);
+            length += more as usize * 4;
+        }
+        if self.incoming.len() < length {
+            return None;
+        }
+        let bytes = self.incoming[..length].to_vec();
+        self.incoming.drain(..length);
+        Some(Packet { bytes })
+    }
+
+    /// Waits until bytes come, for at most this long, and takes them. `None` waits as long as it takes.
+    fn fill(&mut self, seconds: Option<f32>) -> Result<bool, String> {
+        const READABLE: u8 = 1;
+        let descriptor = (self.stream.descriptor() as u32).to_le_bytes();
+        let mut entry = [descriptor[0], descriptor[1], descriptor[2], descriptor[3], READABLE, 0, 0, 0];
+        let wait = match seconds {
+            // Rounded up, so that a short wait isn't a busy loop.
+            Some(s) => (s.max(0.0) * 1000.0).ceil().min(1_000_000.0) as u32,
+            None => u32::MAX,
+        };
+        let count = linux::poll(&mut entry, 1, wait);
+        if count <= 0 {
+            // Nothing came, or a signal did.
+            return Ok(false);
+        }
+        let mut buffer = [0; 16384];
+        match self.stream.read(&mut buffer) {
+            Ok(0) => Err("the display went away".to_string()),
+            Ok(n) => {
+                self.incoming.extend_from_slice(&buffer[..n]);
+                Ok(true)
+            }
+            Err(e) if e.kind() == std::io::ErrorKind::Interrupted => Ok(false),
+            Err(e) => Err(format!("the display went away: {e}")),
+        }
+    }
+
+    /// Sends a request and waits for its reply. Events that come first are kept for `next_event`.
+    pub fn ask(&mut self, request: Request) -> Result<Packet, String> {
+        self.wait_for_fences()?;
+        self.send(request);
+        self.flush()?;
+        loop {
+            while let Some(packet) = self.cut() {
+                match packet.byte(0) {
+                    0 => return Err(format!("the display refused request {} with error {}", packet.byte(10), packet.byte(1))),
+                    1 => return Ok(packet),
+                    _ => self.waiting.push_back(packet),
+                }
+            }
+            self.fill(None)?;
+        }
+    }
+
+    /// Asks for an answer that comes only once the server has done all that was sent before.
+    pub fn fence(&mut self) {
+        const GET_INPUT_FOCUS: u8 = 43;
+        self.send(Request::new(GET_INPUT_FOCUS, 0));
+        self.fences += 1;
+    }
+
+    fn wait_for_fences(&mut self) -> Result<(), String> {
+        self.flush()?;
+        while self.fences > 0 {
+            while let Some(packet) = self.cut() {
+                self.sort(packet);
+            }
+            if self.fences > 0 {
+                self.fill(None)?;
+            }
+        }
+        Ok(())
+    }
+
+    /// Outside `ask`, every reply is a fence's. An error is of a request that needs no answer, and is ignored.
+    fn sort(&mut self, packet: Packet) {
+        match packet.byte(0) {
+            0 => {}
+            1 => self.fences = self.fences.saturating_sub(1),
+            _ => self.waiting.push_back(packet),
+        }
+    }
+
+    /// Takes in what has come, after waiting up to this long if nothing has.
+    pub fn wait(&mut self, seconds: Option<f32>) -> Result<(), String> {
+        self.flush()?;
+        let limit = if self.waiting.is_empty() { seconds } else { Some(0.0) };
+        self.fill(limit)?;
+        while let Some(packet) = self.cut() {
+            self.sort(packet);
+        }
+        Ok(())
+    }
+
+    pub fn next_event(&mut self) -> Option<Packet> {
+        self.waiting.pop_front()
+    }
+
+    /// Waits up to this long for an event of one of two kinds. The events before it stay, in their order.
+    pub fn wait_for(&mut self, kinds: [u8; 2], seconds: f32) -> Result<Option<Packet>, String> {
+        self.flush()?;
+        let start = Instant::now();
+        loop {
+            while let Some(packet) = self.cut() {
+                self.sort(packet);
+            }
+            let found = self.waiting.iter().position(|event| event.kind() == kinds[0] || event.kind() == kinds[1]);
+            if let Some(i) = found {
+                return Ok(self.waiting.remove(i));
+            }
+            let left = seconds - start.elapsed().as_secs_f32();
+            if left <= 0.0 {
+                return Ok(None);
+            }
+            self.fill(Some(left))?;
+        }
+    }
+}
+
+fn read_exactly(stream: &mut Stream, count: usize) -> Result<Vec<u8>, String> {
+    let mut bytes = Vec::with_capacity(count);
+    let mut buffer = [0; 4096];
+    while bytes.len() < count {
+        let most = (count - bytes.len()).min(buffer.len());
+        match stream.read(&mut buffer[..most]) {
+            Ok(0) => return Err("the display closed the connection".to_string()),
+            Ok(n) => bytes.extend_from_slice(&buffer[..n]),
+            Err(e) => return Err(format!("can't read from the display: {e}")),
+        }
+    }
+    Ok(bytes)
+}
+
+/// Finds a way to show 24-bit colors with 8 bits for each, which every display of today has.
+fn read_setup(body: &Packet) -> Result<Setup, String> {
+    let vendor = (body.short(16) as usize + 3) / 4 * 4;
+    let formats = body.byte(21) as usize;
+    let is_little_endian = body.byte(22) == 0;
+    let mut has_format = false;
+    for i in 0..formats {
+        let at = 32 + vendor + i * 8;
+        has_format |= body.byte(at) == 24 && body.byte(at + 1) == 32;
+    }
+    if !has_format || !is_little_endian {
+        return Err("the display doesn't take pixels of 32 little-endian bits".to_string());
+    }
+
+    let screen = 32 + vendor + formats * 8;
+    let mut at = screen + 40;
+    for _ in 0..body.byte(screen + 39) {
+        let depth = body.byte(at);
+        let count = body.short(at + 2) as usize;
+        at += 8;
+        for i in 0..count {
+            let visual = at + i * 24;
+            let is_direct = body.byte(visual + 4) == 4;
+            if depth == 24 && is_direct && body.long(visual + 8) == 0xff0000 && body.long(visual + 16) == 0xff {
+                return Ok(Setup {
+                    root: body.long(screen),
+                    visual: body.long(visual),
+                    first_key: body.byte(26),
+                    last_key: body.byte(27),
+                    longest: body.short(18) as usize * 4,
+                });
+            }
+        }
+        at += count * 24;
+    }
+    Err("the display has no 24-bit colors".to_string())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn display_names() {
+        assert_eq!(read_name(":0"), Some(("".to_string(), 0)));
+        assert_eq!(read_name("localhost:10.0"), Some(("localhost".to_string(), 10)));
+        assert_eq!(read_name("here"), None);
+        assert_eq!(read_name(":x"), None);
+    }
+
+    #[test]
+    fn a_request_is_padded_and_knows_its_length() {
+        let bytes = Request::new(16, 0).short(5).short(0).data(b"HELLO").finish();
+        assert_eq!(bytes.len(), 16);
+        assert_eq!(bytes[2], 4);
+    }
+
+    #[test]
+    fn a_short_packet_reads_as_zeros() {
+        let packet = Packet { bytes: vec![0x82, 1] };
+        assert_eq!(packet.kind(), 2);
+        assert_eq!(packet.long(1), 1);
+        assert_eq!(packet.long(100), 0);
+    }
+}

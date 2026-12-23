@@ -1,0 +1,176 @@
+//! A view's elements as one list, in which each knows its place. Everything after the view works on this, and none
+//! of it depends on the app's type.
+
+use super::el::{El, Handlers};
+use super::style::{Kind, Position, Style};
+use brille_paint::text::Line;
+
+/// Lengths in the layout are whole numbers of 64ths of a point, so that sums are exact.
+pub type Unit = i32;
+
+pub const UNITS: f32 = 64.0;
+
+/// More than any window. It also keeps sums of a few lengths well inside 32 bits.
+const LONGEST: f32 = 1_000_000.0;
+
+pub fn units(points: f32) -> Unit {
+    (points.max(-LONGEST).min(LONGEST) * UNITS).round() as i32
+}
+
+/// Rounds up, so that text fits in the room that it asked for.
+pub fn units_up(points: f32) -> Unit {
+    (points.max(-LONGEST).min(LONGEST) * UNITS).ceil() as i32
+}
+
+pub fn points(units: Unit) -> f32 {
+    units as f32 / UNITS
+}
+
+/// A place and a size, from the parent's corner.
+#[derive(Clone, Copy, PartialEq, Debug, Default)]
+pub struct Frame {
+    pub x: Unit,
+    pub y: Unit,
+    pub w: Unit,
+    pub h: Unit,
+}
+
+/// What a measurement was asked and what it answered.
+#[derive(Clone, Copy)]
+pub struct Measured {
+    pub asked: (Option<Unit>, Option<Unit>, Option<Unit>),
+    pub size: (Unit, Unit),
+}
+
+pub struct Node {
+    /// The same in each view for the same element.
+    pub id: u64,
+    pub parent: Option<usize>,
+    pub children: Vec<usize>,
+    /// The first node after it that isn't in it.
+    pub end: usize,
+    pub style: Style,
+    /// Whether it or something around it is disabled.
+    pub is_off: bool,
+    /// Which handlers it has, since the handlers themselves aren't here.
+    pub can_press: bool,
+    pub can_drag: bool,
+    pub can_dismiss: bool,
+    pub watches_hover: bool,
+
+    pub frame: Frame,
+    /// Of all that is in a box that scrolls.
+    pub content_height: Unit,
+    pub lines: Vec<Line>,
+    pub measured: Vec<Measured>,
+}
+
+impl Node {
+    pub fn text(&self) -> &str {
+        match &self.style.kind {
+            Kind::Text(text) => text,
+            _ => "",
+        }
+    }
+
+    pub fn is_field(&self) -> bool {
+        matches!(&self.style.kind, Kind::Field(_))
+    }
+
+    pub fn is_floating(&self) -> bool {
+        matches!(&self.style.position, Position::Anchored { .. })
+    }
+
+    /// Whether the pointer can be on it, rather than on what is behind.
+    pub fn is_solid(&self) -> bool {
+        let style = &self.style;
+        style.fill.is_some()
+            || style.hover_fill.is_some()
+            || style.block
+            || style.scroll
+            || style.focusable
+            || style.help.is_some()
+            || self.can_press
+            || self.can_drag
+            || self.watches_hover
+    }
+
+    pub fn can_focus(&self) -> bool {
+        self.style.focusable && !self.is_off
+    }
+}
+
+fn hash(seed: u64, data: &[u8]) -> u64 {
+    let mut h = seed;
+    for byte in data {
+        h = (h ^ *byte as u64).wrapping_mul(0x100000001b3);
+    }
+    h ^ h >> 29
+}
+
+const START: u64 = 0xcbf29ce484222325;
+
+pub fn key_id(key: &str) -> u64 {
+    hash(START, key.as_bytes())
+}
+
+/// Takes a view apart. A node comes after its parent and before its next sibling, and `handlers[i]` is what
+/// `nodes[i]` does.
+pub(crate) fn flatten<S>(root: El<S>) -> (Vec<Node>, Vec<Handlers<S>>) {
+    let mut nodes = Vec::new();
+    let mut handlers = Vec::new();
+    add(root, None, START, false, &mut nodes, &mut handlers);
+    (nodes, handlers)
+}
+
+fn add<S>(
+    el: El<S>,
+    parent: Option<usize>,
+    unnamed: u64,
+    is_off: bool,
+    nodes: &mut Vec<Node>,
+    handlers: &mut Vec<Handlers<S>>,
+) -> usize {
+    let El { style, on, children } = el;
+    let id = match &style.key {
+        Some(key) => key_id(key),
+        None => unnamed,
+    };
+    let is_off = is_off || style.disabled;
+    let at = nodes.len();
+    nodes.push(Node {
+        id,
+        parent,
+        children: Vec::with_capacity(children.len()),
+        end: at + 1,
+        style,
+        is_off,
+        can_press: on.press.is_some() && !is_off,
+        can_drag: on.drag.is_some() && !is_off,
+        can_dismiss: on.dismiss.is_some(),
+        watches_hover: on.hover.is_some(),
+        frame: Frame::default(),
+        content_height: 0,
+        lines: Vec::new(),
+        measured: Vec::new(),
+    });
+    handlers.push(on);
+
+    let mut place: u32 = 0;
+    for child in children {
+        let index = add(child, Some(at), hash(id, &place.to_le_bytes()), is_off, nodes, handlers);
+        nodes[at].children.push(index);
+        place += 1;
+    }
+    nodes[at].end = nodes.len();
+    at
+}
+
+pub fn find(nodes: &[Node], id: u64) -> Option<usize> {
+    nodes.iter().position(|n| n.id == id)
+}
+
+/// Whether `inner` is `outer` or is inside it.
+pub fn is_within(nodes: &[Node], outer: usize, inner: usize) -> bool {
+    outer <= inner && inner < nodes[outer].end
+}

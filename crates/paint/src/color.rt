@@ -1,0 +1,147 @@
+//! Colors, in sRGB with 8 bits a channel.
+
+use brille_kernel::blend::blend;
+
+#[derive(Clone, Copy, PartialEq, Debug, Default)]
+pub struct Color {
+    pub r: u8,
+    pub g: u8,
+    pub b: u8,
+    pub a: u8,
+}
+
+/// An opaque color, as in `rgb(0x1e90ff)`.
+pub const fn rgb(hex: u32) -> Color {
+    Color { r: (hex / 65536 % 256) as u8, g: (hex / 256 % 256) as u8, b: (hex % 256) as u8, a: 255 }
+}
+
+/// The same with an opacity from 0 to 1.
+pub fn rgba(hex: u32, alpha: f32) -> Color {
+    rgb(hex).fade(alpha)
+}
+
+/// A channel as a share of full light.
+fn to_linear(value: u8) -> f32 {
+    let v = value as f32 / 255.0;
+    if v <= 0.04045 { v / 12.92 } else { ((v + 0.055) / 1.055).powf(2.4) }
+}
+
+fn from_linear(value: f32) -> u8 {
+    let v = value.max(0.0).min(1.0);
+    let encoded = if v <= 0.0031308 { v * 12.92 } else { 1.055 * v.powf(1.0 / 2.4) - 0.055 };
+    (encoded * 255.0 + 0.5) as u8
+}
+
+/// OKLab, in which a straight line between two colors looks even.
+fn to_lab(c: Color) -> [f32; 3] {
+    let (r, g, b) = (to_linear(c.r), to_linear(c.g), to_linear(c.b));
+    let l = (0.41222147 * r + 0.53633254 * g + 0.051445995 * b).cbrt();
+    let m = (0.2119035 * r + 0.6806995 * g + 0.10739696 * b).cbrt();
+    let s = (0.08830246 * r + 0.28171884 * g + 0.6299787 * b).cbrt();
+    [
+        0.21045426 * l + 0.7936178 * m - 0.004072047 * s,
+        1.9779985 * l - 2.4285922 * m + 0.4505937 * s,
+        0.025904037 * l + 0.78277177 * m - 0.80867577 * s,
+    ]
+}
+
+fn from_lab(lab: [f32; 3], a: u8) -> Color {
+    let l = lab[0] + 0.39633778 * lab[1] + 0.21580376 * lab[2];
+    let m = lab[0] - 0.105561346 * lab[1] - 0.06385417 * lab[2];
+    let s = lab[0] - 0.08948418 * lab[1] - 1.2914855 * lab[2];
+    let (l, m, s) = (l * l * l, m * m * m, s * s * s);
+    Color {
+        r: from_linear(4.0767417 * l - 3.3077116 * m + 0.23096994 * s),
+        g: from_linear(-1.268438 * l + 2.6097574 * m - 0.34131938 * s),
+        b: from_linear(-0.0041960863 * l - 0.7034186 * m + 1.7076147 * s),
+        a,
+    }
+}
+
+impl Color {
+    pub const CLEAR: Color = Color { r: 0, g: 0, b: 0, a: 0 };
+    pub const WHITE: Color = Color { r: 255, g: 255, b: 255, a: 255 };
+    pub const BLACK: Color = Color { r: 0, g: 0, b: 0, a: 255 };
+
+    /// The same color with its opacity multiplied by `alpha`.
+    pub fn fade(self, alpha: f32) -> Color {
+        let a = self.a as f32 * alpha.max(0.0).min(1.0);
+        Color { a: (a + 0.5) as u8, ..self }
+    }
+
+    /// Part of the way to another color: 0 is this one and 1 the other. A color that can't be seen lends only its
+    /// opacity, so that a fade in from nothing doesn't pass through gray.
+    pub fn mix(self, other: Color, t: f32) -> Color {
+        let t = t.max(0.0).min(1.0);
+        if self == other || t == 0.0 {
+            return self;
+        }
+        if t == 1.0 {
+            return other;
+        }
+        let a = (self.a as f32 + (other.a as f32 - self.a as f32) * t + 0.5) as u8;
+        if self.a == 0 {
+            return Color { a, ..other };
+        }
+        if other.a == 0 {
+            return Color { a, ..self };
+        }
+        let (x, y) = (to_lab(self), to_lab(other));
+        from_lab([x[0] + (y[0] - x[0]) * t, x[1] + (y[1] - x[1]) * t, x[2] + (y[2] - x[2]) * t], a)
+    }
+
+    /// This color on top of an opaque one.
+    pub fn over(self, under: Color) -> Color {
+        Color {
+            r: blend(under.r, self.r, self.a),
+            g: blend(under.g, self.g, self.a),
+            b: blend(under.b, self.b, self.a),
+            a: 255,
+        }
+    }
+
+    /// How light it looks, from 0 to 1.
+    pub fn lightness(self) -> f32 {
+        to_lab(self)[0].max(0.0).min(1.0)
+    }
+
+    /// As one number, `0xffRRGGBB`, which is what X11 calls a 24-bit visual on a little-endian machine.
+    pub fn pack(self) -> u32 {
+        0xff000000 | (self.r as u32) << 16 | (self.g as u32) << 8 | self.b as u32
+    }
+
+    pub fn unpack(pixel: u32) -> Color {
+        Color { r: (pixel >> 16 & 255) as u8, g: (pixel >> 8 & 255) as u8, b: (pixel & 255) as u8, a: 255 }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn mixing_starts_and_ends_at_the_colors() {
+        let (a, b) = (rgb(0x3366cc), rgb(0xffcc00));
+        assert_eq!(a.mix(b, 0.0), a);
+        assert_eq!(a.mix(b, 1.0), b);
+        assert_eq!(a.mix(a, 0.3), a);
+    }
+
+    #[test]
+    fn lab_goes_there_and_back() {
+        for hex in [0x000000, 0xffffff, 0x3366cc, 0x10b981, 0xff0000] {
+            let c = rgb(hex);
+            let back = from_lab(to_lab(c), 255);
+            assert!((c.r as i32 - back.r as i32).abs() <= 1, "{c:?} {back:?}");
+            assert!((c.g as i32 - back.g as i32).abs() <= 1, "{c:?} {back:?}");
+            assert!((c.b as i32 - back.b as i32).abs() <= 1, "{c:?} {back:?}");
+        }
+    }
+
+    #[test]
+    fn a_fade_in_keeps_the_hue() {
+        let c = Color::CLEAR.mix(rgb(0xff0000), 0.5);
+        assert_eq!((c.r, c.g, c.b), (255, 0, 0));
+        assert_eq!(c.a, 128);
+    }
+}

@@ -1,0 +1,101 @@
+//! Controls for a number.
+
+use super::icon::{Icon, icon};
+use brille::tok::{motion, radius, type_};
+use brille::{Cursor, Cx, Drag, El, Key, KeyPress, Tx, el, row, text};
+use std::ops::RangeInclusive;
+use std::rc::Rc;
+
+const THUMB: f32 = 16.0;
+
+fn held(value: f32, from: f32, to: f32, step: f32) -> f32 {
+    let value = if step > 0.0 { from + ((value - from) / step).round() * step } else { value };
+    value.max(from).min(to)
+}
+
+/// A number that is dragged along a track. The arrow keys move it by one `step`, and Page Up and Page Down by ten.
+/// A step of 0 lets it take any value, and then a key moves it by a hundredth of the way.
+pub fn slider<S: 'static, F: Fn(&mut S, f32) + 'static>(
+    cx: &Cx,
+    key: &str,
+    label: &str,
+    value: f32,
+    range: RangeInclusive<f32>,
+    step: f32,
+    set: F,
+) -> El<S> {
+    let t = cx.theme;
+    let (from, to) = (*range.start(), *range.end());
+    let length = (to - from).max(1e-6);
+    let share = ((value - from) / length).max(0.0).min(1.0);
+    let set: Rc<dyn Fn(&mut S, f32)> = Rc::new(set);
+    let drag = set.clone();
+    let key_step = if step > 0.0 { step } else { length / 100.0 };
+
+    // Two layers that share the width in the value's proportion keep the thumb inside at both ends.
+    let filled = row().inset(Some(0.0), Some(0.0), Some(0.0), Some(0.0)).items_center()
+        .child(el().h(4.0).w_share(share).radius(2.0).fill(t.accent));
+    let thumb = el().key(&format!("{key}/thumb")).size(THUMB, THUMB).radius(radius::FULL).fill(t.knob)
+        .border(1.0, t.border_strong).shadow(1.0, 3.0, t.shadow);
+    let mut carrier = row().inset(Some(0.0), Some(0.0), Some(0.0), Some(0.0)).items_center();
+    if share > 0.0 {
+        carrier = carrier.child(el().grow(share));
+    }
+    carrier = carrier.child(thumb);
+    if share < 1.0 {
+        carrier = carrier.child(el().grow(1.0 - share));
+    }
+
+    row().key(key).role("slider").label(label).value(share).h(20.0).min_w(80.0).items_center().radius(radius::SMALL)
+        .focusable(true).cursor(Cursor::Hand)
+        .on_drag(move |s: &mut S, d: Drag| drag(s, held(from + d.x * length, from, to, step)))
+        .on_key(move |s: &mut S, press: KeyPress, _: &mut Tx| {
+            let to_value = match press.key {
+                Key::Left | Key::Down => value - key_step,
+                Key::Right | Key::Up => value + key_step,
+                Key::PageDown => value - key_step * 10.0,
+                Key::PageUp => value + key_step * 10.0,
+                Key::Home => from,
+                Key::End => to,
+                _ => return false,
+            };
+            set(s, held(to_value, from, to, step));
+            true
+        })
+        .child(el().grow(1.0).h(4.0).radius(2.0).fill(t.border_strong))
+        .child(filled)
+        .child(carrier)
+}
+
+/// A whole number with a button on each side.
+pub fn stepper<S: 'static, F: Fn(&mut S, i64) + 'static>(cx: &Cx, key: &str, label: &str, value: i64, range: RangeInclusive<i64>, set: F) -> El<S> {
+    let t = cx.theme;
+    let (from, to) = (*range.start(), *range.end());
+    let set: Rc<dyn Fn(&mut S, i64)> = Rc::new(set);
+    let by_key = set.clone();
+    let side = |name: &str, picture: Icon, by: i64, is_off: bool| {
+        let set = set.clone();
+        row().key(&format!("{key}/{name}")).role("button").label(name).size(28.0, 28.0).center().radius(radius::SMALL)
+            .fill(t.control.fade(0.0)).hover_fill(t.control_hover).press_fill(t.control_press).color(t.text)
+            .disabled(is_off)
+            .on_press(move |s: &mut S| set(s, value.saturating_add(by).max(from).min(to)))
+            .child(icon(picture, 14.0))
+    };
+    let less = side("less", Icon::Minus, -1, value <= from);
+    let more = side("more", Icon::Plus, 1, value >= to);
+    row().key(key).role("spinbutton").label(label).h(32.0).px(2.0).items_center().radius(radius::CONTROL).fill(t.control)
+        .align_self(brille::Align::Start)
+        .on_key(move |s: &mut S, press: KeyPress, _: &mut Tx| {
+            let by = match press.key {
+                Key::Up | Key::Right => 1,
+                Key::Down | Key::Left => -1,
+                _ => return false,
+            };
+            by_key(s, value.saturating_add(by).max(from).min(to));
+            true
+        })
+        .child(less)
+        .child(row().min_w(34.0).center().child(text(&value.to_string()).font(type_::LABEL)))
+        .child(more)
+        .motion(motion::QUICK)
+}

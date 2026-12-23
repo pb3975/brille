@@ -1,0 +1,94 @@
+//! A few icons, drawn as lines, so that they are sharp at any scale and take the color of the text around them.
+
+use brille::{El, Point, drawing};
+
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub enum Icon {
+    Check,
+    Close,
+    Plus,
+    Minus,
+    Down,
+    Right,
+    Search,
+    More,
+    Info,
+    Warning,
+    Copy,
+    Trash,
+    Sun,
+    Moon,
+}
+
+/// Every icon is drawn on a square of this size.
+const GRID: f32 = 16.0;
+
+/// Points on a circle. `from` and `to` are in turns, clockwise from the right.
+fn arc(x: f32, y: f32, r: f32, from: f32, to: f32) -> Vec<Point> {
+    let steps = 24;
+    (0..steps + 1)
+        .map(|i| {
+            let angle = (from + (to - from) * i as f32 / steps as f32) * 6.2831855;
+            Point { x: x + r * angle.cos(), y: y + r * angle.sin() }
+        })
+        .collect()
+}
+
+fn line(points: &[(f32, f32)]) -> Vec<Point> {
+    points.iter().map(|(x, y)| Point { x: *x, y: *y }).collect()
+}
+
+fn lines(icon: Icon) -> Vec<Vec<Point>> {
+    match icon {
+        Icon::Check => vec![line(&[(3.4, 8.4), (6.6, 11.6), (12.6, 4.8)])],
+        Icon::Close => vec![line(&[(4.2, 4.2), (11.8, 11.8)]), line(&[(11.8, 4.2), (4.2, 11.8)])],
+        Icon::Plus => vec![line(&[(8.0, 3.2), (8.0, 12.8)]), line(&[(3.2, 8.0), (12.8, 8.0)])],
+        Icon::Minus => vec![line(&[(3.2, 8.0), (12.8, 8.0)])],
+        Icon::Down => vec![line(&[(4.4, 6.4), (8.0, 10.0), (11.6, 6.4)])],
+        Icon::Right => vec![line(&[(6.4, 4.4), (10.0, 8.0), (6.4, 11.6)])],
+        Icon::Search => vec![arc(7.0, 7.0, 4.2, 0.0, 1.0), line(&[(10.1, 10.1), (13.2, 13.2)])],
+        Icon::More => vec![arc(3.6, 8.0, 0.35, 0.0, 1.0), arc(8.0, 8.0, 0.35, 0.0, 1.0), arc(12.4, 8.0, 0.35, 0.0, 1.0)],
+        Icon::Info => vec![arc(8.0, 8.0, 5.8, 0.0, 1.0), line(&[(8.0, 7.6), (8.0, 10.9)]), arc(8.0, 5.2, 0.15, 0.0, 1.0)],
+        Icon::Warning => vec![
+            line(&[(8.0, 2.4), (14.0, 13.0), (2.0, 13.0), (8.0, 2.4), (14.0, 13.0)]),
+            line(&[(8.0, 6.6), (8.0, 9.4)]),
+            arc(8.0, 11.2, 0.15, 0.0, 1.0),
+        ],
+        Icon::Copy => vec![
+            line(&[(5.8, 5.8), (13.0, 5.8), (13.0, 13.0), (5.8, 13.0), (5.8, 5.8), (13.0, 5.8)]),
+            line(&[(3.6, 10.2), (3.0, 10.2), (3.0, 3.0), (10.2, 3.0), (10.2, 3.6)]),
+        ],
+        Icon::Trash => vec![
+            line(&[(2.8, 4.4), (13.2, 4.4)]),
+            line(&[(6.0, 4.2), (6.0, 2.6), (10.0, 2.6), (10.0, 4.2)]),
+            line(&[(4.2, 4.6), (4.8, 13.2), (11.2, 13.2), (11.8, 4.6)]),
+        ],
+        Icon::Sun => {
+            let mut all = vec![arc(8.0, 8.0, 2.8, 0.0, 1.0)];
+            for i in 0..8 {
+                let angle = i as f32 / 8.0 * 6.2831855;
+                let (x, y) = (angle.cos(), angle.sin());
+                all.push(line(&[(8.0 + x * 4.9, 8.0 + y * 4.9), (8.0 + x * 6.3, 8.0 + y * 6.3)]));
+            }
+            all
+        }
+        Icon::Moon => {
+            // A disc with another taken out of its upper right.
+            let mut edge = arc(7.6, 8.4, 5.2, 0.0244, 0.7256);
+            let mut inner = arc(10.4, 5.6, 4.4, 0.66, 0.09);
+            edge.append(&mut inner);
+            let first = edge[0];
+            edge.push(first);
+            vec![edge]
+        }
+    }
+}
+
+/// An icon that is `size` points on each side.
+pub fn icon<S>(icon: Icon, size: f32) -> El<S> {
+    let mut picture = drawing(GRID, GRID).size(size, size);
+    for points in lines(icon) {
+        picture = picture.stroke(points, 1.5, None);
+    }
+    picture
+}

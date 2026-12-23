@@ -1,0 +1,218 @@
+//! Every component of the kit in one window, each of them live.
+
+#![dialect(Rust)]
+
+use brille::tok::{radius, type_};
+use brille::{App, Cx, El, TextEdit, Tx, col, el, row, spacer, text};
+use brille_kit::*;
+
+const PAGES: [&str; 3] = ["Controls", "Fields", "Surfaces"];
+const REGIONS: [&str; 5] = ["Frankfurt", "Mumbai", "Oregon", "S\u{e3}o Paulo", "Sydney"];
+const DENSITY: [&str; 3] = ["Compact", "Regular", "Roomy"];
+const BACKUPS: [&str; 3] = ["Every hour", "Every day", "Never"];
+const MORE: [(Icon, &str); 2] = [(Icon::Copy, "Copy address"), (Icon::Trash, "Delete project\u{2026}")];
+
+struct State {
+    page: usize,
+    wifi: bool,
+    updates: bool,
+    terms: bool,
+    density: usize,
+    backups: usize,
+    volume: f32,
+    seats: i64,
+    name: TextEdit,
+    password: TextEdit,
+    filter: TextEdit,
+    region: Option<usize>,
+    is_region_open: bool,
+    is_menu_open: bool,
+    is_asking: bool,
+    note: Option<String>,
+}
+
+impl State {
+    fn new() -> State {
+        State {
+            page: 0,
+            wifi: true,
+            updates: false,
+            terms: true,
+            density: 1,
+            backups: 1,
+            volume: 0.6,
+            seats: 3,
+            name: TextEdit::new("lighthouse"),
+            password: TextEdit::new("correct horse"),
+            filter: TextEdit::new(""),
+            region: Some(0),
+            is_region_open: false,
+            is_menu_open: false,
+            is_asking: false,
+            note: None,
+        }
+    }
+
+    fn name_error(&self) -> Option<&'static str> {
+        if self.name.is_empty() {
+            Some("A project needs a name.")
+        } else if self.name.text().contains(' ') {
+            Some("Use a dash in place of the space.")
+        } else {
+            None
+        }
+    }
+}
+
+fn view(s: &State, cx: &Cx) -> El<State> {
+    let t = cx.theme;
+    let page = match s.page {
+        0 => controls(s, cx),
+        1 => fields(s, cx),
+        _ => surfaces(s, cx),
+    };
+    let mut root = col().full().fill(t.bg)
+        .child(header(s, cx))
+        .child(el().px(24.0).child(tabs(cx, "pages", &PAGES, s.page, |s: &mut State, i| s.page = i).grow(1.0)))
+        .child(col().key("page").grow(1.0).scroll().p(24.0).gap(18.0).child(page));
+    if s.is_asking {
+        root = root.child(ask(cx));
+    }
+    if let Some(note) = &s.note {
+        root = root.child(toast(cx, "note", Tone::Success, note, Some(
+            icon_button(cx, Icon::Close, "Dismiss").key("note/close").on_press(|s: &mut State| s.note = None),
+        )));
+    }
+    root
+}
+
+fn header(s: &State, cx: &Cx) -> El<State> {
+    let is_dark = cx.theme.is_dark;
+    let more = menu(cx, "more", icon_button(cx, Icon::More, "More"), &MORE, s.is_menu_open,
+        |s: &mut State, is_open| s.is_menu_open = is_open,
+        |s: &mut State, i| match i {
+            0 => s.note = Some("Address copied".to_string()),
+            _ => s.is_asking = true,
+        });
+    row().px(24.0).pt(18.0).pb(6.0).items_center().gap(6.0)
+        .child(text("Gallery").font(type_::TITLE))
+        .child(spacer())
+        .child(icon_button(cx, if is_dark { Icon::Sun } else { Icon::Moon }, if is_dark { "Use light colors" } else { "Use dark colors" })
+            .key("theme").on_press_tx(move |_: &mut State, tx: &mut Tx| tx.set_dark(!is_dark)))
+        .child(more)
+}
+
+/// Two columns if there is room, and else one.
+fn columns(cx: &Cx, left: Vec<El<State>>, right: Vec<El<State>>) -> El<State> {
+    if cx.width < 620.0 {
+        return col().gap(18.0).children(left).children(right);
+    }
+    row().gap(18.0).items_start()
+        .child(col().grow(1.0).gap(18.0).children(left))
+        .child(col().grow(1.0).gap(18.0).children(right))
+}
+
+fn controls(s: &State, cx: &Cx) -> El<State> {
+    let buttons = card(cx).child(heading(cx, "Buttons", None))
+        .child(row().gap(8.0)
+            .child(primary(cx, "Save").key("save").on_press(|s: &mut State| s.note = Some("Saved".to_string())))
+            .child(button(cx, "Preview"))
+            .child(quiet(cx, "Cancel")))
+        .child(row().gap(8.0)
+            .child(danger(cx, "Delete").key("delete").on_press(|s: &mut State| s.is_asking = true))
+            .child(button(cx, "Disabled").on_press(|_: &mut State| {}).disabled(true)));
+    let switches = card(cx).child(heading(cx, "Switches", Some("These take effect at once.")))
+        .child(switch(cx, "wifi", "Wi-Fi", s.wifi, |s: &mut State, on| s.wifi = on))
+        .child(switch(cx, "updates", "Install updates overnight", s.updates, |s: &mut State, on| s.updates = on))
+        .child(checkbox(cx, "terms", "Send crash reports", s.terms, |s: &mut State, on| s.terms = on));
+    let choices = card(cx).child(heading(cx, "Choices", None))
+        .child(segmented(cx, "density", &DENSITY, s.density, |s: &mut State, i| s.density = i))
+        .child(radio_group(cx, "backups", &BACKUPS, s.backups, |s: &mut State, i| s.backups = i));
+    let numbers = card(cx).child(heading(cx, "Numbers", None))
+        .child(col().gap(6.0)
+            .child(row().between()
+                .child(text("Volume").font(type_::LABEL))
+                .child(text(&format!("{}%", (s.volume * 100.0).round())).font(type_::MONO_SMALL).color(cx.theme.muted)))
+            .child(slider(cx, "volume", "Volume", s.volume, 0.0..=1.0, 0.05, |s: &mut State, v| s.volume = v)))
+        .child(progress(cx, "disk", "Disk used", s.volume))
+        .child(row().items_center().between()
+            .child(text("Seats"))
+            .child(stepper(cx, "seats", "Seats", s.seats, 1..=12, |s: &mut State, n| s.seats = n)));
+    columns(cx, vec![buttons, switches], vec![choices, numbers])
+}
+
+fn fields(s: &State, cx: &Cx) -> El<State> {
+    let project = card(cx).child(heading(cx, "Project", Some("Anyone in your team can see this.")))
+        .child(labeled(cx, "Name", input(cx, "name", &s.name, |s: &mut State| &mut s.name).placeholder("my-project"),
+            Some("Letters, digits and dashes."), s.name_error()))
+        .child(labeled(cx, "Password", input(cx, "password", &s.password, |s: &mut State| &mut s.password).secret(), None, None))
+        .child(labeled(cx, "Region", select(cx, "region", &REGIONS, s.region, s.is_region_open,
+            |s: &mut State, is_open| s.is_region_open = is_open,
+            |s: &mut State, i| s.region = Some(i)), None, None));
+    let wanted = s.filter.text().to_lowercase();
+    let found: Vec<El<State>> = REGIONS.iter().filter(|name| name.to_lowercase().contains(wanted.as_str()))
+        .map(|name| list_row(cx, name, None, None)).collect();
+    let is_none = found.is_empty();
+    let regions = card(cx).child(heading(cx, "Regions", None))
+        .child(search(cx, "filter", &s.filter, |s: &mut State| &mut s.filter))
+        .child(list(cx, found))
+        .maybe(is_none.then(|| text("No region has that in its name.").color(cx.theme.muted)));
+    columns(cx, vec![project], vec![regions])
+}
+
+fn surfaces(s: &State, cx: &Cx) -> El<State> {
+    let t = cx.theme;
+    let badges = card(cx).child(heading(cx, "Badges", None))
+        .child(row().gap(6.0)
+            .child(badge(cx, Tone::Neutral, "Draft")).child(badge(cx, Tone::Accent, "New"))
+            .child(badge(cx, Tone::Warning, "Late")).child(badge(cx, Tone::Danger, "Failed")))
+        .child(row().items_center().gap(8.0).child(text("Save").color(t.muted)).child(keys(cx, &["Ctrl", "S"])));
+    let notes = col().gap(10.0)
+        .child(callout(cx, Tone::Accent, "Two of three replicas are up", "Reads are served from Frankfurt until Oregon is back."))
+        .child(callout(cx, Tone::Danger, "The last backup failed", "The disk was full. Free some room, then run it again."));
+    let values: Vec<f32> = (0..40).map(|i| 0.45 + 0.3 * (i as f32 * 0.31).sin() + 0.12 * (i as f32 * 0.9).cos()).collect();
+    let chart = card(cx)
+        .child(row().between().child(heading(cx, "Requests", Some("In the last 40 minutes")))
+            .child(text("1,284").font(type_::TITLE)))
+        .child(sparkline("Requests", &values, 1.0, t.accent).h(72.0));
+    let people = card(cx).child(heading(cx, "Members", None)).child(list(cx, vec![
+        list_row(cx, "Ada", Some("ada@example.com"), Some(badge(cx, Tone::Accent, "Owner"))),
+        list_row(cx, "Grace", Some("grace@example.com"), Some(badge(cx, Tone::Neutral, "Editor"))),
+        list_row(cx, "Barbara", Some("barbara@example.com"), Some(badge(cx, Tone::Neutral, "Editor"))),
+    ]));
+    let _ = (s, radius::CARD);
+    columns(cx, vec![badges, people], vec![notes, chart])
+}
+
+fn ask(cx: &Cx) -> El<State> {
+    let close = |s: &mut State| s.is_asking = false;
+    dialog(cx, "ask", "Delete this project?",
+        text("Its data goes with it, and there is no way to get that back.").color(cx.theme.muted).wrap(),
+        vec![
+            quiet(cx, "Keep it").key("ask/no").autofocus().on_press(close),
+            danger(cx, "Delete").key("ask/yes").on_press(|s: &mut State| {
+                s.is_asking = false;
+                s.note = Some("Project deleted".to_string());
+            }),
+        ],
+        close)
+}
+
+fn main() -> u8 {
+    App::new("Gallery", (760.0, 620.0), State::new(), view)
+        .min_size(420.0, 360.0)
+        .scene("fields", |s| s.page = 1)
+        .scene("surfaces", |s| s.page = 2)
+        .scene("select", |s| {
+            s.page = 1;
+            s.is_region_open = true;
+        })
+        .scene("invalid", |s| {
+            s.page = 1;
+            s.name = TextEdit::new("light house");
+        })
+        .scene("menu", |s| s.is_menu_open = true)
+        .scene("dialog", |s| s.is_asking = true)
+        .scene("toast", |s| s.note = Some("Saved".to_string()))
+        .run()
+}

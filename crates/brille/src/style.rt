@@ -1,0 +1,203 @@
+//! What an element looks like and how it is laid out, apart from what it does.
+
+use super::input::Cursor;
+use super::motion::Spring;
+use brille_paint::{Color, Fill, Font, Point};
+
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub enum Axis {
+    Row,
+    Column,
+}
+
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub enum Size {
+    /// As large as what is inside.
+    Fit,
+    Points(f32),
+    /// A share of the parent, where 1 is all of it.
+    Share(f32),
+}
+
+/// Where children go across the axis.
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub enum Align {
+    Start,
+    Center,
+    End,
+    /// They become as large as the parent, unless they have a size.
+    Stretch,
+}
+
+/// Where children go along the axis, if there is room left.
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub enum Justify {
+    Start,
+    Center,
+    End,
+    /// The room goes between them.
+    Between,
+}
+
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub enum Side {
+    Above,
+    Below,
+}
+
+#[derive(Clone, PartialEq, Debug)]
+pub enum Position {
+    Flow,
+    /// Out of the flow, at distances from the parent's edges.
+    Absolute { left: Option<f32>, top: Option<f32>, right: Option<f32>, bottom: Option<f32> },
+    /// Above everything, beside the element that has this key. It flips if there is no room.
+    Anchored { key: String, side: Side, align: Align, gap: f32 },
+}
+
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub struct Shadow {
+    pub y: f32,
+    pub blur: f32,
+    pub color: Color,
+}
+
+/// How an element arrives: from this far away and this faint.
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub struct Entrance {
+    pub x: f32,
+    pub y: f32,
+    pub spring: Spring,
+}
+
+#[derive(Clone, PartialEq, Debug)]
+pub enum Mark {
+    Stroke { points: Vec<Point>, width: f32, color: Option<Color> },
+    Area { points: Vec<Point>, color: Option<Color> },
+}
+
+/// What a field shows, copied from its `TextEdit` when the view ran.
+#[derive(Clone, PartialEq, Debug)]
+pub struct Field {
+    pub text: String,
+    pub caret: usize,
+    pub anchor: usize,
+    pub placeholder: String,
+    pub is_secret: bool,
+}
+
+#[derive(Clone, PartialEq, Debug)]
+pub enum Kind {
+    Box,
+    Text(String),
+    Field(Field),
+    /// Marks in a space of this size, which is stretched to the element's.
+    Drawing { width: f32, height: f32, marks: Vec<Mark> },
+}
+
+#[derive(Clone, PartialEq, Debug)]
+pub struct Style {
+    pub kind: Kind,
+    pub key: Option<String>,
+
+    pub axis: Axis,
+    pub gap: f32,
+    /// Left, top, right and bottom.
+    pub pad: [f32; 4],
+    pub width: Size,
+    pub height: Size,
+    pub min_width: f32,
+    pub max_width: Option<f32>,
+    pub min_height: f32,
+    pub max_height: Option<f32>,
+    pub grow: f32,
+    pub shrink: bool,
+    pub align: Align,
+    pub justify: Justify,
+    pub align_self: Option<Align>,
+    pub position: Position,
+    pub clip: bool,
+    pub scroll: bool,
+
+    pub fill: Option<Fill>,
+    pub hover_fill: Option<Fill>,
+    pub press_fill: Option<Fill>,
+    pub radius: f32,
+    pub border: Option<(f32, Color)>,
+    pub shadow: Option<Shadow>,
+    pub opacity: f32,
+    /// `None` takes the parent's.
+    pub color: Option<Color>,
+    pub font: Font,
+    pub text_align: Align,
+    pub wrap: bool,
+    pub truncate: bool,
+
+    pub motion: Option<Spring>,
+    pub entrance: Option<Entrance>,
+
+    pub role: &'static str,
+    pub label: Option<String>,
+    pub help: Option<String>,
+    pub checked: Option<bool>,
+    pub expanded: Option<bool>,
+    pub value: Option<f32>,
+    pub disabled: bool,
+    pub focusable: bool,
+    pub autofocus: bool,
+    pub modal: bool,
+    /// Keeps the pointer from what is below, even with no fill.
+    pub block: bool,
+    pub cursor: Option<Cursor>,
+}
+
+impl Style {
+    pub fn new(kind: Kind, axis: Axis) -> Style {
+        Style {
+            kind,
+            key: None,
+            axis,
+            gap: 0.0,
+            pad: [0.0; 4],
+            width: Size::Fit,
+            height: Size::Fit,
+            min_width: 0.0,
+            max_width: None,
+            min_height: 0.0,
+            max_height: None,
+            grow: 0.0,
+            shrink: false,
+            align: Align::Stretch,
+            justify: Justify::Start,
+            align_self: None,
+            position: Position::Flow,
+            clip: false,
+            scroll: false,
+            fill: None,
+            hover_fill: None,
+            press_fill: None,
+            radius: 0.0,
+            border: None,
+            shadow: None,
+            opacity: 1.0,
+            color: None,
+            font: super::tok::type_::BODY,
+            text_align: Align::Start,
+            wrap: false,
+            truncate: false,
+            motion: None,
+            entrance: None,
+            role: "",
+            label: None,
+            help: None,
+            checked: None,
+            expanded: None,
+            value: None,
+            disabled: false,
+            focusable: false,
+            autofocus: false,
+            modal: false,
+            block: false,
+            cursor: None,
+        }
+    }
+}

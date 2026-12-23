@@ -1,0 +1,175 @@
+//! Springs, which carry a value to its target and keep their speed when the target changes.
+//!
+//! Each step is the exact solution of the spring's equation, so the path doesn't depend on how often frames come.
+
+use brille_paint::{Color, Fill};
+
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub struct Spring {
+    /// About how long it takes to arrive, in seconds.
+    pub duration: f32,
+    /// 0 arrives without passing the target. Closer to 1 swings for longer.
+    pub bounce: f32,
+}
+
+impl Spring {
+    pub const fn new(duration: f32, bounce: f32) -> Spring {
+        Spring { duration, bounce }
+    }
+}
+
+/// A number on its way to a target.
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub struct Track {
+    pub value: f32,
+    pub speed: f32,
+    pub target: f32,
+}
+
+impl Track {
+    pub fn at(value: f32) -> Track {
+        Track { value, speed: 0.0, target: value }
+    }
+
+    pub fn is_still(&self) -> bool {
+        self.value == self.target && self.speed == 0.0
+    }
+
+    pub fn jump(&mut self, target: f32) {
+        *self = Track::at(target);
+    }
+
+    /// Moves on by `dt` seconds. It stops once it is within `close` of the target and slow.
+    pub fn step(&mut self, spring: Spring, dt: f32, close: f32) {
+        if self.is_still() || dt <= 0.0 {
+            return;
+        }
+        let rate = 6.2831855 / spring.duration.max(0.001);
+        let damping = (1.0 - spring.bounce).max(0.05).min(1.0);
+        let start = self.value - self.target;
+        let (away, speed) = if damping >= 0.999 {
+            let fade = (-rate * dt).exp();
+            let slope = self.speed + rate * start;
+            ((start + slope * dt) * fade, (self.speed - rate * slope * dt) * fade)
+        } else {
+            let swing = rate * (1.0 - damping * damping).sqrt();
+            let pull = rate * damping;
+            let fade = (-pull * dt).exp();
+            let (sin, cos) = ((swing * dt).sin(), (swing * dt).cos());
+            let slope = (self.speed + pull * start) / swing;
+            (
+                (start * cos + slope * sin) * fade,
+                ((slope * swing - pull * start) * cos - (start * swing + pull * slope) * sin) * fade,
+            )
+        };
+        if away.abs() < close && speed.abs() < close * 20.0 {
+            self.jump(self.target);
+        } else {
+            self.value = self.target + away;
+            self.speed = speed;
+        }
+    }
+}
+
+/// A color or a gradient on its way to another.
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub struct Shade {
+    from: Fill,
+    target: Fill,
+    /// How far along it is, from 0 to 1.
+    along: Track,
+}
+
+impl Shade {
+    pub fn at(fill: Fill) -> Shade {
+        Shade { from: fill, target: fill, along: Track::at(1.0) }
+    }
+
+    pub fn aim(&mut self, target: Fill) {
+        if self.target != target {
+            self.from = self.value();
+            self.target = target;
+            self.along = Track { value: 0.0, speed: 0.0, target: 1.0 };
+        }
+    }
+
+    pub fn value(&self) -> Fill {
+        if self.along.is_still() { self.target } else { self.from.mix(self.target, self.along.value) }
+    }
+
+    pub fn color(&self) -> Color {
+        match self.value() {
+            Fill::Solid(color) => color,
+            Fill::Down(color, _) | Fill::Across(color, _) => color,
+        }
+    }
+
+    pub fn step(&mut self, spring: Spring, dt: f32) {
+        self.along.step(Spring { bounce: 0.0, ..spring }, dt, 0.004);
+    }
+
+    pub fn is_still(&self) -> bool {
+        self.along.is_still()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn run(spring: Spring, steps: usize, dt: f32) -> Track {
+        let mut track = Track { value: 0.0, speed: 0.0, target: 100.0 };
+        for _ in 0..steps {
+            track.step(spring, dt, 0.0001);
+        }
+        track
+    }
+
+    /// One long step has to end where many short ones do.
+    #[test]
+    fn the_path_does_not_depend_on_the_frame_rate() {
+        for bounce in [0.0, 0.15, 0.5] {
+            let spring = Spring::new(0.4, bounce);
+            let (once, often) = (run(spring, 1, 0.1), run(spring, 40, 0.0025));
+            assert!((once.value - often.value).abs() < 0.05, "{once:?} {often:?}");
+            assert!((once.speed - often.speed).abs() < 1.0, "{once:?} {often:?}");
+        }
+    }
+
+    #[test]
+    fn it_arrives_and_stops() {
+        for bounce in [0.0, 0.3, 0.7] {
+            let mut track = Track { value: 0.0, speed: 0.0, target: 50.0 };
+            for _ in 0..300 {
+                track.step(Spring::new(0.4, bounce), 1.0 / 60.0, 0.05);
+            }
+            assert!(track.is_still(), "{bounce}: {track:?}");
+            assert_eq!(track.value, 50.0);
+        }
+    }
+
+    #[test]
+    fn only_a_bouncy_one_overshoots() {
+        let most = |bounce: f32| {
+            let mut track = Track { value: 0.0, speed: 0.0, target: 1.0 };
+            let mut most: f32 = 0.0;
+            for _ in 0..200 {
+                track.step(Spring::new(0.4, bounce), 0.005, 0.0001);
+                most = most.max(track.value);
+            }
+            most
+        };
+        assert!(most(0.0) <= 1.0);
+        assert!(most(0.5) > 1.05);
+    }
+
+    #[test]
+    fn a_new_target_keeps_the_speed() {
+        let mut track = run(Spring::new(0.4, 0.0), 1, 0.05);
+        let speed = track.speed;
+        track.target = -20.0;
+        assert_eq!(track.speed, speed);
+        track.step(Spring::new(0.4, 0.0), 0.001, 0.0001);
+        assert!(track.speed > 0.0);
+    }
+}

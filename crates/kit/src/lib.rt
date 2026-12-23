@@ -1,0 +1,29 @@
+//! Components made of `brille`'s elements.
+//!
+//! Each is a function that gives an element, so everything that `El` has still works on it:
+//! `primary(cx, "Save").key("save").disabled(!s.is_ready).on_press(|s: &mut State| s.save())`.
+//!
+//! None keeps any state of its own. A component that changes something takes a closure that says how, and one that
+//! opens takes whether it is open.
+
+#![dialect(Rust)]
+
+mod button;
+mod choice;
+mod field;
+mod icon;
+mod menu;
+mod overlay;
+mod slider;
+mod surface;
+#[cfg(test)]
+mod tests;
+
+pub use button::{button, danger, icon_button, primary, quiet};
+pub use choice::{checkbox, radio_group, segmented, switch, tabs};
+pub use field::{input, labeled, search};
+pub use icon::{Icon, icon};
+pub use menu::{menu, select};
+pub use overlay::{dialog, toast};
+pub use slider::{slider, stepper};
+pub use surface::{Tone, badge, callout, card, divider, heading, keys, list, list_row, progress, sparkline};

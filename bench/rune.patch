@@ -1,0 +1,120 @@
+diff --git a/Cargo.lock b/Cargo.lock
+index 93c992db..fc5d98d2 100644
+--- a/Cargo.lock
++++ b/Cargo.lock
+@@ -106,6 +106,13 @@ version = "1.5.1"
+ source = "registry+https://github.com/rust-lang/crates.io-index"
+ checksum = "34fb07aac3b9f547c7af8dc897dfe73c10847b6c71130c364bdd7891d979c816"
+ 
++[[package]]
++name = "cards"
++version = "0.0.1"
++dependencies = [
++ "rune",
++]
++
+ [[package]]
+ name = "castaway"
+ version = "0.2.4"
+diff --git a/Cargo.toml b/Cargo.toml
+index f5e01406..b6b991a8 100644
+--- a/Cargo.toml
++++ b/Cargo.toml
+@@ -98,6 +98,7 @@ members = [
+     "themes/opencode",
+     "examples/android-gallery",
+     "examples/android-hello",
++    "examples/cards",
+     "examples/hello",
+     "examples/hello-400k",
+     "examples/hello-floor",
+diff --git a/examples/cards/Cargo.toml b/examples/cards/Cargo.toml
+new file mode 100644
+index 00000000..c1dda5bb
+--- /dev/null
++++ b/examples/cards/Cargo.toml
+@@ -0,0 +1,11 @@
++[package]
++name = "cards"
++version = "0.0.1"
++edition.workspace = true
++license.workspace = true
++
++[dependencies]
++rune = { workspace = true, default-features = true, features = ["tooling"] }
++
++[lints]
++workspace = true
+diff --git a/examples/cards/src/main.rs b/examples/cards/src/main.rs
+new file mode 100644
+index 00000000..f24bbc46
+--- /dev/null
++++ b/examples/cards/src/main.rs
+@@ -0,0 +1,67 @@
++//! 48 cards, the scene of `perf-bench`'s `static_repaint`. `cards` counts in every badge each frame, and with
++//! CARDS=one only in the first. `--frames N` runs N frames with no window; `cards list` times the frame up to its draw list.
++use rune::{AppSpec, Color, Cx, El, Env, Runtime, TextStyle, col, el, row, text};
++
++const BG: Color = Color { r: 0.015, g: 0.017, b: 0.022, a: 1.0 };
++const CARD_BG: Color = Color { r: 0.045, g: 0.052, b: 0.068, a: 1.0 };
++const BORDER: Color = Color { r: 1.0, g: 1.0, b: 1.0, a: 0.09 };
++const ACCENT: Color = Color { r: 0.30, g: 0.58, b: 0.98, a: 1.0 };
++
++struct Card { title: String, subtitle: String, badge: String }
++struct State { cards: Vec<Card>, tick: usize, all: bool }
++
++impl State {
++    fn new() -> State {
++        let cards = (0..48).map(|i| Card {
++            title: format!("Service Node {i:02}"),
++            subtitle: format!("Steady-state telemetry tile {i} reporting latency, throughput, and cache health."),
++            badge: format!("OK-{}", 100 + i),
++        }).collect();
++        State { cards, tick: 0, all: std::env::var("CARDS").map_or(true, |v| v != "one") }
++    }
++    fn step(&mut self) {
++        self.tick += 1;
++        let count = if self.all { self.cards.len() } else { 1 };
++        for (i, card) in self.cards.iter_mut().take(count).enumerate() {
++            card.badge = format!("OK-{}", 100 + (i + self.tick) % 900);
++        }
++    }
++}
++
++fn view(s: &State, _: &mut Cx<State>) -> El {
++    let cards = s.cards.iter().enumerate().map(|(i, c)| {
++        let badge = el().px(6.0).py(2.0).radius(4.0).fill(ACCENT.alpha(0.20))
++            .child(text(c.badge.as_str()).font(TextStyle::new(11.0, 500.0)).color(ACCENT));
++        let header = row().w_full().center_y().justify_between()
++            .child(text(c.title.as_str()).font(TextStyle::new(14.0, 600.0)).color(Color::WHITE)).child(badge);
++        let body = text(c.subtitle.as_str()).font(TextStyle::new(12.0, 400.0)).color(Color::WHITE.alpha(0.72)).wrap().w_full();
++        col().key(format!("card-{i}")).w(292.0).padding(12.0).gap(6.0).radius(8.0).fill(CARD_BG).border(1.0, BORDER)
++            .child(header).child(body)
++    });
++    let grid = row().key("grid").w_full().flex_wrap().gap(12.0).children(cards);
++    col().key("root").w_full().h_full().fill(BG).padding(16.0).child(grid)
++}
++
++fn main() {
++    if std::env::args().nth(1).as_deref() == Some("list") {
++        let mut rt = Runtime::new(State::new(), view, (1280.0, 820.0), Env { system_dark: true, scale: 2.0 });
++        for _ in 0..240 { rt.frame(1.0 / 120.0); }
++        let mut painted = rt.paint_rect_at_scale([0.0, 0.0, 1280.0, 820.0], 2.0).unwrap();
++        let mut times = Vec::new();
++        for _ in 0..3000 {
++            let start = std::time::Instant::now();
++            rt.state.step();
++            rt.invalidate();
++            rt.frame(1.0 / 120.0);
++            rt.paint_rect_at_scale_into([0.0, 0.0, 1280.0, 820.0], 2.0, &mut painted).unwrap();
++            times.push(start.elapsed().as_secs_f64() * 1e3);
++        }
++        times.sort_by(f64::total_cmp);
++        println!("rune list: median {:.3} ms, p95 {:.3} ms, {} instances", times[1500], times[2850], painted.instances.len());
++        return;
++    }
++    rune::run(AppSpec::<State> {
++        poll: Some(|s, _, _| { s.step(); true }),
++        ..AppSpec::new("Cards", (1280.0, 820.0), State::new, view)
++    });
++}

@@ -1,0 +1,104 @@
+//! What is shown, as text, for people and agents that can't look at it.
+
+use super::core::{Core, visible};
+use super::style::Kind;
+
+/// One line for each element that means something, inside those that are around it. Boxes that are only there for
+/// the layout are left out.
+pub fn tree(core: &Core) -> String {
+    let mut out = String::new();
+    let _ = node(core, 0, 0, &mut out);
+    out
+}
+
+/// All the text in a node, for a button's name.
+fn inner_text(core: &Core, i: usize) -> String {
+    let mut parts: Vec<&str> = Vec::new();
+    for n in i..core.nodes[i].end {
+        let text = core.nodes[n].text();
+        if !text.is_empty() {
+            parts.push(text);
+        }
+    }
+    parts.join(" ")
+}
+
+fn node(core: &Core, i: usize, depth: usize, out: &mut String) {
+    let node_ = &core.nodes[i];
+    let style = &node_.style;
+    let mut role = style.role;
+    if role.is_empty() {
+        role = match &style.kind {
+            Kind::Text(_) => "text",
+            Kind::Field(_) => "textbox",
+            Kind::Drawing { .. } => "",
+            Kind::Box if node_.can_press => "button",
+            Kind::Box if style.scroll => "scroll",
+            Kind::Box if style.key.is_some() || i == 0 => "box",
+            Kind::Box => "",
+        };
+    }
+    let is_blank = matches!(&style.kind, Kind::Text(text) if text.is_empty());
+    let (Some(shown), false) = (core.shown[i], role.is_empty() || is_blank) else {
+        for c in &node_.children {
+            node(core, *c, depth, out);
+        }
+        return;
+    };
+
+    for _ in 0..depth {
+        out.push_str("  ");
+    }
+    out.push_str(role);
+    // What acts as one thing is named by its text, which isn't then listed inside it.
+    let is_whole = node_.can_press || !node_.text().is_empty();
+    let name = match &style.label {
+        Some(label) => label.clone(),
+        None if is_whole => inner_text(core, i),
+        None => String::new(),
+    };
+    if !name.is_empty() {
+        out.push_str(&format!(" {name:?}"));
+    }
+    if let Some(key) = &style.key {
+        out.push_str(&format!(" #{key}"));
+    }
+    let r = shown.rect;
+    out.push_str(&format!(" {},{} {}x{}", r.x.round(), r.y.round(), r.w.round(), r.h.round()));
+    if let Kind::Field(field) = &style.kind {
+        out.push_str(&format!(" = {:?}", visible(field)));
+        if field.text.is_empty() && !field.placeholder.is_empty() {
+            out.push_str(&format!(" placeholder {:?}", field.placeholder));
+        }
+    }
+    match style.checked {
+        Some(true) => out.push_str(" checked"),
+        Some(false) => out.push_str(" unchecked"),
+        None => {}
+    }
+    match style.expanded {
+        Some(true) => out.push_str(" expanded"),
+        Some(false) => out.push_str(" collapsed"),
+        None => {}
+    }
+    if let Some(value) = style.value {
+        out.push_str(&format!(" value {:.2}", value));
+    }
+    if node_.is_off {
+        out.push_str(" disabled");
+    }
+    if core.focus == Some(node_.id) {
+        out.push_str(" focused");
+    }
+    if r.right() <= shown.clip.x || r.bottom() <= shown.clip.y || r.x >= shown.clip.right() || r.y >= shown.clip.bottom() {
+        out.push_str(" hidden");
+    }
+    out.push('\n');
+
+    if is_whole {
+        return;
+    }
+    for c in &node_.children {
+        node(core, *c, depth + 1, out);
+    }
+}

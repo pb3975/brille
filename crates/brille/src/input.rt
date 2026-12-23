@@ -1,0 +1,136 @@
+//! What a person does: keys, the pointer and what they ask of the app.
+
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub enum Key {
+    Char(char),
+    Enter,
+    Escape,
+    Tab,
+    Backspace,
+    Delete,
+    Left,
+    Right,
+    Up,
+    Down,
+    Home,
+    End,
+    PageUp,
+    PageDown,
+}
+
+impl Key {
+    /// Reads a name such as `Enter` or `a`, for scripts.
+    pub fn named(name: &str) -> Option<Key> {
+        let key = match name {
+            "Enter" => Key::Enter,
+            "Escape" => Key::Escape,
+            "Tab" => Key::Tab,
+            "Backspace" => Key::Backspace,
+            "Delete" => Key::Delete,
+            "Left" => Key::Left,
+            "Right" => Key::Right,
+            "Up" => Key::Up,
+            "Down" => Key::Down,
+            "Home" => Key::Home,
+            "End" => Key::End,
+            "PageUp" => Key::PageUp,
+            "PageDown" => Key::PageDown,
+            "Space" => Key::Char(' '),
+            _ => {
+                let mut characters = name.chars();
+                let first = characters.next()?;
+                if characters.next().is_some() {
+                    return None;
+                }
+                Key::Char(first)
+            }
+        };
+        Some(key)
+    }
+}
+
+#[derive(Clone, Copy, PartialEq, Debug, Default)]
+pub struct Mods {
+    pub shift: bool,
+    pub ctrl: bool,
+    pub alt: bool,
+}
+
+impl Mods {
+    pub const NONE: Mods = Mods { shift: false, ctrl: false, alt: false };
+    pub const SHIFT: Mods = Mods { shift: true, ctrl: false, alt: false };
+    pub const CTRL: Mods = Mods { shift: false, ctrl: true, alt: false };
+}
+
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub struct KeyPress {
+    pub key: Key,
+    pub mods: Mods,
+}
+
+impl KeyPress {
+    /// Whether this is a character with neither Control nor Alt.
+    pub fn is_plain(&self, c: char) -> bool {
+        self.key == Key::Char(c) && !self.mods.ctrl && !self.mods.alt
+    }
+}
+
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub enum Phase {
+    Start,
+    Move,
+    End,
+}
+
+/// The pointer while its button is held on an element.
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub struct Drag {
+    pub phase: Phase,
+    /// Where it is within the element, from 0 to 1. It stays in that range outside.
+    pub x: f32,
+    pub y: f32,
+    /// How far it went since the button was pressed, in points.
+    pub dx: f32,
+    pub dy: f32,
+}
+
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub enum Cursor {
+    Arrow,
+    Hand,
+    Text,
+}
+
+/// What a handler can ask for besides a new state.
+#[derive(Default)]
+pub struct Tx {
+    pub(crate) quit: bool,
+    pub(crate) copied: Option<String>,
+    pub(crate) focus: Option<String>,
+    pub(crate) dark: Option<bool>,
+}
+
+impl Tx {
+    pub fn new() -> Tx {
+        Tx::default()
+    }
+
+    /// Closes the window.
+    pub fn quit(&mut self) {
+        self.quit = true;
+    }
+
+    /// Puts text on the clipboard.
+    pub fn copy(&mut self, text: &str) {
+        self.copied = Some(text.to_string());
+    }
+
+    /// Moves the keyboard's focus to the element with this key.
+    pub fn focus(&mut self, key: &str) {
+        self.focus = Some(key.to_string());
+    }
+
+    pub fn set_dark(&mut self, is_dark: bool) {
+        self.dark = Some(is_dark);
+    }
+}

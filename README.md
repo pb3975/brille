@@ -1,0 +1,134 @@
+# Brille
+
+A native UI library for [Rattle](https://github.com/anthropics/rattle), in the spirit of what [Rune](https://github.com/anomalyco/rune) is for Rust. An app is a plain struct, a function from it to elements, and closures that change it.
+
+![A system monitor made with Brille](docs/images/monitor.png)
+
+Brille is written in Rattle from the pixels up. It draws the shapes and the text itself, and talks to the X11 display over a socket, so there is no C library, no browser and no GPU code under it. A finished app is one static file of about 1 MB.
+
+Rattle's prover checks every crate, for memory safety at least. See [what is proved](#what-is-proved), and what isn't.
+
+A brille is the clear scale over a snake's eye.
+
+## An app
+
+```rust
+#![dialect(Rust)]
+
+use brille::tok::type_;
+use brille::{App, Cx, El, col, row, text};
+use brille_kit::{button, primary};
+
+#[derive(Default)]
+struct Counter {
+    count: i64,
+}
+
+fn view(s: &Counter, cx: &Cx) -> El<Counter> {
+    let buttons = row().gap(8.0)
+        .child(button(cx, "Reset").disabled(s.count == 0).on_press(|s: &mut Counter| s.count = 0))
+        .child(primary(cx, "Add one").on_press(|s: &mut Counter| s.count += 1));
+    col().full().center().gap(16.0).fill(cx.theme.bg)
+        .child(text(&s.count.to_string()).font(type_::DISPLAY))
+        .child(buttons)
+}
+
+fn main() -> u8 {
+    App::new("Counter", (320.0, 200.0), Counter::default(), view).run()
+}
+```
+
+- **Elements** come from `el`, `row`, `col`, `text`, `text_input`, `drawing` and `spacer`, and every other property is a method: `.gap(8.0)`, `.radius(7.0)`, `.hover_fill(c)`. They are all in [el.rt](crates/brille/src/el.rt).
+- **Motion** is one method. With `.motion(motion::SNAPPY)`, an element moves to its next place, size and color on a spring, and `.enter(x, y, spring)` brings a new one in. Give such an element a `.key("name")`, so that it is still known when others come and go around it. A key can be used only once in a window.
+- **Tokens** for colors, type, springs and corners are in [tok.rt](crates/brille/src/tok.rt). Colors come from `cx.theme`, which is dark or light.
+- **Handlers** get the state. `on_press_tx`, `on_key` and `on_submit` also get a `Tx`, which can close the window, copy text, move the focus and change the theme.
+- **Timers**: `App::every(1.0, |s| s.refresh())` runs again and again.
+
+## Components
+
+| | |
+|---|---|
+| ![Dark](docs/images/gallery-dark.png) | ![Light](docs/images/gallery-light.png) |
+
+`brille_kit` has buttons, icon buttons, switches, checkboxes, radio groups, segmented controls, tabs, sliders, steppers, fields, search, selects, menus, dialogs, toasts, cards, lists, callouts, badges, progress bars and sparklines. All of them work from the keyboard. Each is a function that gives an element, so `primary(cx, "Save").key("save").w(120.0)` works as you'd expect. None holds hidden state: you say whether a menu is open.
+
+The [gallery](examples/gallery/src/main.rt) shows them all.
+
+## Setting up
+
+You need x86-64 Linux, Bash, GNU coreutils, and [Bazel](https://bazel.build) or Bazelisk.
+
+1. Put a copy of Rattle in `.toolchain/rattle-src`, and [build its compiler](https://github.com/anthropics/rattle/blob/main/rattle/README.md#bootstrapping), which makes `.toolchain/rattle-src/rattle/build/rattle`. Rattle's own estimate is four to six hours on 12 cores. If you have that compiler already, copy it there instead. Brille was made with Rattle at commit `3237c14`.
+2. Link it to where the scripts look: `mkdir -p .toolchain/bin && ln -s ../rattle-src/rattle/build/rattle .toolchain/bin/rattle`
+3. Run `tools/library.sh`, which proves and builds Rattle's standard library. It took under 3 minutes on 32 cores.
+
+If your system's coreutils aren't GNU's, as on recent Ubuntu, put links to GNU's in `.toolchain/gnubin`. `tools/bazel.sh` uses them.
+
+## Building
+
+| Command | What it does |
+|---|---|
+| `tools/build.sh examples/gallery` | Builds `build/dev/gallery` in well under a second, **with no proofs** |
+| `tools/build.sh --o3 examples/gallery` | The same, optimized, in `build/o3` |
+| `tools/test.sh` | Runs the tests, with no proofs |
+| `tools/window_test.py` | Uses the gallery in a real X11 window, and compares every pixel with a headless run. Needs Xvfb and xdotool |
+| `tools/bazel.sh test //...` | Proves everything, then builds it and runs the tests |
+
+Use the first while you work, and the last for what you ship. A proved program is at `bazel-bin/examples/gallery/gallery`. Give your own app's rule `o3 = True`, as the examples have, since painting takes twice as long without it.
+
+## Without a window
+
+Every app has these options, so a script or an agent can use it and see it with no display:
+
+```sh
+build/dev/gallery --snap gallery.png --scale 2 --light   # a picture
+build/dev/gallery --tree                                 # every element, with its role, text, key and place
+build/dev/gallery --scene dialog --snap dialog.png       # a state that the app named with App::scene
+build/dev/gallery --script steps.txt                     # click, type, drag, wait, expect
+```
+
+The clock is simulated, so the same script gives the same pixels each time. `--help` lists every option and step. In a test, [`Runtime`](crates/brille/src/runtime.rt) does the same from code, as in [the kit's tests](crates/kit/src/tests.rt).
+
+## What is proved
+
+| Crate | What the prover checks |
+|---|---|
+| [`brille_kernel`](crates/kernel) | It does what its contracts say. Shares of a row add up to exactly its width, a blend is the right rounding of the two colors and lies between them, a click goes to the topmost element under it, and a fill writes only the pixels it was given |
+| `brille_paint`, `brille`, `brille_kit`, the examples | They have no undefined behavior: no access out of bounds and no use after free, for example. That includes the X11 code |
+
+This is what it doesn't mean:
+
+- An app can still panic, for example on an index out of range, or loop forever.
+- Nothing is proved about how things look, or about the X server at the other end.
+- Programs from `tools/build.sh` and `tools/test.sh` skip the prover, so they carry no guarantee.
+- What Rattle itself has to trust is in [its threat model](https://github.com/anthropics/rattle/blob/main/rattle/docs/THREAT_MODEL.md).
+
+## Speed
+
+On a 32-core desktop, using one core:
+
+| | Optimized | Dev build |
+|---|---|---|
+| Redrawing all of 3200x2000 pixels | 2.8 ms | 5.6 ms |
+| The monitor, live, refreshing each second | 6% of a core | 10% of a core |
+
+Usually far less is redrawn, since only the areas that changed are. An app where nothing moves waits for events, and uses no CPU.
+
+[bench](bench/README.md) compares Brille with Rune and GPUI on one scene. When everything changes, the three take about as long to prepare a frame. When little changes, Brille is the slowest, because it lays out the whole window again.
+
+## Limits
+
+- **X11 only.** On a Wayland desktop it needs XWayland. So far it has been tested on Xvfb, a virtual display, and not on a real desktop or under a window manager.
+- **Text** covers Latin letters, in Inter and JetBrains Mono. There is no input method and there are no dead keys, so accents can only be typed with a key of their own.
+- **Fields** hold a single line.
+- **The clipboard** takes text only, up to what fits in one X11 request.
+- **Rounded clips** don't nest: only the innermost one rounds its corners.
+- **Elements can't animate out**, only in.
+- **Frames** are limited to 120 a second by a clock, and aren't in step with the screen's refresh.
+- **Accessibility**: elements have roles and labels, which `--tree` prints, but screen readers don't get them.
+
+## License
+
+Brille is under the [Apache License 2.0](LICENSE). As with MIT, you may use it, change it, fork it and sell what you make with it. What it asks is credit: if you pass Brille on, as source or inside an app, keep the license and [NOTICE](NOTICE) with it, and in a fork, say which files you changed.
+
+[Inter](fonts/OFL-Inter.txt) and [JetBrains Mono](fonts/OFL-JetBrainsMono.txt) are embedded, both under the SIL Open Font License, which must go along with them too. [fonts/build.py](fonts/build.py) makes the embedded versions.

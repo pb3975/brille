@@ -1,0 +1,575 @@
+//! Runs an app without a window: events go in, and pixels come out. A window, a script and a test all drive this.
+
+use super::core::{Core, Pulse, visible};
+use super::dump;
+use super::edit::{Step, TextEdit};
+use super::el::{El, Handlers};
+use super::input::{Cursor, Drag, Key, KeyPress, Mods, Phase, Tx};
+use super::style::Kind;
+use super::tok::Theme;
+use super::tree::{find, flatten, is_within, key_id};
+use brille_kernel::span::Bounds;
+use brille_paint::{Pixmap, Rect};
+
+/// What a view can ask about the window.
+#[derive(Clone, Copy)]
+pub struct Cx {
+    /// The window's size, in points.
+    pub width: f32,
+    pub height: f32,
+    /// Pixels for each point.
+    pub scale: f32,
+    /// The colors to use, dark or light.
+    pub theme: Theme,
+    /// Seconds since the app started. A view that shows this isn't run again just because it passes.
+    pub time: f32,
+}
+
+#[derive(Clone, Copy)]
+pub struct Env {
+    pub is_dark: bool,
+    pub scale: f32,
+}
+
+/// The pointer's button, while it is down.
+struct Press {
+    id: u64,
+    x: f32,
+    y: f32,
+}
+
+pub struct Runtime<S> {
+    pub state: S,
+    view: fn(&S, &Cx) -> El<S>,
+    handlers: Vec<Handlers<S>>,
+    pub(crate) core: Core,
+    /// The state may have changed since the view ran.
+    is_stale: bool,
+    /// Something was shown differently since `render`.
+    is_dirty: bool,
+    press: Option<Press>,
+    last_click: Option<(f32, f32, f32)>,
+    hovered: Vec<u64>,
+    quits: bool,
+    copied: Option<String>,
+}
+
+impl<S> Runtime<S> {
+    /// `size` is in points.
+    pub fn new(state: S, view: fn(&S, &Cx) -> El<S>, size: (f32, f32), env: Env) -> Runtime<S> {
+        let mut runtime = Runtime {
+            state,
+            view,
+            handlers: Vec::new(),
+            core: Core::new(size.0, size.1, env.scale, env.is_dark),
+            is_stale: true,
+            is_dirty: true,
+            press: None,
+            last_click: None,
+            hovered: Vec::new(),
+            quits: false,
+            copied: None,
+        };
+        runtime.settle();
+        runtime
+    }
+
+    /// Runs the view if the state may have changed. Each event does this first, so that it sees what is shown.
+    fn settle(&mut self) {
+        if !self.is_stale {
+            return;
+        }
+        self.is_stale = false;
+        let cx = Cx {
+            width: self.core.width,
+            height: self.core.height,
+            scale: self.core.scale,
+            theme: self.core.theme,
+            time: self.core.time,
+        };
+        let (nodes, handlers) = flatten((self.view)(&self.state, &cx));
+        self.handlers = handlers;
+        self.core.update(nodes);
+        self.show();
+    }
+
+    fn show(&mut self) {
+        self.core.show();
+        self.core.point();
+        self.is_dirty = true;
+    }
+
+    /// Says that the state was changed from outside, so that the view runs again.
+    pub fn touch(&mut self) {
+        self.is_stale = true;
+    }
+
+    /// Moves everything on by `dt` seconds.
+    pub fn frame(&mut self, dt: f32) -> Pulse {
+        self.settle();
+        let is_moving = self.core.step(dt);
+        self.show();
+        self.tell_hover();
+        self.settle();
+        Pulse { is_moving, wake_in: self.core.wake_in() }
+    }
+
+    /// Lets everything that moves arrive.
+    pub fn finish_motion(&mut self) {
+        for _ in 0..600 {
+            if !self.frame(1.0 / 60.0).is_moving {
+                return;
+            }
+        }
+    }
+
+    /// Draws what changed since the last time, and gives those areas in pixels.
+    pub fn render(&mut self) -> Vec<Bounds> {
+        self.settle();
+        if !self.is_dirty {
+            return Vec::new();
+        }
+        self.is_dirty = false;
+        self.core.render()
+    }
+
+    /// Makes the next `render` give the whole window.
+    pub fn invalidate(&mut self) {
+        self.core.invalidate();
+        self.is_dirty = true;
+    }
+
+    pub fn pixels(&self) -> &Pixmap {
+        self.core.pixels()
+    }
+
+    pub fn resize(&mut self, width: f32, height: f32, scale: f32) {
+        if (width, height, scale) != (self.core.width, self.core.height, self.core.scale) {
+            self.core.resize(width, height, scale);
+            self.is_stale = true;
+        }
+    }
+
+    pub fn size(&self) -> (f32, f32) {
+        (self.core.width, self.core.height)
+    }
+
+    pub fn is_dark(&self) -> bool {
+        self.core.theme.is_dark
+    }
+
+    pub fn set_dark(&mut self, is_dark: bool) {
+        self.core.set_dark(is_dark);
+        self.is_stale = true;
+    }
+
+    pub fn cursor(&self) -> Cursor {
+        self.core.cursor()
+    }
+
+    /// Whether a handler asked to close the window.
+    pub fn quits(&self) -> bool {
+        self.quits
+    }
+
+    /// What was copied since the last call.
+    pub fn take_copied(&mut self) -> Option<String> {
+        self.copied.take()
+    }
+
+    // ---- For tests and scripts
+
+    /// The middle of the element with this key, in points.
+    pub fn find(&mut self, key: &str) -> Option<(f32, f32)> {
+        self.rect(key).map(|r| (r.center().x, r.center().y))
+    }
+
+    /// Where the element with this key is now, which may be on the way to where the view puts it.
+    pub fn rect(&mut self, key: &str) -> Option<Rect> {
+        self.settle();
+        let i = find(&self.core.nodes, key_id(key))?;
+        self.core.shown[i].map(|shown| shown.rect)
+    }
+
+    /// The middle of the first thing that shows this text, or has it as its label.
+    pub fn find_text(&mut self, wanted: &str) -> Option<(f32, f32)> {
+        self.settle();
+        let i = (0..self.core.nodes.len()).find(|i| {
+            let node = &self.core.nodes[*i];
+            node.text() == wanted || node.style.label.as_deref() == Some(wanted)
+        })?;
+        self.core.shown[i].map(|shown| (shown.rect.center().x, shown.rect.center().y))
+    }
+
+    /// The key of the element with the focus, if it has one.
+    pub fn focused(&mut self) -> Option<String> {
+        self.settle();
+        self.core.nodes[self.core.focused()?].style.key.clone()
+    }
+
+    /// Everything that is shown, as text.
+    pub fn tree(&mut self) -> String {
+        self.settle();
+        dump::tree(&self.core)
+    }
+
+    /// A press and a release at the middle of an element.
+    pub fn click(&mut self, key: &str) -> bool {
+        match self.find(key) {
+            Some((x, y)) => {
+                self.pointer_down(x, y);
+                self.pointer_up(x, y);
+                true
+            }
+            None => false,
+        }
+    }
+
+    /// Types each character of a text.
+    pub fn type_text(&mut self, text: &str) {
+        for c in text.chars() {
+            self.key(KeyPress { key: Key::Char(c), mods: Mods::NONE });
+        }
+    }
+
+    // ---- The pointer
+
+    pub fn pointer_move(&mut self, x: f32, y: f32) {
+        self.settle();
+        self.core.pointer = Some((x, y));
+        if self.core.point() {
+            self.show();
+            self.tell_hover();
+        }
+        let Some(press) = &self.press else {
+            return;
+        };
+        let (id, start_x, start_y) = (press.id, press.x, press.y);
+        let Some(i) = find(&self.core.nodes, id) else {
+            return;
+        };
+        if self.core.nodes[i].is_field() {
+            self.place_caret(i, x, true);
+        } else {
+            self.drag(i, Phase::Move, x, y, x - start_x, y - start_y);
+        }
+    }
+
+    /// The pointer went out of the window.
+    pub fn pointer_leave(&mut self) {
+        self.settle();
+        if self.press.is_none() {
+            self.core.pointer = None;
+            if self.core.point() {
+                self.show();
+                self.tell_hover();
+            }
+        }
+    }
+
+    pub fn pointer_down(&mut self, x: f32, y: f32) {
+        self.pointer_move(x, y);
+        self.settle();
+        if self.dismiss_outside() {
+            return;
+        }
+
+        let hot = self.core.hot;
+        let focus = self.core.above(hot, |n| n.can_focus());
+        match focus {
+            Some(i) => self.core.focus = Some(self.core.nodes[i].id),
+            None if !self.core.is_modal() => self.core.focus = None,
+            None => {}
+        }
+        self.core.shows_focus = false;
+        self.core.touched = self.core.time;
+
+        if let Some(i) = self.core.above(hot, |n| n.can_press || n.can_drag || (n.is_field() && !n.is_off)) {
+            let id = self.core.nodes[i].id;
+            self.press = Some(Press { id, x, y });
+            self.core.pressed = Some(id);
+            self.core.recolor();
+            if self.core.nodes[i].is_field() {
+                let time = self.core.time;
+                let is_second = self.last_click.is_some_and(|(at, cx, cy)| {
+                    time - at < 0.4 && (cx - x).abs() < 4.0 && (cy - y).abs() < 4.0
+                });
+                self.place_caret(i, x, false);
+                if is_second {
+                    self.edit(i, |edit| edit.select_word());
+                }
+                self.last_click = Some((time, x, y));
+            } else {
+                self.drag(i, Phase::Start, x, y, 0.0, 0.0);
+            }
+        }
+        self.show();
+    }
+
+    pub fn pointer_up(&mut self, x: f32, y: f32) {
+        self.pointer_move(x, y);
+        self.settle();
+        let Some(press) = self.press.take() else {
+            return;
+        };
+        self.core.pressed = None;
+        self.core.recolor();
+        if let Some(i) = find(&self.core.nodes, press.id) {
+            self.drag(i, Phase::End, x, y, x - press.x, y - press.y);
+            let is_over = self.core.hot.is_some_and(|hot| is_within(&self.core.nodes, i, hot));
+            if is_over {
+                self.activate(i);
+            }
+        }
+        self.show();
+    }
+
+    /// Scrolls by this many points, where more shows what is further down.
+    pub fn wheel(&mut self, dy: f32) {
+        self.settle();
+        self.core.wheel(dy);
+        self.show();
+    }
+
+    /// Runs the `on_dismiss` of what is on top, if the pointer isn't on it. That uses up the click.
+    fn dismiss_outside(&mut self) -> bool {
+        let Some(i) = (0..self.core.nodes.len()).rev().find(|i| self.core.nodes[*i].can_dismiss) else {
+            return false;
+        };
+        if self.core.hot.is_some_and(|hot| is_within(&self.core.nodes, i, hot)) {
+            return false;
+        }
+        self.dismiss(i);
+        true
+    }
+
+    fn dismiss(&mut self, i: usize) {
+        if let Some(run) = self.handlers[i].dismiss.clone() {
+            run(&mut self.state);
+            self.is_stale = true;
+        }
+    }
+
+    fn activate(&mut self, i: usize) {
+        if !self.core.nodes[i].can_press {
+            return;
+        }
+        if let Some(run) = self.handlers[i].press.clone() {
+            let mut tx = Tx::new();
+            run(&mut self.state, &mut tx);
+            self.absorb(tx);
+        }
+    }
+
+    fn drag(&mut self, i: usize, phase: Phase, x: f32, y: f32, dx: f32, dy: f32) {
+        let (Some(run), Some(shown)) = (self.handlers[i].drag.clone(), self.core.shown[i]) else {
+            return;
+        };
+        let share = |at: f32, from: f32, length: f32| ((at - from) / length.max(1.0)).max(0.0).min(1.0);
+        let drag = Drag { phase, x: share(x, shown.rect.x, shown.rect.w), y: share(y, shown.rect.y, shown.rect.h), dx, dy };
+        run(&mut self.state, drag);
+        self.is_stale = true;
+    }
+
+    /// Runs `on_hover` for what the pointer came to and for what it left.
+    fn tell_hover(&mut self) {
+        let mut now = Vec::new();
+        let mut at = self.core.hot;
+        while let Some(i) = at {
+            if self.core.nodes[i].watches_hover {
+                now.push(self.core.nodes[i].id);
+            }
+            at = self.core.nodes[i].parent;
+        }
+        if now == self.hovered {
+            return;
+        }
+        let before = std::mem::replace(&mut self.hovered, now.clone());
+        for (ids, others, is_over) in [(&before, &now, false), (&now, &before, true)] {
+            for id in ids {
+                if others.contains(id) {
+                    continue;
+                }
+                let run = find(&self.core.nodes, *id).and_then(|i| self.handlers[i].hover.clone());
+                if let Some(run) = run {
+                    run(&mut self.state, is_over);
+                    self.is_stale = true;
+                }
+            }
+        }
+    }
+
+    /// Does what a handler asked for besides changing the state.
+    fn absorb(&mut self, tx: Tx) {
+        self.is_stale = true;
+        self.quits |= tx.quit;
+        if tx.copied.is_some() {
+            self.copied = tx.copied;
+        }
+        if let Some(is_dark) = tx.dark {
+            self.set_dark(is_dark);
+        }
+        if let Some(key) = tx.focus {
+            self.settle();
+            self.core.focus = Some(key_id(&key));
+            self.core.touched = self.core.time;
+            self.is_stale = true;
+        }
+    }
+
+    // ---- Fields
+
+    /// Changes a field's text. It gives whether the text is another one now.
+    fn edit<F: FnOnce(&mut TextEdit)>(&mut self, i: usize, change: F) -> bool {
+        let Some(find_edit) = self.handlers[i].edit.clone() else {
+            return false;
+        };
+        let edit = find_edit(&mut self.state);
+        let before = edit.text().to_string();
+        change(edit);
+        let has_changed = edit.text() != before.as_str();
+        self.is_stale = true;
+        self.core.touched = self.core.time;
+        if has_changed {
+            if let Some(run) = self.handlers[i].change.clone() {
+                run(&mut self.state);
+            }
+        }
+        has_changed
+    }
+
+    fn place_caret(&mut self, i: usize, x: f32, select: bool) {
+        let at = self.core.field_index(i, x);
+        self.edit(i, |edit| edit.place(at, select));
+    }
+
+    /// Puts text from the clipboard in the field that has the focus.
+    pub fn paste(&mut self, text: &str) {
+        self.settle();
+        if let Some(i) = self.core.focused_field() {
+            self.edit(i, |edit| edit.insert(text));
+            self.settle();
+        }
+    }
+
+    /// The keys that a field uses itself.
+    fn field_key(&mut self, i: usize, press: KeyPress) -> bool {
+        let Kind::Field(field) = &self.core.nodes[i].style.kind else {
+            return false;
+        };
+        let is_secret = field.is_secret;
+        let (from, to) = (field.caret.min(field.anchor), field.caret.max(field.anchor));
+        let selected = visible(field).get(from..to).unwrap_or("").to_string();
+        let mods = press.mods;
+        let by_word = mods.ctrl || mods.alt;
+        let select = mods.shift;
+        match press.key {
+            Key::Char(c) if mods.ctrl => match c.to_ascii_lowercase() {
+                'a' => self.edit(i, |edit| edit.select_all()),
+                'c' | 'x' => {
+                    if from != to && !is_secret {
+                        self.copied = Some(selected);
+                        if c.to_ascii_lowercase() == 'x' {
+                            self.edit(i, |edit| edit.delete(Step::Left));
+                        }
+                    }
+                    true
+                }
+                'z' if select => self.edit(i, |edit| edit.redo()),
+                'z' => self.edit(i, |edit| edit.undo()),
+                'y' => self.edit(i, |edit| edit.redo()),
+                _ => return false,
+            },
+            Key::Char(_) if mods.alt => return false,
+            Key::Char(c) => self.edit(i, |edit| edit.insert(&c.to_string())),
+            Key::Backspace => self.edit(i, |edit| edit.delete(if by_word { Step::WordLeft } else { Step::Left })),
+            Key::Delete => self.edit(i, |edit| edit.delete(if by_word { Step::WordRight } else { Step::Right })),
+            Key::Left => self.edit(i, |edit| edit.go(if by_word { Step::WordLeft } else { Step::Left }, select)),
+            Key::Right => self.edit(i, |edit| edit.go(if by_word { Step::WordRight } else { Step::Right }, select)),
+            Key::Home => self.edit(i, |edit| edit.go(Step::Start, select)),
+            Key::End => self.edit(i, |edit| edit.go(Step::End, select)),
+            Key::Enter => {
+                let Some(run) = self.handlers[i].submit.clone() else {
+                    return false;
+                };
+                let mut tx = Tx::new();
+                run(&mut self.state, &mut tx);
+                self.absorb(tx);
+                true
+            }
+            _ => return false,
+        };
+        true
+    }
+
+    // ---- The keyboard
+
+    /// A key goes to the field that has the focus, then to each `on_key` from the focus up to the root, and then
+    /// does what it usually does: Tab moves the focus, Space and Enter press, and Escape dismisses.
+    pub fn key(&mut self, press: KeyPress) {
+        self.settle();
+        if !self.take_key(press) {
+            self.usual_key(press);
+        }
+        self.settle();
+        self.show();
+    }
+
+    fn take_key(&mut self, press: KeyPress) -> bool {
+        let focused = self.core.focused();
+        if let Some(i) = self.core.focused_field() {
+            if self.field_key(i, press) {
+                return true;
+            }
+        }
+        let mut at = Some(focused.unwrap_or(0));
+        while let Some(i) = at {
+            if let Some(run) = self.handlers[i].key.clone() {
+                let mut tx = Tx::new();
+                let is_used = run(&mut self.state, press, &mut tx);
+                self.absorb(tx);
+                if is_used {
+                    return true;
+                }
+            }
+            at = self.core.nodes[i].parent;
+        }
+        false
+    }
+
+    fn usual_key(&mut self, press: KeyPress) {
+        // An `on_key` that passed the key on may still have changed the state.
+        self.settle();
+        match press.key {
+            Key::Tab => self.core.move_focus(press.mods.shift),
+            Key::Escape => {
+                if let Some(i) = (0..self.core.nodes.len()).rev().find(|i| self.core.nodes[*i].can_dismiss) {
+                    self.dismiss(i);
+                } else {
+                    self.core.focus = None;
+                }
+            }
+            Key::Enter | Key::Char(' ') => {
+                if let Some(i) = self.core.focused() {
+                    self.core.shows_focus = true;
+                    self.activate(i);
+                }
+            }
+            Key::PageDown | Key::PageUp | Key::Down | Key::Up => {
+                let page = if press.key == Key::PageDown || press.key == Key::PageUp { 0.9 } else { 0.0 };
+                let is_back = press.key == Key::PageUp || press.key == Key::Up;
+                let from = self.core.focused().or(self.core.hot);
+                let target = self
+                    .core
+                    .above(from, |n| n.style.scroll)
+                    .or(self.core.nodes.iter().position(|n| n.style.scroll));
+                if let (Some(i), true) = (target, true) {
+                    let height = self.core.shown[i].map_or(0.0, |s| s.rect.h);
+                    let step = (height * page).max(40.0);
+                    self.core.scroll_by(i, if is_back { -step } else { step });
+                }
+            }
+            _ => {}
+        }
+    }
+}

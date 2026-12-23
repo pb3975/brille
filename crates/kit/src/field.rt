@@ -1,0 +1,36 @@
+//! Fields for text.
+
+use super::icon::{Icon, icon};
+use brille::tok::{radius, type_};
+use brille::{Cx, El, TextEdit, col, row, text, text_input};
+
+/// A field for one line. `find` says where its text is, as in `|s: &mut State| &mut s.name`.
+///
+/// It takes `.placeholder(..)`, `.secret()`, `.on_change(..)` and `.on_submit(..)`.
+pub fn input<S: 'static, F: Fn(&mut S) -> &mut TextEdit + 'static>(cx: &Cx, key: &str, edit: &TextEdit, find: F) -> El<S> {
+    let t = cx.theme;
+    text_input(edit).key(key).h(34.0).px(11.0).py(7.0).radius(radius::CONTROL).fill(t.sunken).border(1.0, t.border_strong)
+        .on_edit(find)
+}
+
+/// A control with its name above it, and below it a hint, or what is wrong.
+pub fn labeled<S>(cx: &Cx, label: &str, control: El<S>, hint: Option<&str>, error: Option<&str>) -> El<S> {
+    let t = cx.theme;
+    let control = if error.is_some() { control.border(1.5, t.danger) } else { control };
+    let note = match (error, hint) {
+        (Some(error), _) => Some(
+            row().gap(5.0).color(t.danger).child(row().h(18.0).items_center().child(icon(Icon::Warning, 13.0)))
+                .child(text(error).font(type_::SMALL).wrap().grow(1.0)),
+        ),
+        (None, Some(hint)) => Some(text(hint).font(type_::SMALL).color(t.muted).wrap()),
+        (None, None) => None,
+    };
+    col().gap(6.0).child(text(label).font(type_::LABEL)).child(control).maybe(note)
+}
+
+/// A field with a magnifying glass, for what narrows a list.
+pub fn search<S: 'static, F: Fn(&mut S) -> &mut TextEdit + 'static>(cx: &Cx, key: &str, edit: &TextEdit, find: F) -> El<S> {
+    let t = cx.theme;
+    row().child(input(cx, key, edit, find).role("searchbox").placeholder("Search").pl(32.0).grow(1.0))
+        .child(row().inset(Some(10.0), Some(0.0), None, Some(0.0)).items_center().color(t.muted).child(icon(Icon::Search, 15.0)))
+}

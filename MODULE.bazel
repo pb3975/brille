@@ -1,0 +1,10 @@
+"""Brille, a UI library for Rattle."""
+
+module(name = "brille")
+
+bazel_dep(name = "rattle")
+local_path_override(
+    module_name = "rattle",
+    # Rattle's `rattle/` folder, with its compiler in `build/rattle`. README.md says how to get both.
+    path = ".toolchain/rattle-src/rattle",
+)

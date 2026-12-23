@@ -1,0 +1,11 @@
+from RattleGenerated.Prelude use ThisTarget
+mod proofs ⦃this_target : ThisTarget⦄ where
+
+from Rattle.brille.crate.needs use x11-connection-impl-Connection-fill-poll-count-requires-clause-buffer_1_form-goal
+from RattleSpecs.SystemCalls use no_entries, next_entry
+pub from Rattle.core.specs.Lemmas.Auto use auto as default_tactic
+
+-- The entry that `poll` gets asks its question and holds no answer yet.
+pub x11-connection-impl-Connection-fill-poll-count-requires-clause-buffer_1_form {𝓁}
+    : x11-connection-impl-Connection-fill-poll-count-requires-clause-buffer_1_form-goal {𝓁}
+x11-connection-impl-Connection-fill-poll-count-requires-clause-buffer_1_form _ = next_entry no_entries

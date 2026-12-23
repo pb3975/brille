@@ -1,0 +1,509 @@
+//! The window and its loop.
+
+use super::super::app::App;
+use super::super::input::{Cursor, Key};
+use super::super::runtime::{Env, Runtime};
+use super::connection::{Connection, Packet, Request};
+use super::keyboard::Keyboard;
+use brille_kernel::span::Bounds;
+use std::env;
+use std::time::Instant;
+
+const CREATE_WINDOW: u8 = 1;
+const CHANGE_WINDOW: u8 = 2;
+const MAP_WINDOW: u8 = 8;
+const INTERN_ATOM: u8 = 16;
+const CHANGE_PROPERTY: u8 = 18;
+const GET_PROPERTY: u8 = 20;
+const SET_SELECTION_OWNER: u8 = 22;
+const CONVERT_SELECTION: u8 = 24;
+const SEND_EVENT: u8 = 25;
+const OPEN_FONT: u8 = 45;
+const CREATE_CONTEXT: u8 = 55;
+const PUT_IMAGE: u8 = 72;
+const CREATE_COLORMAP: u8 = 78;
+const CREATE_GLYPH_CURSOR: u8 = 94;
+const GET_KEYBOARD_MAPPING: u8 = 101;
+
+const KEY_PRESS: u8 = 2;
+const BUTTON_PRESS: u8 = 4;
+const BUTTON_RELEASE: u8 = 5;
+const MOTION: u8 = 6;
+const LEAVE: u8 = 8;
+const FOCUS_OUT: u8 = 10;
+const EXPOSE: u8 = 12;
+const CONFIGURE: u8 = 22;
+const SELECTION_REQUEST: u8 = 30;
+const SELECTION: u8 = 31;
+const CLIENT_MESSAGE: u8 = 33;
+const MAPPING: u8 = 34;
+
+// Atoms that every display has.
+const ATOM: u32 = 4;
+const RESOURCE_MANAGER: u32 = 23;
+const STRING: u32 = 31;
+const WM_NAME: u32 = 39;
+const WM_NORMAL_HINTS: u32 = 40;
+const WM_SIZE_HINTS: u32 = 41;
+const WM_CLASS: u32 = 67;
+
+/// The time between frames while something moves, in seconds.
+const FRAME: f32 = 1.0 / 120.0;
+/// How far one notch of the wheel scrolls, in points.
+const NOTCH: f32 = 60.0;
+/// How long a paste waits for the app that owns the clipboard, in seconds.
+const PATIENCE: f32 = 0.5;
+
+struct Atoms {
+    protocols: u32,
+    delete: u32,
+    clipboard: u32,
+    utf8: u32,
+    targets: u32,
+    pasted: u32,
+}
+
+struct Window {
+    connection: Connection,
+    id: u32,
+    context: u32,
+    atoms: Atoms,
+    keyboard: Keyboard,
+    /// For an arrow, a hand and text.
+    cursors: [u32; 3],
+    cursor: Cursor,
+    scale: f32,
+    /// In pixels.
+    width: u32,
+    height: u32,
+    /// What this app copied, while it owns the clipboard.
+    copied: Option<String>,
+    is_closed: bool,
+}
+
+fn longs(values: &[u32]) -> Vec<u8> {
+    let mut bytes = Vec::with_capacity(values.len() * 4);
+    for value in values {
+        bytes.extend_from_slice(&value.to_le_bytes());
+    }
+    bytes
+}
+
+fn atom(connection: &mut Connection, name: &str) -> Result<u32, String> {
+    let request = Request::new(INTERN_ATOM, 0).short(name.len() as u16).short(0).data(name.as_bytes());
+    Ok(connection.ask(request)?.long(8))
+}
+
+/// How many pixels a point has: from `BRILLE_SCALE`, or else the desktop's text resolution.
+fn read_scale(connection: &mut Connection) -> f32 {
+    if let Some(scale) = env::var("BRILLE_SCALE").ok().and_then(|s| s.parse::<f32>().ok()) {
+        if scale >= 0.5 && scale <= 8.0 {
+            return scale;
+        }
+    }
+    let request = Request::new(GET_PROPERTY, 0).long(connection.setup.root).long(RESOURCE_MANAGER).long(STRING).long(0).long(16384);
+    let Ok(reply) = connection.ask(request) else {
+        return 1.0;
+    };
+    let length = reply.long(16) as usize;
+    let text = String::from_utf8_lossy(reply.bytes.get(32..32 + length).unwrap_or(&[])).to_string();
+    for line in text.lines() {
+        if let Some(value) = line.strip_prefix("Xft.dpi:") {
+            if let Ok(dpi) = value.trim().parse::<f32>() {
+                // To a quarter, so that thin lines are alike.
+                return (dpi / 96.0 * 4.0).round().max(4.0).min(16.0) / 4.0;
+            }
+        }
+    }
+    1.0
+}
+
+fn read_keyboard(connection: &mut Connection) -> Result<Keyboard, String> {
+    let (first, last) = (connection.setup.first_key, connection.setup.last_key);
+    let count = last.saturating_sub(first).saturating_add(1);
+    let reply = connection.ask(Request::new(GET_KEYBOARD_MAPPING, 0).byte(first).byte(count).short(0))?;
+    let mut symbols = Vec::new();
+    let mut at = 32;
+    while at + 4 <= reply.bytes.len() {
+        symbols.push(reply.long(at));
+        at += 4;
+    }
+    Ok(Keyboard { first, per_key: reply.byte(1) as usize, symbols })
+}
+
+/// Cursors come from a font of them that every display has. Each is a shape followed by its outline.
+fn make_cursors(connection: &mut Connection) -> [u32; 3] {
+    let font = connection.new_id();
+    connection.send(Request::new(OPEN_FONT, 0).long(font).short(6).short(0).data(b"cursor"));
+    let mut cursors = [0; 3];
+    for (i, shape) in [(0, 68), (1, 60), (2, 152)] {
+        let id = connection.new_id();
+        let mut request = Request::new(CREATE_GLYPH_CURSOR, 0).long(id).long(font).long(font).short(shape).short(shape + 1);
+        for _ in 0..3 {
+            request = request.short(0);
+        }
+        for _ in 0..3 {
+            request = request.short(0xffff);
+        }
+        connection.send(request);
+        cursors[i] = id;
+    }
+    cursors
+}
+
+impl Window {
+    fn open(title: &str, size: (f32, f32), least: (f32, f32), ground: u32) -> Result<Window, String> {
+        let mut connection = Connection::open()?;
+        let scale = read_scale(&mut connection);
+        let atoms = Atoms {
+            protocols: atom(&mut connection, "WM_PROTOCOLS")?,
+            delete: atom(&mut connection, "WM_DELETE_WINDOW")?,
+            clipboard: atom(&mut connection, "CLIPBOARD")?,
+            utf8: atom(&mut connection, "UTF8_STRING")?,
+            targets: atom(&mut connection, "TARGETS")?,
+            pasted: atom(&mut connection, "BRILLE_PASTED")?,
+        };
+        let net_name = atom(&mut connection, "_NET_WM_NAME")?;
+        let keyboard = read_keyboard(&mut connection)?;
+
+        let pixels = |points: f32| (points * scale).round().max(1.0).min(16384.0) as u32;
+        let (width, height) = (pixels(size.0), pixels(size.1));
+        let (id, colormap, context) = (connection.new_id(), connection.new_id(), connection.new_id());
+        let (root, visual) = (connection.setup.root, connection.setup.visual);
+        connection.send(Request::new(CREATE_COLORMAP, 0).long(colormap).long(root).long(visual));
+
+        // The ground's color, no border, the old pixels kept in place while resizing, the events, and the colormap.
+        let events: u32 = 1 | 4 | 8 | 0x10 | 0x20 | 0x40 | 0x8000 | 0x20000 | 0x200000;
+        connection.send(
+            Request::new(CREATE_WINDOW, 24)
+                .long(id)
+                .long(root)
+                .short(0)
+                .short(0)
+                .short(width as u16)
+                .short(height as u16)
+                .short(0)
+                .short(1)
+                .long(visual)
+                .long(0x2 | 0x8 | 0x10 | 0x800 | 0x2000)
+                .long(ground)
+                .long(0)
+                .long(1)
+                .long(events)
+                .long(colormap),
+        );
+        // No events about copies, since there are none.
+        connection.send(Request::new(CREATE_CONTEXT, 0).long(context).long(id).long(0x10000).long(0));
+        let cursors = make_cursors(&mut connection);
+
+        let mut window = Window {
+            connection,
+            id,
+            context,
+            atoms,
+            keyboard,
+            cursors,
+            cursor: Cursor::Arrow,
+            scale,
+            width,
+            height,
+            copied: None,
+            is_closed: false,
+        };
+        window.set_property(WM_NAME, STRING, 8, title.as_bytes());
+        window.set_property(net_name, window.atoms.utf8, 8, title.as_bytes());
+        window.set_property(WM_CLASS, STRING, 8, format!("{}\0{title}\0", title.to_lowercase()).as_bytes());
+        window.set_property(window.atoms.protocols, ATOM, 32, &longs(&[window.atoms.delete]));
+        // The size that the program chose, and the least size.
+        let mut hints = [0; 18];
+        hints[0] = 8 | 16;
+        hints[3] = width;
+        hints[4] = height;
+        hints[5] = pixels(least.0);
+        hints[6] = pixels(least.1);
+        window.set_property(WM_NORMAL_HINTS, WM_SIZE_HINTS, 32, &longs(&hints));
+        let arrow = window.cursors[0];
+        window.connection.send(Request::new(CHANGE_WINDOW, 0).long(id).long(0x4000).long(arrow));
+        window.connection.send(Request::new(MAP_WINDOW, 0).long(id));
+        window.connection.flush()?;
+        Ok(window)
+    }
+
+    fn set_property(&mut self, name: u32, kind: u32, format: u8, data: &[u8]) {
+        self.set_property_of(self.id, name, kind, format, data);
+    }
+
+    fn set_property_of(&mut self, window: u32, name: u32, kind: u32, format: u8, data: &[u8]) {
+        let count = data.len() as u32 / (format as u32 / 8);
+        self.connection.send(
+            Request::new(CHANGE_PROPERTY, 0)
+                .long(window)
+                .long(name)
+                .long(kind)
+                .byte(format)
+                .byte(0)
+                .short(0)
+                .long(count)
+                .data(data),
+        );
+    }
+
+    /// Sends the pixels of an area, in as many requests as the display's limit asks for.
+    fn put<S>(&mut self, runtime: &Runtime<S>, area: Bounds) {
+        let pixels = runtime.pixels();
+        let area = area.clip(pixels.bounds());
+        if area.is_empty() {
+            return;
+        }
+        let (left, right) = (area.x.from as usize, area.x.to as usize);
+        let across = right - left;
+        let rows = ((self.connection.setup.longest - 24) / (across * 4)).max(1);
+        let mut y = area.y.from as usize;
+        let bottom = area.y.to as usize;
+        while y < bottom {
+            let count = rows.min(bottom - y);
+            let mut data = Vec::with_capacity(across * count * 4);
+            for row in y..y + count {
+                for pixel in &pixels.row(row)[left..right] {
+                    data.extend_from_slice(&pixel.to_le_bytes());
+                }
+            }
+            self.connection.send(
+                Request::new(PUT_IMAGE, 2)
+                    .long(self.id)
+                    .long(self.context)
+                    .short(across as u16)
+                    .short(count as u16)
+                    .short(left as u16)
+                    .short(y as u16)
+                    .byte(0)
+                    .byte(24)
+                    .short(0)
+                    .data(&data),
+            );
+            y += count;
+        }
+    }
+
+    fn set_cursor(&mut self, cursor: Cursor) {
+        if cursor == self.cursor {
+            return;
+        }
+        self.cursor = cursor;
+        let id = match cursor {
+            Cursor::Arrow => self.cursors[0],
+            Cursor::Hand => self.cursors[1],
+            Cursor::Text => self.cursors[2],
+        };
+        self.connection.send(Request::new(CHANGE_WINDOW, 0).long(self.id).long(0x4000).long(id));
+    }
+
+    fn copy(&mut self, text: String) {
+        self.copied = Some(text);
+        self.connection.send(Request::new(SET_SELECTION_OWNER, 0).long(self.id).long(self.atoms.clipboard).long(0));
+    }
+
+    /// Puts what is on the clipboard in the field that has the focus.
+    ///
+    /// It waits for the clipboard's owner, so that the keys pressed after a paste act after it. The owner can be this
+    /// very window.
+    fn paste<S>(&mut self, runtime: &mut Runtime<S>) -> Result<(), String> {
+        self.ask_for_clipboard();
+        while let Some(event) = self.connection.wait_for([SELECTION, SELECTION_REQUEST], PATIENCE)? {
+            if event.kind() == SELECTION_REQUEST {
+                self.answer_clipboard(&event);
+                continue;
+            }
+            if event.long(20) != 0 {
+                let text = self.read_clipboard()?;
+                runtime.paste(&text);
+            }
+            break;
+        }
+        Ok(())
+    }
+
+    /// Asks whoever owns the clipboard to write it to a property of this window. An event says when it is there.
+    fn ask_for_clipboard(&mut self) {
+        self.connection.send(
+            Request::new(CONVERT_SELECTION, 0)
+                .long(self.id)
+                .long(self.atoms.clipboard)
+                .long(self.atoms.utf8)
+                .long(self.atoms.pasted)
+                .long(0),
+        );
+    }
+
+    fn read_clipboard(&mut self) -> Result<String, String> {
+        // It is deleted once read. A text of a megabyte is as long as this goes.
+        let request = Request::new(GET_PROPERTY, 1).long(self.id).long(self.atoms.pasted).long(0).long(0).long(1 << 18);
+        let reply = self.connection.ask(request)?;
+        if reply.long(8) != self.atoms.utf8 {
+            return Ok(String::new());
+        }
+        let length = reply.long(16) as usize;
+        Ok(String::from_utf8_lossy(reply.bytes.get(32..32 + length).unwrap_or(&[])).to_string())
+    }
+
+    /// Gives another app what this one copied.
+    fn answer_clipboard(&mut self, event: &Packet) {
+        let (time, requestor, selection, target) = (event.long(4), event.long(12), event.long(16), event.long(20));
+        // An old client leaves out the property, and means the target.
+        let property = if event.long(24) == 0 { target } else { event.long(24) };
+        let mut given = 0;
+        if let Some(text) = self.copied.clone() {
+            if target == self.atoms.targets {
+                let all = longs(&[self.atoms.targets, self.atoms.utf8, STRING]);
+                self.set_property_of(requestor, property, ATOM, 32, &all);
+                given = property;
+            } else if (target == self.atoms.utf8 || target == STRING) && text.len() + 24 < self.connection.setup.longest {
+                self.set_property_of(requestor, property, target, 8, text.as_bytes());
+                given = property;
+            }
+        }
+        let answer = longs(&[SELECTION as u32, time, requestor, selection, target, given, 0, 0]);
+        self.connection.send(Request::new(SEND_EVENT, 0).long(requestor).long(0).data(&answer));
+    }
+
+    fn handle<S>(&mut self, event: &Packet, runtime: &mut Runtime<S>, exposed: &mut Vec<Bounds>) -> Result<(), String> {
+        let at = |i: usize| event.short(i) as i16 as f32;
+        let (x, y) = ((at(24) + 0.5) / self.scale, (at(26) + 0.5) / self.scale);
+        match event.kind() {
+            KEY_PRESS => {
+                if let Some(press) = self.keyboard.read(event.byte(1), event.short(28)) {
+                    let is_paste = press.mods.ctrl && (press.key == Key::Char('v') || press.key == Key::Char('V'));
+                    if is_paste {
+                        self.paste(runtime)?;
+                    } else {
+                        runtime.key(press);
+                    }
+                }
+            }
+            BUTTON_PRESS => match event.byte(1) {
+                1 => runtime.pointer_down(x, y),
+                4 => runtime.wheel(-NOTCH),
+                5 => runtime.wheel(NOTCH),
+                _ => {}
+            },
+            BUTTON_RELEASE if event.byte(1) == 1 => runtime.pointer_up(x, y),
+            MOTION => runtime.pointer_move(x, y),
+            LEAVE | FOCUS_OUT => runtime.pointer_leave(),
+            EXPOSE => {
+                let (x, y) = (event.short(8) as i32, event.short(10) as i32);
+                exposed.push(Bounds::new(x, y, x + event.short(12) as i32, y + event.short(14) as i32));
+            }
+            CONFIGURE => {
+                self.width = event.short(20) as u32;
+                self.height = event.short(22) as u32;
+            }
+            SELECTION_REQUEST => self.answer_clipboard(event),
+            CLIENT_MESSAGE if event.long(8) == self.atoms.protocols && event.long(12) == self.atoms.delete => {
+                self.is_closed = true;
+            }
+            MAPPING => self.keyboard = read_keyboard(&mut self.connection)?,
+            _ => {}
+        }
+        // At once, since the next event may be a paste.
+        if let Some(text) = runtime.take_copied() {
+            self.copy(text);
+        }
+        Ok(())
+    }
+}
+
+/// Seconds until the next frame may be drawn.
+fn until_due(drawn: Option<Instant>) -> f32 {
+    let rest = drawn.map_or(0.0, |at| FRAME - at.elapsed().as_secs_f32());
+    if rest < 0.001 { 0.0 } else { rest }
+}
+
+pub fn run<S>(app: App<S>) -> Result<(), String> {
+    let App { title, size, least, state, view, timer, is_dark, .. } = app;
+    let ground = super::super::tok::theme(is_dark).bg.pack() & 0xffffff;
+    let mut window = Window::open(&title, size, least, ground)?;
+    let env = Env { is_dark, scale: window.scale };
+    let mut runtime = Runtime::new(state, view, size, env);
+
+    let mut last = Instant::now();
+    let mut until_timer = timer.as_ref().map(|t| t.every);
+    let mut wait: Option<f32> = Some(0.0);
+    let mut is_mapped = false;
+    let mut drawn: Option<Instant> = None;
+    loop {
+        window.connection.wait(wait)?;
+
+        // What was already moving gets to where it should be by now, and only then do events send it elsewhere.
+        let now = Instant::now();
+        let dt = now.duration_since(last).as_secs_f32();
+        last = now;
+        runtime.frame(dt);
+        if let (Some(left), Some(timer)) = (until_timer, &timer) {
+            let left = left - dt;
+            until_timer = Some(left);
+            if left <= 0.0 {
+                (timer.run)(&mut runtime.state);
+                runtime.touch();
+                until_timer = Some(timer.every.max(FRAME));
+            }
+        }
+
+        let mut exposed = Vec::new();
+        let mut moved: Option<Packet> = None;
+        while let Some(event) = window.connection.next_event() {
+            if event.kind() == MOTION {
+                // Of several moves in a row, only the last matters.
+                moved = Some(event);
+                continue;
+            }
+            if let Some(last_move) = moved.take() {
+                window.handle(&last_move, &mut runtime, &mut exposed)?;
+            }
+            window.handle(&event, &mut runtime, &mut exposed)?;
+        }
+        if let Some(last_move) = moved.take() {
+            window.handle(&last_move, &mut runtime, &mut exposed)?;
+        }
+        if window.is_closed || runtime.quits() {
+            return Ok(());
+        }
+        if let Some(text) = runtime.take_copied() {
+            window.copy(text);
+        }
+        let (width, height) = (window.width as f32 / window.scale, window.height as f32 / window.scale);
+        runtime.resize(width, height, window.scale);
+
+        let pulse = runtime.frame(0.0);
+        window.set_cursor(runtime.cursor());
+        is_mapped |= !exposed.is_empty();
+        // While the server is still drawing the last frame, another would only wait behind it. And a server that is
+        // quick doesn't get more frames than a screen shows.
+        let is_due = window.connection.fences == 0 && until_due(drawn) == 0.0;
+        if is_mapped && is_due {
+            let mut areas = runtime.render();
+            areas.append(&mut exposed);
+            if !areas.is_empty() {
+                for area in areas {
+                    window.put(&runtime, area);
+                }
+                window.connection.fence();
+                drawn = Some(Instant::now());
+            }
+        } else if !exposed.is_empty() {
+            // These pixels were lost, so they are drawn again with the next frame.
+            runtime.invalidate();
+        }
+
+        wait = if pulse.is_moving || !is_due {
+            // If the server is what this waits for, its answer ends the wait sooner.
+            Some(if window.connection.fences > 0 { FRAME } else { until_due(drawn).max(0.001) })
+        } else {
+            match (pulse.wake_in, until_timer) {
+                (Some(a), Some(b)) => Some(a.min(b.max(0.0))),
+                (Some(a), None) => Some(a),
+                (None, Some(b)) => Some(b.max(0.0)),
+                (None, None) => None,
+            }
+        };
+    }
+}

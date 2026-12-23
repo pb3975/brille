@@ -1,0 +1,156 @@
+//! Turns closed outlines into coverage.
+//!
+//! Each line adds the signed area to its right to the pixels that it crosses, and a running sum over a row then gives
+//! how much of each pixel is inside. That is exact for straight lines, and needs no sorting and no samples.
+
+use super::geometry::Point;
+
+pub struct Raster {
+    width: usize,
+    height: usize,
+    /// One more column than the width, since a line writes to the pixel after its own.
+    areas: Vec<f32>,
+}
+
+impl Raster {
+    pub fn new(width: usize, height: usize) -> Raster {
+        Raster { width, height, areas: vec![0.0; (width + 2) * height] }
+    }
+
+    /// Adds an edge. A shape's edges have to come back to where they started.
+    pub fn line(&mut self, a: Point, b: Point) {
+        if a.y == b.y {
+            return;
+        }
+        let (direction, top, bottom) = if a.y < b.y { (1.0, a, b) } else { (-1.0, b, a) };
+        let slope = (bottom.x - top.x) / (bottom.y - top.y);
+        let limit = self.width as f32;
+        let first = top.y.max(0.0);
+        let last = bottom.y.min(self.height as f32);
+        let mut x = top.x + (first - top.y) * slope;
+        let mut y = first as usize;
+
+        while (y as f32) < last {
+            let from = first.max(y as f32);
+            let to = last.min((y + 1) as f32);
+            let next = x + slope * (to - from);
+            self.span(y, direction * (to - from), x.max(0.0).min(limit), next.max(0.0).min(limit));
+            x = next;
+            y += 1;
+        }
+    }
+
+    /// Adds the part of an edge that is within one row. `rise` is its signed height.
+    fn span(&mut self, y: usize, rise: f32, a: f32, b: f32) {
+        let (left, right) = if a < b { (a, b) } else { (b, a) };
+        let start = y * (self.width + 2);
+        let row = &mut self.areas[start..start + self.width + 2];
+        let first = left.floor();
+        let i = first as usize;
+        let end = right.ceil();
+        let count = end as usize;
+
+        if count <= i + 1 {
+            // It stays within one pixel.
+            let middle = (left + right) / 2.0 - first;
+            row[i] += rise * (1.0 - middle);
+            row[i + 1] += rise * middle;
+            return;
+        }
+
+        // Its share of each pixel that it crosses, which is a trapezoid with a triangle at each end.
+        let per = 1.0 / (right - left);
+        let lead = 1.0 - (left - first);
+        let corner = 0.5 * per * lead * lead;
+        let tail = right - end + 1.0;
+        let closing = 0.5 * per * tail * tail;
+        row[i] += rise * corner;
+        if count == i + 2 {
+            row[i + 1] += rise * (1.0 - corner - closing);
+        } else {
+            let second = per * (1.0 + lead - 0.5) ;
+            row[i + 1] += rise * (second - corner);
+            for column in i + 2..count - 1 {
+                row[column] += rise * per;
+            }
+            let before = second + (count - i - 3) as f32 * per;
+            row[count - 1] += rise * (1.0 - before - closing);
+        }
+        row[count] += rise * closing;
+    }
+
+    /// Adds a curve with one control point, as a few straight lines.
+    pub fn curve(&mut self, a: Point, control: Point, b: Point) {
+        let (dx, dy) = (a.x - 2.0 * control.x + b.x, a.y - 2.0 * control.y + b.y);
+        let bend = dx * dx + dy * dy;
+        if bend < 0.05 {
+            self.line(a, b);
+            return;
+        }
+        let steps = (1.0 + (bend * 3.0).sqrt().sqrt()).floor().min(32.0);
+        let mut from = a;
+        let mut i = 1.0;
+        while i <= steps {
+            let t = i / steps;
+            let s = 1.0 - t;
+            let to = Point {
+                x: s * s * a.x + 2.0 * s * t * control.x + t * t * b.x,
+                y: s * s * a.y + 2.0 * s * t * control.y + t * t * b.y,
+            };
+            self.line(from, to);
+            from = to;
+            i += 1.0;
+        }
+    }
+
+    /// How much of each pixel is inside, where 255 is all of it.
+    pub fn finish(self) -> Vec<u8> {
+        let mut coverage = Vec::with_capacity(self.width * self.height);
+        for y in 0..self.height {
+            let start = y * (self.width + 2);
+            let mut sum: f32 = 0.0;
+            for area in &self.areas[start..start + self.width] {
+                sum += *area;
+                coverage.push((sum.abs().min(1.0) * 255.0 + 0.5) as u8);
+            }
+        }
+        coverage
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn polygon(width: usize, height: usize, points: &[(f32, f32)]) -> Vec<u8> {
+        let mut raster = Raster::new(width, height);
+        for i in 0..points.len() {
+            let (a, b) = (points[i], points[(i + 1) % points.len()]);
+            raster.line(Point { x: a.0, y: a.1 }, Point { x: b.0, y: b.1 });
+        }
+        raster.finish()
+    }
+
+    #[test]
+    fn a_square_on_the_grid_is_exact() {
+        let c = polygon(4, 4, &[(1.0, 1.0), (3.0, 1.0), (3.0, 3.0), (1.0, 3.0)]);
+        assert_eq!(c, vec![0, 0, 0, 0, 0, 255, 255, 0, 0, 255, 255, 0, 0, 0, 0, 0]);
+    }
+
+    #[test]
+    fn half_a_pixel_is_half_covered() {
+        let c = polygon(3, 1, &[(0.5, 0.0), (2.5, 0.0), (2.5, 1.0), (0.5, 1.0)]);
+        assert_eq!(c, vec![128, 255, 128]);
+    }
+
+    /// The coverage adds up to the area, whatever the slope.
+    #[test]
+    fn triangles_keep_their_area() {
+        for (x, y) in [(9.0, 9.0), (9.0, 3.0), (2.5, 9.0), (7.3, 5.9)] {
+            let c = polygon(10, 10, &[(1.0, 1.0), (x, 1.0), (1.0, y)]);
+            let sum: f32 = c.iter().map(|v| *v as f32 / 255.0).sum();
+            let area = (x - 1.0) * (y - 1.0) / 2.0;
+            assert!((sum - area).abs() < 0.15, "{x} {y}: {sum} is not {area}");
+        }
+    }
+}

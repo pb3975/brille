@@ -1,0 +1,312 @@
+//! What a frame shows, as a list in painting order.
+
+use super::color::Color;
+use super::font;
+use super::geometry::{Point, Rect};
+use super::pixmap::Pixmap;
+use super::shapes;
+use super::text::{Font, Fonts, Placed};
+use brille_kernel::span::Bounds;
+
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub enum Fill {
+    Solid(Color),
+    /// From the first color at the top to the second at the bottom.
+    Down(Color, Color),
+    /// From the first color at the left to the second at the right.
+    Across(Color, Color),
+}
+
+impl Fill {
+    pub fn fade(self, alpha: f32) -> Fill {
+        match self {
+            Fill::Solid(c) => Fill::Solid(c.fade(alpha)),
+            Fill::Down(a, b) => Fill::Down(a.fade(alpha), b.fade(alpha)),
+            Fill::Across(a, b) => Fill::Across(a.fade(alpha), b.fade(alpha)),
+        }
+    }
+
+    pub fn mix(self, other: Fill, t: f32) -> Fill {
+        match (self, other) {
+            (Fill::Solid(a), Fill::Solid(b)) => Fill::Solid(a.mix(b, t)),
+            (Fill::Down(a, b), Fill::Down(c, d)) => Fill::Down(a.mix(c, t), b.mix(d, t)),
+            (Fill::Across(a, b), Fill::Across(c, d)) => Fill::Across(a.mix(c, t), b.mix(d, t)),
+            _ => if t < 0.5 { self } else { other },
+        }
+    }
+
+    pub fn is_opaque(self) -> bool {
+        match self {
+            Fill::Solid(c) => c.a == 255,
+            Fill::Down(a, b) | Fill::Across(a, b) => a.a == 255 && b.a == 255,
+        }
+    }
+
+    pub fn is_clear(self) -> bool {
+        match self {
+            Fill::Solid(c) => c.a == 0,
+            Fill::Down(a, b) | Fill::Across(a, b) => a.a == 0 && b.a == 0,
+        }
+    }
+}
+
+/// Where an item may draw: within these pixels, and within the round corners of a box if there is one.
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub struct Clip {
+    pub bounds: Bounds,
+    pub round: Option<(Rect, f32)>,
+}
+
+#[derive(Clone, PartialEq, Debug)]
+pub enum Item {
+    Box { rect: Rect, radius: f32, fill: Fill },
+    Border { rect: Rect, radius: f32, width: f32, color: Color },
+    /// `hide` is the box that will be drawn on top, if that is opaque.
+    Shadow { rect: Rect, radius: f32, blur: f32, color: Color, hide: Option<Rect> },
+    /// `x` and `y` are where the line's baseline starts, and `y` is rounded to a pixel.
+    Glyphs { font: Font, x: f32, y: f32, glyphs: Vec<Placed>, color: Color },
+    Stroke { points: Vec<Point>, width: f32, color: Color },
+    Polygon { points: Vec<Point>, fill: Color },
+}
+
+impl Item {
+    /// The pixels that it may change, before clipping.
+    fn bounds(&self) -> Bounds {
+        match self {
+            Item::Box { rect, .. } | Item::Border { rect, .. } => rect.bounds(),
+            Item::Shadow { rect, blur, .. } => rect.grow((blur / 2.0).max(0.3) * 3.0).bounds(),
+            Item::Glyphs { font, x, y, glyphs, .. } => {
+                let end = match glyphs.last() {
+                    Some(last) => last.x + font.size * 2.0,
+                    None => 0.0,
+                };
+                Rect::new(x - font.size, y - font.size * 1.5, end + font.size, font.size * 2.2).bounds()
+            }
+            Item::Stroke { points, width, .. } => shapes::stroke_bounds(points, *width),
+            Item::Polygon { points, .. } => shapes::stroke_bounds(points, 0.0),
+        }
+    }
+}
+
+#[derive(Clone, PartialEq)]
+struct Entry {
+    item: Item,
+    clip: Clip,
+    bounds: Bounds,
+}
+
+#[derive(Clone)]
+pub struct Scene {
+    /// What is behind everything.
+    pub ground: Color,
+    entries: Vec<Entry>,
+}
+
+/// More areas than this are merged into one.
+const MOST_AREAS: usize = 12;
+
+impl Scene {
+    pub fn new(ground: Color) -> Scene {
+        Scene { ground, entries: Vec::new() }
+    }
+
+    pub fn len(&self) -> usize {
+        self.entries.len()
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.entries.is_empty()
+    }
+
+    /// Adds an item on top, unless none of it would show.
+    pub fn push(&mut self, item: Item, clip: Clip) {
+        let bounds = item.bounds().clip(clip.bounds);
+        if !bounds.is_empty() {
+            self.entries.push(Entry { item, clip, bounds });
+        }
+    }
+
+    /// The areas in which this scene may look different from an older one. They don't overlap.
+    pub fn damage(&self, before: &Scene, all: Bounds) -> Vec<Bounds> {
+        if self.ground != before.ground {
+            return vec![all];
+        }
+        let (new, old) = (&self.entries, &before.entries);
+        let shorter = new.len().min(old.len());
+        let mut start = 0;
+        while start < shorter && new[start] == old[start] {
+            start += 1;
+        }
+        let mut tail = 0;
+        while tail < shorter - start && new[new.len() - 1 - tail] == old[old.len() - 1 - tail] {
+            tail += 1;
+        }
+
+        let mut areas: Vec<Bounds> = Vec::new();
+        let pairs_up = new.len() == old.len();
+        for i in start..new.len() - tail {
+            if !pairs_up || new[i] != old[i] {
+                add_area(&mut areas, new[i].bounds.clip(all));
+            }
+        }
+        for i in start..old.len() - tail {
+            if !pairs_up || new[i] != old[i] {
+                add_area(&mut areas, old[i].bounds.clip(all));
+            }
+        }
+        areas
+    }
+
+    /// Draws what is within an area, over whatever was there.
+    pub fn draw(&self, target: &mut Pixmap, fonts: &mut Fonts, area: Bounds) {
+        target.clear(area, self.ground);
+        for entry in &self.entries {
+            if entry.bounds.clip(area).is_empty() {
+                continue;
+            }
+            let clip = Clip { bounds: entry.clip.bounds.clip(area), round: entry.clip.round };
+            draw_item(&entry.item, target, fonts, &clip);
+        }
+    }
+
+    pub fn draw_all(&self, target: &mut Pixmap, fonts: &mut Fonts) {
+        self.draw(target, fonts, target.bounds());
+    }
+}
+
+fn draw_item(item: &Item, target: &mut Pixmap, fonts: &mut Fonts, clip: &Clip) {
+    match item {
+        Item::Box { rect, radius, fill } => shapes::draw_box(target, clip, *rect, *radius, fill),
+        Item::Border { rect, radius, width, color } => {
+            shapes::draw_border(target, clip, *rect, *radius, *width, *color)
+        }
+        Item::Shadow { rect, radius, blur, color, hide } => {
+            shapes::draw_shadow(target, clip, *rect, *radius, *blur, *color, *hide)
+        }
+        Item::Glyphs { font, x, y, glyphs, color } => {
+            let contrast = shapes::text_contrast(*color);
+            let baseline = y.round() as i32;
+            for placed in glyphs {
+                let (left, bitmap) = fonts.glyph(*font, placed.glyph, x + placed.x);
+                if let Some(bitmap) = bitmap {
+                    shapes::draw_bitmap(target, clip, &bitmap, left, baseline, *color, contrast);
+                }
+            }
+        }
+        Item::Stroke { points, width, color } => shapes::draw_stroke(target, clip, points, *width, *color),
+        Item::Polygon { points, fill } => {
+            let bounds = shapes::stroke_bounds(points, 0.0);
+            let area = Rect::new(
+                bounds.x.from as f32,
+                bounds.y.from as f32,
+                (bounds.x.to - bounds.x.from) as f32,
+                (bounds.y.to - bounds.y.from) as f32,
+            );
+            if let Some(bitmap) = font::draw_polygon(points, area) {
+                shapes::draw_bitmap(target, clip, &bitmap, 0, 0, *fill, 0.0);
+            }
+        }
+    }
+}
+
+/// Adds an area to a list, and merges those that then overlap.
+fn add_area(areas: &mut Vec<Bounds>, area: Bounds) {
+    if area.is_empty() {
+        return;
+    }
+    let mut merged = area;
+    let mut i = 0;
+    while i < areas.len() {
+        if areas[i].clip(merged).is_empty() {
+            i += 1;
+        } else {
+            merged = areas.swap_remove(i).cover(merged);
+            // It is larger now, so it may reach one that was passed over.
+            i = 0;
+        }
+    }
+    areas.push(merged);
+    if areas.len() > MOST_AREAS {
+        let all = areas.iter().fold(merged, |sum, next| sum.cover(*next));
+        areas.clear();
+        areas.push(all);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::super::color::rgb;
+    use super::*;
+
+    const ALL: Bounds = Bounds {
+        x: brille_kernel::span::Span { from: 0, to: 120 },
+        y: brille_kernel::span::Span { from: 0, to: 80 },
+    };
+
+    fn scene(at: f32, label: &str, fonts: &Fonts) -> Scene {
+        let clip = Clip { bounds: ALL, round: None };
+        let font = Font::new(Font::MEDIUM, 13.0, 18.0);
+        let mut scene = Scene::new(rgb(0x202024));
+        let card = Rect::new(at, 10.0, 50.0, 40.0);
+        scene.push(Item::Shadow { rect: card, radius: 8.0, blur: 12.0, color: Color::BLACK, hide: Some(card) }, clip);
+        scene.push(Item::Box { rect: card, radius: 8.0, fill: Fill::Solid(rgb(0xeeeeee)) }, clip);
+        scene.push(Item::Border { rect: card, radius: 8.0, width: 1.0, color: rgb(0x888888) }, clip);
+        let glyphs = fonts.place(font, label);
+        scene.push(Item::Glyphs { font, x: 60.3, y: 60.0, glyphs, color: Color::WHITE }, clip);
+        scene.push(
+            Item::Stroke { points: vec![Point { x: 90.0, y: 8.0 }, Point { x: 110.0, y: 20.0 }], width: 2.0, color: rgb(0xff8800) },
+            clip,
+        );
+        scene
+    }
+
+    /// Drawing only the damage has to leave the same pixels as drawing it all.
+    #[test]
+    fn partial_drawing_matches_full_drawing() {
+        let mut fonts = Fonts::new();
+        let steps = [(5.0, "One"), (5.0, "Two"), (7.5, "Two"), (30.0, "Three things"), (5.0, "One")];
+        let mut before = scene(steps[0].0, steps[0].1, &fonts);
+        let mut kept = Pixmap::new(120, 80, Color::BLACK);
+        before.draw_all(&mut kept, &mut fonts);
+        for (at, label) in &steps[1..] {
+            let next = scene(*at, label, &fonts);
+            for area in next.damage(&before, ALL) {
+                next.draw(&mut kept, &mut fonts, area);
+            }
+            let mut fresh = Pixmap::new(120, 80, Color::WHITE);
+            next.draw_all(&mut fresh, &mut fonts);
+            assert!(kept.data() == fresh.data(), "{at} {label}");
+            before = next;
+        }
+    }
+
+    #[test]
+    fn an_equal_scene_has_no_damage() {
+        let fonts = Fonts::new();
+        assert!(scene(5.0, "Same", &fonts).damage(&scene(5.0, "Same", &fonts), ALL).is_empty());
+    }
+
+    #[test]
+    fn a_small_change_has_small_damage() {
+        let fonts = Fonts::new();
+        let areas = scene(5.0, "Two", &fonts).damage(&scene(5.0, "One", &fonts), ALL);
+        assert_eq!(areas.len(), 1);
+        assert!(areas[0].y.from > 30);
+    }
+
+    #[test]
+    fn areas_never_overlap() {
+        let mut areas = Vec::new();
+        let mut seed: u32 = 7;
+        for _ in 0..200 {
+            seed = seed.wrapping_mul(1664525).wrapping_add(1013904223);
+            let (x, y) = ((seed >> 8 & 127) as i32, (seed >> 16 & 127) as i32);
+            add_area(&mut areas, Bounds::new(x, y, x + 9, y + 5));
+            for i in 0..areas.len() {
+                for j in 0..i {
+                    assert!(areas[i].clip(areas[j]).is_empty());
+                }
+            }
+        }
+    }
+}

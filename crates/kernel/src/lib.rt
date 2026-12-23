@@ -1,0 +1,14 @@
+//! The arithmetic that the rest of the library relies on, with contracts.
+//!
+//! Layout, clipping, hit testing and pixel writes all come down to the functions here. They work on integers, so
+//! that their contracts are exact. The crates above do the rest in the Rust dialect.
+
+#![targets("x86_64-linux")]
+
+pub mod blend;
+pub mod pixels;
+pub mod share;
+pub mod span;
+
+#[cfg(test)]
+mod tests;

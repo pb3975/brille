@@ -1,0 +1,238 @@
+use super::*;
+use brille::{Cx, El, Env, Key, KeyPress, Mods, Runtime, TextEdit, col};
+
+struct State {
+    is_on: bool,
+    is_ticked: bool,
+    choice: usize,
+    page: usize,
+    volume: f32,
+    count: i64,
+    name: TextEdit,
+    region: Option<usize>,
+    is_region_open: bool,
+    is_menu_open: bool,
+    ran: Option<usize>,
+    is_asking: bool,
+}
+
+impl State {
+    fn new() -> State {
+        State {
+            is_on: false,
+            is_ticked: true,
+            choice: 0,
+            page: 0,
+            volume: 0.5,
+            count: 2,
+            name: TextEdit::new("north"),
+            region: None,
+            is_region_open: false,
+            is_menu_open: false,
+            ran: None,
+            is_asking: false,
+        }
+    }
+}
+
+fn view(s: &State, cx: &Cx) -> El<State> {
+    let close = |s: &mut State| s.is_asking = false;
+    col().full().fill(cx.theme.bg).p(12.0).gap(8.0).scroll()
+        .child(switch(cx, "switch", "Wi-Fi", s.is_on, |s: &mut State, on| s.is_on = on))
+        .child(checkbox(cx, "box", "Agree", s.is_ticked, |s: &mut State, on| s.is_ticked = on))
+        .child(segmented(cx, "size", &["S", "M", "Extra large"], s.choice, |s: &mut State, i| s.choice = i))
+        .child(radio_group(cx, "radio", &["One", "Two", "Three"], s.choice, |s: &mut State, i| s.choice = i))
+        .child(tabs(cx, "tabs", &["First", "Second"], s.page, |s: &mut State, i| s.page = i))
+        .child(slider(cx, "volume", "Volume", s.volume, 0.0..=1.0, 0.1, |s: &mut State, v| s.volume = v).w(216.0))
+        .child(stepper(cx, "count", "Count", s.count, 1..=3, |s: &mut State, n| s.count = n))
+        .child(labeled(cx, "Name", input(cx, "name", &s.name, |s: &mut State| &mut s.name).placeholder("Name"),
+            None, s.name.is_empty().then(|| "It needs a name.")))
+        .child(select(cx, "region", &["North", "East", "South"], s.region, s.is_region_open,
+            |s: &mut State, is_open| s.is_region_open = is_open,
+            |s: &mut State, i| s.region = Some(i)))
+        .child(menu(cx, "more", icon_button(cx, Icon::More, "More"), &[(Icon::Copy, "Copy"), (Icon::Trash, "Delete")],
+            s.is_menu_open,
+            |s: &mut State, is_open| s.is_menu_open = is_open,
+            |s: &mut State, i| s.ran = Some(i)))
+        .child(progress(cx, "done", "Done", s.volume))
+        .child(callout(cx, Tone::Warning, "Careful", "This text is long enough that it needs more than one line."))
+        .child(sparkline("Load", &[0.1, 0.9, s.volume, 0.2], 1.0, cx.theme.accent).h(30.0))
+        .child(button(cx, "Ask").key("ask").on_press(|s: &mut State| s.is_asking = true))
+        .maybe(s.is_asking.then(|| dialog(cx, "sure", "Sure?", brille::text("It can't be undone."), vec![
+            button(cx, "No").key("no").on_press(close),
+            primary(cx, "Yes").key("yes").autofocus().on_press(close),
+        ], close)))
+}
+
+fn start() -> Runtime<State> {
+    Runtime::new(State::new(), view, (240.0, 640.0), Env { is_dark: false, scale: 1.0 })
+}
+
+fn press(r: &mut Runtime<State>, key: Key) {
+    r.key(KeyPress { key, mods: Mods::NONE });
+}
+
+#[test]
+fn switches_take_clicks_and_keys() {
+    let mut r = start();
+    r.click("switch");
+    assert!(r.state.is_on);
+    press(&mut r, Key::Char(' '));
+    assert!(!r.state.is_on);
+    r.click("box");
+    assert!(!r.state.is_ticked);
+    let tree = r.tree();
+    assert!(tree.contains("switch \"Wi-Fi\" #switch") && tree.contains("checkbox \"Agree\" #box"), "{tree}");
+}
+
+#[test]
+fn arrows_choose_and_stop_at_the_ends() {
+    let mut r = start();
+    r.click("size/1");
+    assert_eq!(r.state.choice, 1);
+    for _ in 0..3 {
+        press(&mut r, Key::Right);
+    }
+    assert_eq!((r.state.choice, r.focused().as_deref()), (2, Some("size/2")));
+    press(&mut r, Key::Home);
+    assert_eq!(r.state.choice, 0);
+    r.click("radio/2");
+    press(&mut r, Key::Up);
+    assert_eq!(r.state.choice, 1);
+}
+
+#[test]
+fn options_are_as_wide_as_each_other() {
+    let mut r = start();
+    let width = |r: &mut Runtime<State>, key: &str| r.rect(key).unwrap().w;
+    assert_eq!(width(&mut r, "size/0"), width(&mut r, "size/2"));
+    r.finish_motion();
+    let (thumb, option) = (r.rect("size/thumb").unwrap(), r.rect("size/0").unwrap());
+    assert_eq!((thumb.x, thumb.w), (option.x, option.w));
+}
+
+#[test]
+fn a_slider_moves_by_steps() {
+    let mut r = start();
+    let track = r.rect("volume").unwrap();
+    let y = track.center().y;
+    r.pointer_down(track.x + track.w * 0.33, y);
+    assert!((r.state.volume - 0.3).abs() < 1e-5);
+    r.pointer_move(track.right() + 50.0, y);
+    r.pointer_up(track.right() + 50.0, y);
+    assert_eq!(r.state.volume, 1.0);
+    r.click("volume");
+    press(&mut r, Key::Left);
+    assert!((r.state.volume - 0.4).abs() < 1e-5);
+    press(&mut r, Key::PageDown);
+    assert_eq!(r.state.volume, 0.0);
+}
+
+#[test]
+fn a_stepper_stops_at_its_range() {
+    let mut r = start();
+    r.click("count/more");
+    r.click("count/more");
+    assert_eq!(r.state.count, 3);
+    for _ in 0..5 {
+        r.click("count/less");
+    }
+    assert_eq!(r.state.count, 1);
+}
+
+#[test]
+fn a_select_works_from_the_keyboard() {
+    let mut r = start();
+    r.click("region");
+    assert!(r.state.is_region_open);
+    assert_eq!(r.focused().as_deref(), Some("region/0"));
+    press(&mut r, Key::Up);
+    assert_eq!(r.focused().as_deref(), Some("region/2"));
+    press(&mut r, Key::Enter);
+    assert_eq!((r.state.region, r.state.is_region_open), (Some(2), false));
+    assert_eq!(r.focused().as_deref(), Some("region"));
+    press(&mut r, Key::Enter);
+    assert_eq!(r.focused().as_deref(), Some("region/2"));
+    press(&mut r, Key::Escape);
+    assert_eq!((r.state.region, r.state.is_region_open), (Some(2), false));
+}
+
+#[test]
+fn a_menu_runs_what_was_picked() {
+    let mut r = start();
+    r.click("more");
+    r.click("more/1");
+    assert_eq!((r.state.ran, r.state.is_menu_open), (Some(1), false));
+    r.click("more");
+    r.click("more");
+    assert_eq!((r.state.ran, r.state.is_menu_open), (Some(1), false));
+}
+
+#[test]
+fn a_dialog_holds_the_focus_until_it_closes() {
+    let mut r = start();
+    press(&mut r, Key::PageDown);
+    r.finish_motion();
+    r.click("ask");
+    assert_eq!(r.focused().as_deref(), Some("yes"));
+    press(&mut r, Key::Tab);
+    assert_eq!(r.focused().as_deref(), Some("no"));
+    r.click("switch");
+    assert!(!r.state.is_on);
+    assert!(!r.state.is_asking);
+}
+
+#[test]
+fn an_empty_name_is_an_error() {
+    let mut r = start();
+    assert!(r.find_text("It needs a name.").is_none());
+    r.click("name");
+    r.key(KeyPress { key: Key::Char('a'), mods: Mods::CTRL });
+    press(&mut r, Key::Backspace);
+    assert!(r.find_text("It needs a name.").is_some());
+}
+
+/// Whatever comes in, nothing panics, and drawing only what changed gives the same picture as drawing it all.
+#[test]
+fn random_input_never_breaks_the_picture() {
+    let mut r = start();
+    let mut seed: u32 = 20261222;
+    let mut next = |below: u32| {
+        seed ^= seed << 13;
+        seed ^= seed >> 17;
+        seed ^= seed << 5;
+        seed % below
+    };
+    let keys = [
+        Key::Tab, Key::Enter, Key::Escape, Key::Backspace, Key::Delete, Key::Left, Key::Right, Key::Up, Key::Down,
+        Key::Home, Key::End, Key::PageUp, Key::PageDown, Key::Char('a'), Key::Char(' '), Key::Char('\u{e9}'),
+    ];
+    r.render();
+    for i in 0..1500 {
+        let (x, y) = (next(260) as f32 - 10.0, next(660) as f32 - 10.0);
+        match next(10) {
+            0 | 1 => r.pointer_down(x, y),
+            2 | 3 => r.pointer_up(x, y),
+            4 | 5 => r.pointer_move(x, y),
+            6 => r.wheel(next(400) as f32 - 200.0),
+            7 | 8 => {
+                let mods = Mods { shift: next(3) == 0, ctrl: next(5) == 0, alt: false };
+                r.key(KeyPress { key: keys[next(keys.len() as u32) as usize], mods });
+            }
+            _ => match next(12) {
+                0 => r.resize(150.0 + next(200) as f32, 200.0 + next(500) as f32, 1.0 + next(3) as f32 * 0.5),
+                1 => r.set_dark(next(2) == 0),
+                2 => r.paste("some text"),
+                _ => r.pointer_leave(),
+            },
+        }
+        r.frame(next(40) as f32 / 1000.0);
+        r.render();
+        if i % 50 == 49 {
+            let kept = r.pixels().clone();
+            r.invalidate();
+            r.render();
+            assert!(kept.data() == r.pixels().data(), "after {i} events");
+        }
+    }
+}

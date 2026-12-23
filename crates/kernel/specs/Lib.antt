@@ -1,0 +1,36 @@
+-- What the contracts of this crate are stated with.
+
+from Rattle.brille_kernel.types use span-Bounds as Bounds
+from RattleGenerated.Prelude use
+    Bool, List, None, Option, Some, [], ℕ, ℤ, ◌*◌, ◌+◌, ◌-◌, ◌/◌, ◌<◌, ◌<ℤ◌, ◌∷◌, ◌≡◌, ◌≤◌, ◌≤ℤ◌, ⊤
+from Prim.Native.Nat use suc, zero
+from native.List use get_elem?
+
+-- One channel over another, rounded to the nearest value.
+abbrev pub mixed : ℕ → ℕ → ℕ → ℕ
+mixed under over alpha = (under * (255 - alpha) + over * alpha + 127) / 255
+
+abbrev pub sum : List ℕ → ℕ
+sum [] = 0
+sum (x ∷ rest) = x + sum rest
+
+-- Each item of the first list is at most the item of the second at the same place.
+abbrev pub AllBelow : List ℕ → List ℕ → Type 0
+AllBelow [] _ = ⊤
+AllBelow (x ∷ xs) [] = ⊤
+AllBelow (x ∷ xs) (y ∷ ys) = (x ≤ y) × AllBelow xs ys
+
+abbrev pub Within : ℤ → ℤ → ℤ → Type 0
+Within from to at = (from ≤ℤ at) × (at <ℤ to)
+
+abbrev pub Inside : ℤ → ℤ → ℤ → ℤ → ℤ → ℤ → Type 0
+Inside left right top bottom x y = Within left right x × Within top bottom y
+
+-- Whether the rectangle at this place in the list has the point.
+abbrev pub HitAt : List Bounds → ℕ → ℤ → ℤ → Type 0
+HitAt [] _ _ _ = ⊥
+HitAt (b ∷ _) zero x y = Inside b.x.from b.x.to b.y.from b.y.to x y
+HitAt (_ ∷ rest) (suc i) x y = HitAt rest i x y
+
+abbrev pub pixel_at : List ℕ → ℕ → Option ℕ
+pixel_at row i = get_elem? row i

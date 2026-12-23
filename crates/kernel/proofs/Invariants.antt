@@ -1,0 +1,44 @@
+from RattleGenerated.Prelude use ThisTarget
+mod invariants ⦃this_target : ThisTarget⦄ where
+
+from Rattle.brille_kernel.crate.given use pixels-fill-given, share-share-given, share-total-given, span-topmost-given
+from Rattle.brille_kernel.specs use AllBelow, HitAt, sum
+from Prim.Native.Nat use suc, zero
+from RattleGenerated.Prelude use
+    List, None, Option, Some, [], drop, inl, inr, length, max, min, refl, ℕ, ℤ, ⊤, ◌*◌, ◌++◌, ◌+◌, ◌-◌, ◌/◌, ◌<◌,
+    ◌^◌, ◌↔◌, ◌∷◌, ◌≡◌, ◌≢◌, ◌≤◌, ◌⊎◌
+from native.List use get_elem?
+
+-- Nothing from `i` on has the point.
+abbrev pub span-topmost {𝓁} : span-topmost-given {𝓁, _}
+span-topmost = record {
+  loop-i = λ now. (now.i ≤ length now.all.now) × ((j : ℕ) → now.i ≤ j → ¬ HitAt now.all.now j now.x now.y);
+  loop-i-measure = λ now. now.i;
+}
+
+abbrev pub pixels-fill {𝓁} : pixels-fill-given {𝓁, _}
+pixels-fill = record {
+  loop-i = λ now.
+      (now.from ≤ now.i)
+      × ((now.i ≡ now.from) ⊎ (now.i ≤ now.end))
+      × ((j : ℕ) → now.from ≤ j → j < now.i → get_elem? now.row.old j ≡ Some now.color)
+      × ((j : ℕ) → (j < now.from) ⊎ (now.i ≤ j) → get_elem? now.row.old j ≡ get_elem? now.args.row.old j);
+  loop-i-measure = λ now. now.end - now.i;
+}
+
+abbrev pub share-total {𝓁} : share-total-given {𝓁, _}
+share-total = record { loop-weight = λ now. now.sum + sum now.weight-iterator ≡ sum now.weights.now }
+
+-- What is handed out and what is left make up the space. While the weights' sum fits, `weight_left` is the sum of
+-- those to come, and there is no more space left than that if there wasn't at the start.
+abbrev pub share-share {𝓁} : share-share-given {𝓁, _}
+share-share = record {
+  loop-weight = λ now.
+      (length now.parts + length now.weight-iterator ≡ length now.weights.now)
+      × (drop (length now.parts) now.weights.now ≡ now.weight-iterator)
+      × (sum now.parts + now.space_left ≡ now.args.space)
+      × (sum now.weights.now < 2 ^ 64 → now.weight_left ≡ sum now.weight-iterator)
+      × (0 < sum now.weights.now → sum now.weights.now < 2 ^ 64 → now.weight_left ≡ 0 → now.space_left ≡ 0)
+      × (now.args.space ≤ sum now.weights.now → sum now.weights.now < 2 ^ 64
+          → (now.space_left ≤ now.weight_left) × AllBelow now.parts now.weights.now);
+}

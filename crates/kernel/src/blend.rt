@@ -1,0 +1,15 @@
+//! Mixing one color channel over another.
+
+/// `over` on top of `under`, where an `alpha` of 255 is opaque. It rounds to the nearest value.
+#[total]
+pub fn blend(under: u8, over: u8, alpha: u8) -> u8
+    ensures value { result ≡ specs.mixed under over alpha }
+    ensures clear { alpha ≡ 0 → result ≡ under }
+    ensures opaque { alpha ≡ 255 → result ≡ over }
+    ensures low { min under over ≤ result }
+    ensures high { result ≤ max under over }
+{
+    let kept = under as u32 * (255 - alpha as u32);
+    let added = over as u32 * alpha as u32;
+    ((kept + added + 127) / 255) as u8
+}

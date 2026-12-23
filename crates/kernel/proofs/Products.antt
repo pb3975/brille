@@ -1,0 +1,59 @@
+-- Bounds on products and quotients, which no tactic finds alone.
+
+from Prim.Native.Nat use suc, zero
+from RattleGenerated.Prelude use
+    List, None, Option, Some, [], drop, inl, inr, length, max, min, refl, ℕ, ℤ, ⊤, ◌*◌, ◌++◌, ◌+◌, ◌-◌, ◌/◌, ◌<◌,
+    ◌^◌, ◌↔◌, ◌∷◌, ◌≡◌, ◌≢◌, ◌≤◌, ◌⊎◌
+from native.Nat use div-le_of_le-mul, le-div_iff_mul-le, mul-le-mul_right
+
+from std.Path use ap
+
+-- With `all = c + a + b`, the product's other corner is `a * b`, so it isn't negative.
+corner : (space weight all a b c : ℕ) → all ≡ c + a + b → space ≡ c + b → weight ≡ c + a → c * all ≤ space * weight
+corner space weight all a b c all_is space_is weight_is = rw (all_is, space_is, weight_is) omega
+
+-- `space * weight / all` leaves no more than the other weights can take.
+pub rest_fits : (space weight all : ℕ) → 0 < all → weight ≤ all → space ≤ all
+    → space + weight ≤ all + space * weight / all
+rest_fits space weight all some light fits =
+    let cases : (space + weight ≤ all) ⊎ (all ≤ space + weight) = omega in
+    elim cases [
+      | inl small ↦ omega only small
+      | inr large ↦
+          let c : ℕ = space + weight - all in
+          let product : c * all ≤ space * weight =
+              corner space weight all (all - space) (all - weight) c omega omega omega in
+          omega ((le-div_iff_mul-le {k = all} {x = c} {y = space * weight} some).1 product)
+    ]
+
+-- What `share` does with one weight. `part` is what it gets, and `rest` is what is left of `all`.
+abbrev pub Cut : (space weight all part rest : ℕ) → Type 0
+Cut space weight all part rest =
+    (part ≤ space)
+    × (weight ≤ all → rest + weight ≡ all)
+    × (weight ≤ all → space ≤ all → part ≤ weight)
+    × (weight ≤ all → space ≤ all → space + weight ≤ all + part)
+    × (weight ≤ all → rest ≡ 0 → (all ≡ 0) ⊎ (part ≡ space))
+
+-- A mean lies between the two.
+pub mean_above : (under over alpha : ℕ) → alpha ≤ 255
+    → min under over ≤ (under * (255 - alpha) + over * alpha + 127) / 255
+mean_above under over alpha small =
+    let least : ℕ = min under over in
+    let kept : ℕ = 255 - alpha in
+    let one : least * kept ≤ under * kept = mul-le-mul_right kept (grind) in
+    let other : least * alpha ≤ over * alpha = mul-le-mul_right alpha (grind) in
+    let whole : least * (kept + alpha) ≡ least * 255 = ap (λ n. least * n) omega in
+    (le-div_iff_mul-le {k = 255} {x = least} {y = under * kept + over * alpha + 127} omega).1 (omega (one, other, whole))
+
+pub mean_below : (under over alpha : ℕ) → alpha ≤ 255
+    → (under * (255 - alpha) + over * alpha + 127) / 255 ≤ max under over
+mean_below under over alpha small =
+    let most : ℕ = max under over in
+    let kept : ℕ = 255 - alpha in
+    let one : under * kept ≤ most * kept = mul-le-mul_right kept (grind) in
+    let other : over * alpha ≤ most * alpha = mul-le-mul_right alpha (grind) in
+    let whole : most * (kept + alpha) ≡ most * 255 = ap (λ n. most * n) omega in
+    let total : ℕ = under * kept + over * alpha in
+    let bound : total ≤ most * 255 = omega (one, other, whole) in
+    omega only bound

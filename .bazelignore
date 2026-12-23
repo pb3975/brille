@@ -1,0 +1,3 @@
+# Bazel reads neither the toolchain nor the builds of tools/.
+.toolchain
+build

@@ -1,0 +1,23 @@
+//! Draws into memory: colors, shapes, text and PNG files. It knows nothing of windows or elements.
+//!
+//! A frame is a `Scene`, a list of things to draw. `Scene::damage` compares two of them, so that only what changed
+//! is drawn again.
+
+#![dialect(Rust)]
+
+pub mod color;
+pub mod faces;
+pub mod font;
+pub mod geometry;
+pub mod outline;
+pub mod pixmap;
+pub mod png;
+pub mod scene;
+pub mod shapes;
+pub mod text;
+
+pub use color::{Color, rgb, rgba};
+pub use geometry::{Point, Rect};
+pub use pixmap::Pixmap;
+pub use scene::{Clip, Fill, Item, Scene};
+pub use text::{Font, Fonts};

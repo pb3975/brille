@@ -1,0 +1,336 @@
+//! The text of a field, with its caret, its selection and its history.
+
+/// `caret` and `anchor` are bytes of `text`, always between two characters. What is between them is selected.
+#[derive(Clone, PartialEq, Debug, Default)]
+pub struct TextEdit {
+    text: String,
+    caret: usize,
+    anchor: usize,
+    undone: Vec<Past>,
+    past: Vec<Past>,
+    /// Whether the last change was typing, which the next letter joins in the history.
+    is_typing: bool,
+}
+
+#[derive(Clone, PartialEq, Debug)]
+struct Past {
+    text: String,
+    caret: usize,
+    anchor: usize,
+}
+
+/// Where a key moves the caret.
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub enum Step {
+    Left,
+    Right,
+    WordLeft,
+    WordRight,
+    Start,
+    End,
+}
+
+const MOST_PAST: usize = 200;
+
+fn is_word(c: char) -> bool {
+    c.is_alphanumeric() || c == '_'
+}
+
+impl TextEdit {
+    /// The caret starts at the end.
+    pub fn new(text: &str) -> TextEdit {
+        let mut edit = TextEdit::default();
+        edit.set(text);
+        edit
+    }
+
+    pub fn text(&self) -> &str {
+        &self.text
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.text.is_empty()
+    }
+
+    pub fn caret(&self) -> usize {
+        self.caret
+    }
+
+    pub fn anchor(&self) -> usize {
+        self.anchor
+    }
+
+    /// The selection's two ends, in order.
+    pub fn range(&self) -> (usize, usize) {
+        (self.caret.min(self.anchor), self.caret.max(self.anchor))
+    }
+
+    pub fn selected(&self) -> &str {
+        let (from, to) = self.range();
+        &self.text[from..to]
+    }
+
+    /// Replaces the text and forgets the history.
+    pub fn set(&mut self, text: &str) {
+        self.text = text.to_string();
+        self.caret = text.len();
+        self.anchor = text.len();
+        self.past.clear();
+        self.undone.clear();
+        self.is_typing = false;
+    }
+
+    /// Gives the text, and leaves the field empty.
+    pub fn take(&mut self) -> String {
+        let text = self.text.clone();
+        self.set("");
+        text
+    }
+
+    fn remember(&mut self) {
+        self.past.push(Past { text: self.text.clone(), caret: self.caret, anchor: self.anchor });
+        if self.past.len() > MOST_PAST {
+            self.past.remove(0);
+        }
+        self.undone.clear();
+    }
+
+    /// Puts text in place of the selection. Characters that a line can't hold are left out.
+    pub fn insert(&mut self, new: &str) {
+        let clean: String = new.chars().map(|c| if c == '\n' || c == '\t' { ' ' } else { c }).filter(|c| !c.is_control()).collect();
+        let (from, to) = self.range();
+        if clean.is_empty() && from == to {
+            return;
+        }
+        // Each word can be undone by itself.
+        let joins = self.is_typing && from == to && clean.chars().count() == 1 && clean != " ";
+        if !joins {
+            self.remember();
+        }
+        self.replace(from, to, &clean);
+        self.is_typing = clean.chars().count() == 1;
+    }
+
+    fn replace(&mut self, from: usize, to: usize, new: &str) {
+        let mut text = String::with_capacity(self.text.len() + new.len());
+        text.push_str(&self.text[..from]);
+        text.push_str(new);
+        text.push_str(&self.text[to..]);
+        self.text = text;
+        self.caret = from + new.len();
+        self.anchor = self.caret;
+    }
+
+    /// Where a step from the caret leads.
+    fn target(&self, step: Step) -> usize {
+        let before = &self.text[..self.caret];
+        let after = &self.text[self.caret..];
+        match step {
+            Step::Left => match before.chars().next_back() {
+                Some(c) => self.caret - c.len_utf8(),
+                None => 0,
+            },
+            Step::Right => match after.chars().next() {
+                Some(c) => self.caret + c.len_utf8(),
+                None => self.caret,
+            },
+            Step::WordLeft => {
+                let mut at = self.caret;
+                let mut in_word = false;
+                for c in before.chars().rev() {
+                    if is_word(c) {
+                        in_word = true;
+                    } else if in_word {
+                        break;
+                    }
+                    at -= c.len_utf8();
+                }
+                at
+            }
+            Step::WordRight => {
+                let mut at = self.caret;
+                let mut in_word = false;
+                for c in after.chars() {
+                    if is_word(c) {
+                        in_word = true;
+                    } else if in_word {
+                        break;
+                    }
+                    at += c.len_utf8();
+                }
+                at
+            }
+            Step::Start => 0,
+            Step::End => self.text.len(),
+        }
+    }
+
+    /// Moves the caret. Without `select`, a selection first collapses to the side that the step goes to.
+    pub fn go(&mut self, step: Step, select: bool) {
+        self.is_typing = false;
+        let (from, to) = self.range();
+        if !select && from != to && (step == Step::Left || step == Step::Right) {
+            self.caret = if step == Step::Left { from } else { to };
+        } else {
+            self.caret = self.target(step);
+        }
+        if !select {
+            self.anchor = self.caret;
+        }
+    }
+
+    /// Deletes the selection, or else what a step passes over.
+    pub fn delete(&mut self, step: Step) {
+        let (mut from, mut to) = self.range();
+        if from == to {
+            let target = self.target(step);
+            from = target.min(self.caret);
+            to = target.max(self.caret);
+        }
+        if from != to {
+            self.remember();
+            self.replace(from, to, "");
+        }
+        self.is_typing = false;
+    }
+
+    /// Puts the caret at a byte, or at the start of the character that has it.
+    pub fn place(&mut self, at: usize, select: bool) {
+        let mut at = at.min(self.text.len());
+        while !self.text.is_char_boundary(at) {
+            at -= 1;
+        }
+        self.caret = at;
+        if !select {
+            self.anchor = at;
+        }
+        self.is_typing = false;
+    }
+
+    pub fn select_all(&mut self) {
+        self.anchor = 0;
+        self.caret = self.text.len();
+        self.is_typing = false;
+    }
+
+    /// Selects the word around the caret.
+    pub fn select_word(&mut self) {
+        let start = self.text[..self.caret].chars().rev().take_while(|c| is_word(*c)).map(|c| c.len_utf8()).sum::<usize>();
+        let end = self.text[self.caret..].chars().take_while(|c| is_word(*c)).map(|c| c.len_utf8()).sum::<usize>();
+        self.anchor = self.caret - start;
+        self.caret += end;
+        self.is_typing = false;
+    }
+
+    pub fn undo(&mut self) {
+        if let Some(past) = self.past.pop() {
+            self.undone.push(Past { text: self.text.clone(), caret: self.caret, anchor: self.anchor });
+            self.restore(past);
+        }
+    }
+
+    pub fn redo(&mut self) {
+        if let Some(next) = self.undone.pop() {
+            self.past.push(Past { text: self.text.clone(), caret: self.caret, anchor: self.anchor });
+            self.restore(next);
+        }
+    }
+
+    fn restore(&mut self, past: Past) {
+        self.text = past.text;
+        self.caret = past.caret;
+        self.anchor = past.anchor;
+        self.is_typing = false;
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn typed(text: &str) -> TextEdit {
+        let mut edit = TextEdit::default();
+        for c in text.chars() {
+            edit.insert(&c.to_string());
+        }
+        edit
+    }
+
+    #[test]
+    fn typing_and_deleting() {
+        let mut edit = typed("héllo");
+        assert_eq!(edit.text(), "héllo");
+        edit.go(Step::Left, false);
+        edit.go(Step::Left, false);
+        edit.go(Step::Left, false);
+        edit.delete(Step::Left);
+        assert_eq!(edit.text(), "hllo");
+        edit.delete(Step::Right);
+        assert_eq!(edit.text(), "hlo");
+        edit.go(Step::Start, false);
+        edit.delete(Step::Left);
+        assert_eq!(edit.text(), "hlo");
+    }
+
+    #[test]
+    fn a_selection_is_replaced() {
+        let mut edit = TextEdit::new("one two three");
+        edit.go(Step::WordLeft, true);
+        assert_eq!(edit.selected(), "three");
+        edit.insert("four");
+        assert_eq!(edit.text(), "one two four");
+        edit.select_all();
+        edit.delete(Step::Left);
+        assert!(edit.is_empty());
+    }
+
+    #[test]
+    fn a_word_is_undone_at_once() {
+        let mut edit = typed("ab cd");
+        edit.undo();
+        assert_eq!(edit.text(), "ab");
+        edit.undo();
+        assert_eq!(edit.text(), "");
+        edit.redo();
+        edit.redo();
+        assert_eq!(edit.text(), "ab cd");
+        edit.redo();
+        assert_eq!(edit.text(), "ab cd");
+    }
+
+    #[test]
+    fn a_line_stays_a_line() {
+        let mut edit = TextEdit::default();
+        edit.insert("a\nb\u{7}c");
+        assert_eq!(edit.text(), "a bc");
+    }
+
+    /// Random keys never leave the caret inside a character, and never stop the program.
+    #[test]
+    fn the_caret_stays_between_characters() {
+        let mut edit = TextEdit::new("añb→c 漢字 d");
+        let mut seed: u32 = 11;
+        for _ in 0..4000 {
+            seed = seed.wrapping_mul(1664525).wrapping_add(1013904223);
+            let select = seed >> 20 & 1 == 1;
+            match seed >> 24 & 15 {
+                0 => edit.go(Step::Left, select),
+                1 => edit.go(Step::Right, select),
+                2 => edit.go(Step::WordLeft, select),
+                3 => edit.go(Step::WordRight, select),
+                4 => edit.go(Step::Start, select),
+                5 => edit.go(Step::End, select),
+                6 => edit.delete(Step::Left),
+                7 => edit.delete(Step::WordRight),
+                8 => edit.undo(),
+                9 => edit.redo(),
+                10 => edit.place((seed >> 8 & 31) as usize, select),
+                11 => edit.select_word(),
+                12 => edit.insert("→x"),
+                _ => edit.insert("é"),
+            }
+            assert!(edit.text().is_char_boundary(edit.caret()));
+            assert!(edit.text().is_char_boundary(edit.anchor()));
+        }
+    }
+}

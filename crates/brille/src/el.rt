@@ -1,0 +1,557 @@
+//! Elements, which a view builds anew each time that it runs.
+
+use super::edit::TextEdit;
+use super::input::{Cursor, Drag, KeyPress, Tx};
+use super::motion::Spring;
+use super::style::{Align, Axis, Entrance, Field, Justify, Kind, Mark, Position, Shadow, Side, Size, Style};
+use brille_paint::{Color, Fill, Font, Point};
+use std::rc::Rc;
+
+/// What an element does. `S` is the app's state.
+pub(crate) struct Handlers<S> {
+    pub press: Option<Rc<dyn Fn(&mut S, &mut Tx)>>,
+    pub drag: Option<Rc<dyn Fn(&mut S, Drag)>>,
+    pub key: Option<Rc<dyn Fn(&mut S, KeyPress, &mut Tx) -> bool>>,
+    pub hover: Option<Rc<dyn Fn(&mut S, bool)>>,
+    pub edit: Option<Rc<dyn Fn(&mut S) -> &mut TextEdit>>,
+    pub change: Option<Rc<dyn Fn(&mut S)>>,
+    pub submit: Option<Rc<dyn Fn(&mut S, &mut Tx)>>,
+    pub dismiss: Option<Rc<dyn Fn(&mut S)>>,
+}
+
+impl<S> Handlers<S> {
+    fn new() -> Handlers<S> {
+        Handlers { press: None, drag: None, key: None, hover: None, edit: None, change: None, submit: None, dismiss: None }
+    }
+}
+
+/// A box, a text, a field or a drawing, with its children.
+pub struct El<S> {
+    pub(crate) style: Style,
+    pub(crate) on: Handlers<S>,
+    pub(crate) children: Vec<El<S>>,
+}
+
+fn new<S>(kind: Kind, axis: Axis) -> El<S> {
+    El { style: Style::new(kind, axis), on: Handlers::new(), children: Vec::new() }
+}
+
+/// A box whose children go from left to right.
+pub fn el<S>() -> El<S> {
+    new(Kind::Box, Axis::Row)
+}
+
+/// The same as `el`, for where the direction matters.
+pub fn row<S>() -> El<S> {
+    new(Kind::Box, Axis::Row)
+}
+
+/// A box whose children go from top to bottom.
+pub fn col<S>() -> El<S> {
+    new(Kind::Box, Axis::Column)
+}
+
+/// One line of text, unless it has `wrap`.
+pub fn text<S>(content: &str) -> El<S> {
+    new(Kind::Text(content.to_string()), Axis::Row)
+}
+
+/// Room that grows, to push its neighbors apart.
+pub fn spacer<S>() -> El<S> {
+    el().grow(1.0)
+}
+
+/// A field for one line. It needs `on_edit` to say where its text is kept.
+pub fn text_input<S>(edit: &TextEdit) -> El<S> {
+    let field = Field {
+        text: edit.text().to_string(),
+        caret: edit.caret(),
+        anchor: edit.anchor(),
+        placeholder: String::new(),
+        is_secret: false,
+    };
+    new(Kind::Field(field), Axis::Row).role("textbox").focusable(true).cursor(Cursor::Text)
+}
+
+/// Lines and shapes, in a space of this size that is stretched to the element's. Give it a `size`.
+pub fn drawing<S>(width: f32, height: f32) -> El<S> {
+    new(Kind::Drawing { width, height, marks: Vec::new() }, Axis::Row)
+}
+
+impl<S> El<S> {
+    // ---- Structure
+
+    /// A name for this element that stays the same from one view to the next. Its motion, its focus and its scroll
+    /// position belong to it. Without one, an element is known by its place among its parent's children.
+    pub fn key(mut self, key: &str) -> Self {
+        self.style.key = Some(key.to_string());
+        self
+    }
+
+    pub fn child(mut self, child: El<S>) -> Self {
+        self.children.push(child);
+        self
+    }
+
+    pub fn children<I: IntoIterator<Item = El<S>>>(mut self, children: I) -> Self {
+        for child in children {
+            self.children.push(child);
+        }
+        self
+    }
+
+    /// Adds a child only if there is one, as in `.maybe(s.error.then(|| ..))`.
+    pub fn maybe(mut self, child: Option<El<S>>) -> Self {
+        if let Some(child) = child {
+            self.children.push(child);
+        }
+        self
+    }
+
+    /// Changes the element with a function, as in `.with(card)`.
+    pub fn with<F: FnOnce(El<S>) -> El<S>>(self, change: F) -> Self {
+        change(self)
+    }
+
+    /// The same if a condition holds.
+    pub fn when<F: FnOnce(El<S>) -> El<S>>(self, condition: bool, change: F) -> Self {
+        if condition { change(self) } else { self }
+    }
+
+    // ---- Layout, in points
+
+    pub fn w(mut self, width: f32) -> Self {
+        self.style.width = Size::Points(width);
+        self
+    }
+
+    pub fn h(mut self, height: f32) -> Self {
+        self.style.height = Size::Points(height);
+        self
+    }
+
+    pub fn size(self, width: f32, height: f32) -> Self {
+        self.w(width).h(height)
+    }
+
+    pub fn w_full(self) -> Self {
+        self.w_share(1.0)
+    }
+
+    pub fn h_full(self) -> Self {
+        self.h_share(1.0)
+    }
+
+    pub fn full(self) -> Self {
+        self.w_full().h_full()
+    }
+
+    /// A share of the parent's width, where 1 is all of it.
+    pub fn w_share(mut self, share: f32) -> Self {
+        self.style.width = Size::Share(share);
+        self
+    }
+
+    pub fn h_share(mut self, share: f32) -> Self {
+        self.style.height = Size::Share(share);
+        self
+    }
+
+    pub fn min_w(mut self, width: f32) -> Self {
+        self.style.min_width = width;
+        self
+    }
+
+    pub fn max_w(mut self, width: f32) -> Self {
+        self.style.max_width = Some(width);
+        self
+    }
+
+    pub fn min_h(mut self, height: f32) -> Self {
+        self.style.min_height = height;
+        self
+    }
+
+    pub fn max_h(mut self, height: f32) -> Self {
+        self.style.max_height = Some(height);
+        self
+    }
+
+    /// Takes a share of the room that is left along the parent's axis. Its own content doesn't count.
+    pub fn grow(mut self, share: f32) -> Self {
+        self.style.grow = share;
+        self
+    }
+
+    /// Lets it become smaller than its content, if there is no room.
+    pub fn shrink(mut self) -> Self {
+        self.style.shrink = true;
+        self
+    }
+
+    pub fn p(mut self, all: f32) -> Self {
+        self.style.pad = [all; 4];
+        self
+    }
+
+    pub fn px(mut self, sides: f32) -> Self {
+        self.style.pad[0] = sides;
+        self.style.pad[2] = sides;
+        self
+    }
+
+    pub fn py(mut self, ends: f32) -> Self {
+        self.style.pad[1] = ends;
+        self.style.pad[3] = ends;
+        self
+    }
+
+    pub fn pl(mut self, left: f32) -> Self {
+        self.style.pad[0] = left;
+        self
+    }
+
+    pub fn pt(mut self, top: f32) -> Self {
+        self.style.pad[1] = top;
+        self
+    }
+
+    pub fn pr(mut self, right: f32) -> Self {
+        self.style.pad[2] = right;
+        self
+    }
+
+    pub fn pb(mut self, bottom: f32) -> Self {
+        self.style.pad[3] = bottom;
+        self
+    }
+
+    /// Room between children.
+    pub fn gap(mut self, gap: f32) -> Self {
+        self.style.gap = gap;
+        self
+    }
+
+    /// Where children go across the axis. They stretch unless this says otherwise.
+    pub fn align(mut self, align: Align) -> Self {
+        self.style.align = align;
+        self
+    }
+
+    /// Where children go along the axis.
+    pub fn justify(mut self, justify: Justify) -> Self {
+        self.style.justify = justify;
+        self
+    }
+
+    /// Centers children across the axis: up and down in a row.
+    pub fn items_center(self) -> Self {
+        self.align(Align::Center)
+    }
+
+    pub fn items_start(self) -> Self {
+        self.align(Align::Start)
+    }
+
+    pub fn between(self) -> Self {
+        self.justify(Justify::Between)
+    }
+
+    /// Centers children both ways.
+    pub fn center(self) -> Self {
+        self.align(Align::Center).justify(Justify::Center)
+    }
+
+    pub fn align_self(mut self, align: Align) -> Self {
+        self.style.align_self = Some(align);
+        self
+    }
+
+    /// Takes it out of the flow, to this place in its parent.
+    pub fn absolute(mut self, left: f32, top: f32) -> Self {
+        self.style.position = Position::Absolute { left: Some(left), top: Some(top), right: None, bottom: None };
+        self
+    }
+
+    /// The same, from the edges that are given. With two opposite ones it is stretched between them.
+    pub fn inset(mut self, left: Option<f32>, top: Option<f32>, right: Option<f32>, bottom: Option<f32>) -> Self {
+        self.style.position = Position::Absolute { left, top, right, bottom };
+        self
+    }
+
+    /// Covers its parent, out of the flow.
+    pub fn cover(self) -> Self {
+        self.inset(Some(0.0), Some(0.0), Some(0.0), Some(0.0))
+    }
+
+    /// Floats above everything, beside the element with this key. It moves to the other side if there is no room.
+    pub fn anchored(mut self, key: &str, side: Side, align: Align, gap: f32) -> Self {
+        self.style.position = Position::Anchored { key: key.to_string(), side, align, gap };
+        self.style.block = true;
+        self
+    }
+
+    /// Hides what is outside the box, corners included.
+    pub fn clip(mut self) -> Self {
+        self.style.clip = true;
+        self
+    }
+
+    /// Lets the content be taller than the box, and scroll. It hides what is outside.
+    pub fn scroll(mut self) -> Self {
+        self.style.scroll = true;
+        self.style.clip = true;
+        self.style.axis = Axis::Column;
+        self
+    }
+
+    // ---- Looks
+
+    pub fn fill(mut self, color: Color) -> Self {
+        self.style.fill = Some(Fill::Solid(color));
+        self
+    }
+
+    pub fn gradient(mut self, fill: Fill) -> Self {
+        self.style.fill = Some(fill);
+        self
+    }
+
+    /// The fill while the pointer is over it.
+    pub fn hover_fill(mut self, color: Color) -> Self {
+        self.style.hover_fill = Some(Fill::Solid(color));
+        self
+    }
+
+    /// The fill while it is pressed.
+    pub fn press_fill(mut self, color: Color) -> Self {
+        self.style.press_fill = Some(Fill::Solid(color));
+        self
+    }
+
+    pub fn radius(mut self, radius: f32) -> Self {
+        self.style.radius = radius;
+        self
+    }
+
+    /// A line inside the edge. It takes no room in the layout.
+    pub fn border(mut self, width: f32, color: Color) -> Self {
+        self.style.border = Some((width, color));
+        self
+    }
+
+    pub fn shadow(mut self, y: f32, blur: f32, color: Color) -> Self {
+        self.style.shadow = Some(Shadow { y, blur, color });
+        self
+    }
+
+    /// Of the element and all that is in it.
+    pub fn opacity(mut self, opacity: f32) -> Self {
+        self.style.opacity = opacity;
+        self
+    }
+
+    /// The color of text and drawings in it, unless they have their own.
+    pub fn color(mut self, color: Color) -> Self {
+        self.style.color = Some(color);
+        self
+    }
+
+    pub fn font(mut self, font: Font) -> Self {
+        self.style.font = font;
+        self
+    }
+
+    /// Breaks text into as many lines as it needs.
+    pub fn wrap(mut self) -> Self {
+        self.style.wrap = true;
+        self
+    }
+
+    /// Ends text with an ellipsis if there is no room. It lets the element shrink.
+    pub fn truncate(mut self) -> Self {
+        self.style.truncate = true;
+        self.style.shrink = true;
+        self
+    }
+
+    pub fn text_align(mut self, align: Align) -> Self {
+        self.style.text_align = align;
+        self
+    }
+
+    /// Adds a line to a `drawing`. With no color it has that of the text around it.
+    pub fn stroke(mut self, points: Vec<Point>, width: f32, color: Option<Color>) -> Self {
+        if let Kind::Drawing { marks, .. } = &mut self.style.kind {
+            marks.push(Mark::Stroke { points, width, color });
+        }
+        self
+    }
+
+    /// Adds a filled shape to a `drawing`.
+    pub fn area(mut self, points: Vec<Point>, color: Option<Color>) -> Self {
+        if let Kind::Drawing { marks, .. } = &mut self.style.kind {
+            marks.push(Mark::Area { points, color });
+        }
+        self
+    }
+
+    // ---- Motion
+
+    /// Carries its place, its size, its colors and its opacity to each new value on this spring.
+    pub fn motion(mut self, spring: Spring) -> Self {
+        self.style.motion = Some(spring);
+        self
+    }
+
+    /// Makes it fade in from this far away, when it first appears after the first frame.
+    pub fn enter(mut self, x: f32, y: f32, spring: Spring) -> Self {
+        self.style.entrance = Some(Entrance { x, y, spring });
+        self
+    }
+
+    // ---- Meaning, for tests, scripts and the tree that `--tree` prints
+
+    pub fn role(mut self, role: &'static str) -> Self {
+        self.style.role = role;
+        self
+    }
+
+    pub fn label(mut self, label: &str) -> Self {
+        self.style.label = Some(label.to_string());
+        self
+    }
+
+    /// Shows this in a small box when the pointer rests on it.
+    pub fn help(mut self, help: &str) -> Self {
+        self.style.help = Some(help.to_string());
+        self
+    }
+
+    pub fn checked(mut self, checked: bool) -> Self {
+        self.style.checked = Some(checked);
+        self
+    }
+
+    pub fn expanded(mut self, expanded: bool) -> Self {
+        self.style.expanded = Some(expanded);
+        self
+    }
+
+    /// Of a slider or a progress bar, from 0 to 1.
+    pub fn value(mut self, value: f32) -> Self {
+        self.style.value = Some(value);
+        self
+    }
+
+    /// Fades it, and turns off what it and its children do.
+    pub fn disabled(mut self, disabled: bool) -> Self {
+        self.style.disabled = disabled;
+        self
+    }
+
+    pub fn focusable(mut self, focusable: bool) -> Self {
+        self.style.focusable = focusable;
+        self
+    }
+
+    /// Takes the focus when it first appears.
+    pub fn autofocus(mut self) -> Self {
+        self.style.autofocus = true;
+        self
+    }
+
+    /// Keeps the focus within it while it is shown.
+    pub fn modal(mut self) -> Self {
+        self.style.modal = true;
+        self.style.block = true;
+        self
+    }
+
+    pub fn cursor(mut self, cursor: Cursor) -> Self {
+        self.style.cursor = Some(cursor);
+        self
+    }
+
+    /// What an empty field shows.
+    pub fn placeholder(mut self, text: &str) -> Self {
+        if let Kind::Field(field) = &mut self.style.kind {
+            field.placeholder = text.to_string();
+        }
+        self
+    }
+
+    /// Shows dots in place of what is typed.
+    pub fn secret(mut self) -> Self {
+        if let Kind::Field(field) = &mut self.style.kind {
+            field.is_secret = true;
+        }
+        self
+    }
+
+    // ---- What it does
+
+    /// Runs on a click, and on Space or Enter if it has the focus. It makes the element focusable.
+    pub fn on_press<F: Fn(&mut S) + 'static>(self, run: F) -> Self
+    where
+        S: 'static,
+    {
+        self.on_press_tx(move |s: &mut S, _: &mut Tx| run(s))
+    }
+
+    /// The same for a handler that also copies, quits or moves the focus.
+    pub fn on_press_tx<F: Fn(&mut S, &mut Tx) + 'static>(mut self, run: F) -> Self {
+        self.on.press = Some(Rc::new(run));
+        self.style.focusable = true;
+        if self.style.cursor.is_none() {
+            self.style.cursor = Some(Cursor::Hand);
+        }
+        self
+    }
+
+    /// Runs when the button goes down on it, for each move until it comes up, and then.
+    pub fn on_drag<F: Fn(&mut S, Drag) + 'static>(mut self, run: F) -> Self {
+        self.on.drag = Some(Rc::new(run));
+        self
+    }
+
+    /// Runs for a key while it or something in it has the focus, or for the root if nothing has. It gives whether it
+    /// used the key. If not, the key goes on to the parent.
+    pub fn on_key<F: Fn(&mut S, KeyPress, &mut Tx) -> bool + 'static>(mut self, run: F) -> Self {
+        self.on.key = Some(Rc::new(run));
+        self
+    }
+
+    /// Runs when the pointer comes and goes.
+    pub fn on_hover<F: Fn(&mut S, bool) + 'static>(mut self, run: F) -> Self {
+        self.on.hover = Some(Rc::new(run));
+        self
+    }
+
+    /// Says where a field's text is, as in `.on_edit(|s: &mut State| &mut s.name)`.
+    pub fn on_edit<F: Fn(&mut S) -> &mut TextEdit + 'static>(mut self, find: F) -> Self
+    where
+        S: 'static,
+    {
+        self.on.edit = Some(Rc::new(find));
+        self
+    }
+
+    /// Runs after a field's text has changed.
+    pub fn on_change<F: Fn(&mut S) + 'static>(mut self, run: F) -> Self {
+        self.on.change = Some(Rc::new(run));
+        self
+    }
+
+    /// Runs on Enter in a field.
+    pub fn on_submit<F: Fn(&mut S, &mut Tx) + 'static>(mut self, run: F) -> Self {
+        self.on.submit = Some(Rc::new(run));
+        self
+    }
+
+    /// Runs on Escape, or on a click outside it.
+    pub fn on_dismiss<F: Fn(&mut S) + 'static>(mut self, run: F) -> Self {
+        self.on.dismiss = Some(Rc::new(run));
+        self
+    }
+}

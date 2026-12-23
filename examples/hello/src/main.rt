@@ -1,0 +1,34 @@
+//! The smallest app: one piece of state, a view of it, and a switch that flips it on a spring.
+//!
+//! `build/dev/hello` opens the window, and `build/dev/hello --snap hello.png --scene on` saves a picture.
+
+#![dialect(Rust)]
+
+use brille::tok::{motion, type_};
+use brille::{App, Cx, El, col, el, text};
+
+#[derive(Default)]
+struct State {
+    on: bool,
+}
+
+fn view(s: &State, cx: &Cx) -> El<State> {
+    let t = cx.theme;
+    let label = text(if s.on { "Lights on" } else { "Lights off" }).font(type_::TITLE);
+    let knob = el().key("knob").size(18.0, 18.0).radius(9.0).fill(t.knob)
+        .absolute(if s.on { 18.0 } else { 2.0 }, 2.0)
+        .motion(motion::SNAPPY);
+    let switch = el().key("switch").role("switch").label("Lights").checked(s.on)
+        .size(38.0, 22.0).radius(11.0)
+        .fill(if s.on { t.accent } else { t.control })
+        .motion(motion::SNAPPY)
+        .on_press(|s: &mut State| s.on = !s.on)
+        .child(knob);
+    col().full().center().gap(16.0).fill(t.bg).child(label).child(switch)
+}
+
+fn main() -> u8 {
+    App::new("Hello", (320.0, 200.0), State::default(), view)
+        .scene("on", |s| s.on = true)
+        .run()
+}

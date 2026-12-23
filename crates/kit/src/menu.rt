@@ -1,0 +1,135 @@
+//! Lists that open below what they belong to.
+
+use super::icon::{Icon, icon};
+use brille::tok::{motion, radius, type_};
+use brille::{Align, Cx, El, Key, KeyPress, Side, Tx, col, el, row, text};
+use std::rc::Rc;
+
+/// The open list, whose rows the arrow keys go through. `first` has the focus when it opens.
+fn popup<S: 'static>(
+    cx: &Cx,
+    key: &str,
+    role: &'static str,
+    rows: Vec<El<S>>,
+    first: usize,
+    align: Align,
+    close: Rc<dyn Fn(&mut S)>,
+) -> El<S> {
+    let t = cx.theme;
+    let count = rows.len();
+    let mut list = col().key(&format!("{key}/list")).role(role).p(5.0).min_w(180.0).max_h(300.0)
+        .radius(radius::CARD - 2.0).fill(t.raised).border(1.0, t.border).shadow(8.0, 28.0, t.shadow)
+        .anchored(key, Side::Below, align, 6.0)
+        .enter(0.0, -6.0, motion::QUICK)
+        .modal()
+        .on_dismiss(move |s: &mut S| close(s));
+    for (i, line) in rows.into_iter().enumerate() {
+        let name = key.to_string();
+        let mut line = line.key(&format!("{key}/{i}")).h(32.0).px(9.0).gap(9.0).items_center().radius(radius::SMALL + 1.0)
+            .fill(t.control.fade(0.0)).hover_fill(t.control).press_fill(t.control_press)
+            .on_key(move |_: &mut S, press: KeyPress, tx: &mut Tx| {
+                let to = match press.key {
+                    Key::Down => (i + 1) % count,
+                    Key::Up => (i + count - 1) % count,
+                    Key::Home => 0,
+                    Key::End => count - 1,
+                    _ => return false,
+                };
+                tx.focus(&format!("{name}/{to}"));
+                true
+            });
+        if i == first {
+            line = line.autofocus();
+        }
+        list = list.child(line);
+    }
+    list
+}
+
+/// One of many options, which are listed when it is open.
+pub fn select<S: 'static, O: Fn(&mut S, bool) + 'static, F: Fn(&mut S, usize) + 'static>(
+    cx: &Cx,
+    key: &str,
+    options: &[&str],
+    selected: Option<usize>,
+    is_open: bool,
+    open: O,
+    set: F,
+) -> El<S> {
+    let t = cx.theme;
+    let open: Rc<dyn Fn(&mut S, bool)> = Rc::new(open);
+    let set: Rc<dyn Fn(&mut S, usize)> = Rc::new(set);
+    let chosen = selected.and_then(|i| options.get(i));
+    let (shown, color) = match chosen {
+        Some(option) => (*option, t.text),
+        None => ("Choose\u{2026}", t.muted),
+    };
+    let toggle = open.clone();
+    let face = row().key(key).role("combobox").label(shown).expanded(is_open).h(34.0).pl(11.0).pr(9.0).gap(8.0).items_center()
+        .radius(radius::CONTROL).fill(t.sunken).hover_fill(t.control).border(1.0, t.border_strong)
+        .on_press(move |s: &mut S| toggle(s, !is_open))
+        .child(text(shown).color(color).grow(1.0).truncate())
+        .child(row().color(t.muted).child(icon(Icon::Down, 15.0)));
+    if !is_open {
+        return face;
+    }
+
+    let mut rows = Vec::new();
+    for (i, option) in options.iter().enumerate() {
+        let is_on = selected == Some(i);
+        let (set, open) = (set.clone(), open.clone());
+        let name = key.to_string();
+        rows.push(
+            row().role("option").label(option).checked(is_on)
+                .on_press_tx(move |s: &mut S, tx: &mut Tx| {
+                    set(s, i);
+                    open(s, false);
+                    tx.focus(&name);
+                })
+                .child(text(option).grow(1.0))
+                .child(row().size(14.0, 14.0).color(t.accent).maybe(is_on.then(|| icon(Icon::Check, 14.0)))),
+        );
+    }
+    let list = popup(cx, key, "listbox", rows, selected.unwrap_or(0), Align::Stretch, Rc::new(move |s: &mut S| open(s, false)));
+    col().child(face).child(list)
+}
+
+/// Things to do, listed below `face` when it is open. `run` gets the place of the one that was picked.
+///
+/// `face` is any element, such as an `icon_button`. It gets this key, and opens the menu when it is pressed.
+pub fn menu<S: 'static, O: Fn(&mut S, bool) + 'static, F: Fn(&mut S, usize) + 'static>(
+    cx: &Cx,
+    key: &str,
+    face: El<S>,
+    items: &[(Icon, &str)],
+    is_open: bool,
+    open: O,
+    run: F,
+) -> El<S> {
+    let t = cx.theme;
+    let open: Rc<dyn Fn(&mut S, bool)> = Rc::new(open);
+    let run: Rc<dyn Fn(&mut S, usize)> = Rc::new(run);
+    let toggle = open.clone();
+    let face = face.key(key).expanded(is_open).on_press(move |s: &mut S| toggle(s, !is_open));
+    if !is_open {
+        return face;
+    }
+
+    let mut rows = Vec::new();
+    for (i, (picture, name)) in items.iter().enumerate() {
+        let (run, open) = (run.clone(), open.clone());
+        let back = key.to_string();
+        rows.push(
+            row().role("menuitem").label(name)
+                .on_press_tx(move |s: &mut S, tx: &mut Tx| {
+                    open(s, false);
+                    tx.focus(&back);
+                    run(s, i);
+                })
+                .child(el().color(t.muted).child(icon(*picture, 15.0)))
+                .child(text(name).font(type_::BODY)),
+        );
+    }
+    let list = popup(cx, key, "menu", rows, 0, Align::End, Rc::new(move |s: &mut S| open(s, false)));
+    col().child(face).child(list)
+}

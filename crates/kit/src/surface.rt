@@ -1,0 +1,136 @@
+//! What holds or shows things, and does nothing itself.
+
+use super::icon::{Icon, icon};
+use brille::tok::{Theme, motion, radius, type_};
+use brille::{Color, Cx, El, Point, col, drawing, el, row, text};
+
+/// What a color says.
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub enum Tone {
+    Neutral,
+    Accent,
+    Success,
+    Warning,
+    Danger,
+}
+
+impl Tone {
+    pub fn color(self, t: &Theme) -> Color {
+        match self {
+            Tone::Neutral => t.muted,
+            Tone::Accent => t.accent,
+            Tone::Success => t.success,
+            Tone::Warning => t.warning,
+            Tone::Danger => t.danger,
+        }
+    }
+
+    /// A wash of that color, for behind text.
+    pub fn soft(self, t: &Theme) -> Color {
+        match self {
+            Tone::Neutral => t.control,
+            Tone::Accent => t.accent_soft,
+            Tone::Success => t.success_soft,
+            Tone::Warning => t.warning_soft,
+            Tone::Danger => t.danger_soft,
+        }
+    }
+}
+
+/// A raised box for things that belong together.
+pub fn card<S>(cx: &Cx) -> El<S> {
+    let t = cx.theme;
+    col().p(18.0).gap(14.0).radius(radius::CARD).fill(t.surface).border(1.0, t.border)
+}
+
+/// A card's title, with a line below it that says more.
+pub fn heading<S>(cx: &Cx, title: &str, more: Option<&str>) -> El<S> {
+    let t = cx.theme;
+    col().gap(2.0).child(text(title).font(type_::HEADING))
+        .maybe(more.map(|more| text(more).font(type_::SMALL).color(t.muted).wrap()))
+}
+
+/// A thin line. In a row it stands up.
+pub fn divider<S>(cx: &Cx) -> El<S> {
+    el().role("separator").min_w(1.0).min_h(1.0).fill(cx.theme.border)
+}
+
+/// A word or a count in a pill.
+pub fn badge<S>(cx: &Cx, tone: Tone, label: &str) -> El<S> {
+    let t = cx.theme;
+    row().h(20.0).px(8.0).center().radius(radius::FULL).fill(tone.soft(&t))
+        .child(text(label).font(type_::CAPTION).color(tone.color(&t)))
+}
+
+/// The keys of a shortcut, such as `keys(cx, &["Ctrl", "K"])`.
+pub fn keys<S>(cx: &Cx, names: &[&str]) -> El<S> {
+    let t = cx.theme;
+    row().gap(3.0).label(&names.join("+")).children(names.iter().map(|name| {
+        row().h(20.0).min_w(20.0).px(5.0).center().radius(radius::SMALL).fill(t.sunken).border(1.0, t.border)
+            .child(text(name).font(type_::CAPTION).color(t.muted))
+    }))
+}
+
+/// Something the reader should know before going on.
+pub fn callout<S>(cx: &Cx, tone: Tone, title: &str, body: &str) -> El<S> {
+    let t = cx.theme;
+    let picture = if tone == Tone::Warning || tone == Tone::Danger { Icon::Warning } else { Icon::Info };
+    row().role("note").label(title).p(13.0).gap(10.0).items_start().radius(radius::CONTROL + 2.0).fill(tone.soft(&t))
+        .child(row().h(20.0).items_center().color(tone.color(&t)).child(icon(picture, 16.0)))
+        .child(
+            col().grow(1.0).gap(2.0)
+                .child(text(title).font(type_::STRONG).wrap())
+                .child(text(body).font(type_::SMALL).color(t.muted).wrap()),
+        )
+}
+
+/// How much is done, from 0 to 1.
+pub fn progress<S>(cx: &Cx, key: &str, label: &str, done: f32) -> El<S> {
+    let t = cx.theme;
+    let done = done.max(0.0).min(1.0);
+    row().key(key).role("progressbar").label(label).value(done).h(6.0).radius(3.0).clip().fill(t.control)
+        .child(el().key(&format!("{key}/bar")).w_share(done).radius(3.0).fill(t.accent).motion(motion::SMOOTH))
+}
+
+/// Rows with a line between each two.
+pub fn list<S>(cx: &Cx, rows: Vec<El<S>>) -> El<S> {
+    let mut all = col().role("list");
+    for (i, line) in rows.into_iter().enumerate() {
+        if i > 0 {
+            all = all.child(divider(cx));
+        }
+        all = all.child(line);
+    }
+    all
+}
+
+/// A row of a list: a title with a line below it, and a control or a value on the right.
+pub fn list_row<S>(cx: &Cx, title: &str, more: Option<&str>, right: Option<El<S>>) -> El<S> {
+    let t = cx.theme;
+    row().role("listitem").min_h(44.0).py(9.0).gap(14.0).items_center()
+        .child(
+            col().grow(1.0).gap(1.0)
+                .child(text(title).truncate())
+                .maybe(more.map(|more| text(more).font(type_::SMALL).color(t.muted).truncate())),
+        )
+        .maybe(right)
+}
+
+/// How a value went, as a line over a wash of its color. `top` is the value at the upper edge.
+///
+/// Give it a height, and a width or a parent that stretches it.
+pub fn sparkline<S>(label: &str, values: &[f32], top: f32, color: Color) -> El<S> {
+    let last = (values.len().max(2) - 1) as f32;
+    let at = |i: usize, value: f32| Point { x: i as f32 / last * 100.0, y: 98.0 - (value / top.max(1e-6)).max(0.0).min(1.0) * 96.0 };
+    let line: Vec<Point> = values.iter().enumerate().map(|(i, value)| at(i, *value)).collect();
+    let mut wash = line.clone();
+    if let (Some(first), Some(end)) = (line.first(), line.last()) {
+        wash.push(Point { x: end.x, y: 100.0 });
+        wash.push(Point { x: first.x, y: 100.0 });
+    }
+    let shape = drawing(100.0, 100.0).role("img").label(label);
+    if line.len() < 2 {
+        return shape;
+    }
+    shape.area(wash, Some(color.fade(0.14))).stroke(line, 1.5, Some(color))
+}

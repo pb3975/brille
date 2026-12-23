@@ -1,0 +1,595 @@
+//! Reads TrueType fonts: which glyph a character has, how wide it is, and its outline.
+//!
+//! A font file is input that may be damaged. Every read outside it gives 0, so the worst that a bad font can do is
+//! to look wrong. There is no hinting and no OpenType layout, only the `kern` table's pairs.
+
+use super::geometry::{Point, Rect};
+use super::outline::Raster;
+
+pub struct Face {
+    data: Vec<u8>,
+    units: f32,
+    ascent: f32,
+    descent: f32,
+    cap_height: f32,
+    x_height: f32,
+    long_offsets: bool,
+    glyph_count: u32,
+    wide_count: u32,
+    glyf: Table,
+    loca: Table,
+    hmtx: Table,
+    /// The table of characters, and whether it is of format 12 and not 4.
+    characters: usize,
+    is_wide: bool,
+    /// Where the pairs start, and how many there are.
+    pairs: usize,
+    pair_count: usize,
+    /// The glyphs of ASCII, which is most text.
+    ascii: Vec<u16>,
+}
+
+#[derive(Clone, Copy, Default)]
+struct Table {
+    start: usize,
+    length: usize,
+}
+
+/// One glyph as a picture. `left` and `top` say where its corner is from the baseline's start, with y going down.
+pub struct Bitmap {
+    pub left: i32,
+    pub top: i32,
+    pub width: usize,
+    pub height: usize,
+    pub coverage: Vec<u8>,
+}
+
+/// How a glyph within a glyph is placed.
+#[derive(Clone, Copy)]
+struct Transform {
+    xx: f32,
+    xy: f32,
+    yx: f32,
+    yy: f32,
+    dx: f32,
+    dy: f32,
+}
+
+impl Transform {
+    fn apply(self, x: f32, y: f32) -> Point {
+        Point { x: self.xx * x + self.yx * y + self.dx, y: self.xy * x + self.yy * y + self.dy }
+    }
+
+    /// First `inner`, and then this one.
+    fn after(self, inner: Transform) -> Transform {
+        let origin = self.apply(inner.dx, inner.dy);
+        Transform {
+            xx: self.xx * inner.xx + self.yx * inner.xy,
+            xy: self.xy * inner.xx + self.yy * inner.xy,
+            yx: self.xx * inner.yx + self.yx * inner.yy,
+            yy: self.xy * inner.yx + self.yy * inner.yy,
+            dx: origin.x,
+            dy: origin.y,
+        }
+    }
+}
+
+const DEEPEST: u32 = 5;
+
+/// The most points in one glyph, so that a bad count can't ask for much memory.
+const MOST_POINTS: usize = 20_000;
+
+fn byte(data: &[u8], at: usize) -> u8 {
+    match data.get(at) {
+        Some(value) => *value,
+        None => 0,
+    }
+}
+
+fn unsigned(data: &[u8], at: usize) -> u32 {
+    (byte(data, at) as u32) << 8 | byte(data, at.saturating_add(1)) as u32
+}
+
+fn signed(data: &[u8], at: usize) -> i32 {
+    let value = unsigned(data, at) as i32;
+    if value >= 0x8000 { value - 0x10000 } else { value }
+}
+
+fn long(data: &[u8], at: usize) -> u32 {
+    unsigned(data, at) << 16 | unsigned(data, at.saturating_add(2))
+}
+
+/// A number with 14 bits after the point.
+fn fraction(data: &[u8], at: usize) -> f32 {
+    signed(data, at) as f32 / 16384.0
+}
+
+fn find(data: &[u8], tag: &[u8; 4]) -> Option<Table> {
+    let count = unsigned(data, 4) as usize;
+    for i in 0..count {
+        let at = 12 + i * 16;
+        if data.get(at..at + 4)? == &tag[..] {
+            return Some(Table { start: long(data, at + 8) as usize, length: long(data, at + 12) as usize });
+        }
+    }
+    None
+}
+
+impl Face {
+    /// Gives `None` if this isn't a TrueType font. One with PostScript outlines isn't.
+    pub fn parse(data: Vec<u8>) -> Option<Face> {
+        let head = find(&data, b"head")?;
+        let hhea = find(&data, b"hhea")?;
+        let maxp = find(&data, b"maxp")?;
+        let glyf = find(&data, b"glyf")?;
+        let loca = find(&data, b"loca")?;
+        let hmtx = find(&data, b"hmtx")?;
+        let cmap = find(&data, b"cmap")?;
+        let units = unsigned(&data, head.start + 18);
+        if units == 0 {
+            return None;
+        }
+
+        let mut characters = 0;
+        let mut is_wide = false;
+        for i in 0..unsigned(&data, cmap.start + 2) as usize {
+            let record = cmap.start + 4 + i * 8;
+            let platform = unsigned(&data, record);
+            let at = cmap.start + long(&data, record + 4) as usize;
+            let format = unsigned(&data, at);
+            if (platform == 0 || platform == 3) && (format == 12 || (format == 4 && !is_wide)) {
+                characters = at;
+                is_wide = format == 12;
+            }
+        }
+
+        let mut pairs = 0;
+        let mut pair_count = 0;
+        if let Some(kern) = find(&data, b"kern") {
+            // Only the first subtable, and only if it is of format 0.
+            if unsigned(&data, kern.start) == 0 && byte(&data, kern.start + 8) == 0 {
+                pair_count = unsigned(&data, kern.start + 10) as usize;
+                pairs = kern.start + 18;
+            }
+        }
+
+        let (mut cap_height, mut x_height) = (0.0, 0.0);
+        if let Some(os2) = find(&data, b"OS/2") {
+            if unsigned(&data, os2.start) >= 2 {
+                x_height = signed(&data, os2.start + 86) as f32;
+                cap_height = signed(&data, os2.start + 88) as f32;
+            }
+        }
+
+        let ascent = signed(&data, hhea.start + 4) as f32;
+        let mut face = Face {
+            units: units as f32,
+            ascent,
+            descent: -(signed(&data, hhea.start + 6) as f32),
+            cap_height: if cap_height > 0.0 { cap_height } else { ascent * 0.75 },
+            x_height: if x_height > 0.0 { x_height } else { ascent * 0.55 },
+            long_offsets: unsigned(&data, head.start + 50) != 0,
+            glyph_count: unsigned(&data, maxp.start + 4),
+            wide_count: unsigned(&data, hhea.start + 34),
+            glyf,
+            loca,
+            hmtx,
+            characters,
+            is_wide,
+            pairs,
+            pair_count,
+            ascii: Vec::new(),
+            data,
+        };
+        for c in 0..128 {
+            let glyph = face.look_up(c);
+            face.ascii.push(glyph);
+        }
+        Some(face)
+    }
+
+    pub fn ascent(&self, size: f32) -> f32 {
+        self.ascent * size / self.units
+    }
+
+    pub fn descent(&self, size: f32) -> f32 {
+        self.descent * size / self.units
+    }
+
+    /// The height of a capital letter, which is what looks centered beside an icon.
+    pub fn cap_height(&self, size: f32) -> f32 {
+        self.cap_height * size / self.units
+    }
+
+    pub fn x_height(&self, size: f32) -> f32 {
+        self.x_height * size / self.units
+    }
+
+    /// The glyph of a character, or 0 if the font has none.
+    pub fn glyph(&self, character: char) -> u16 {
+        let c = character as u32;
+        if c < 128 { self.ascii[c as usize] } else { self.look_up(c) }
+    }
+
+    fn look_up(&self, c: u32) -> u16 {
+        let data = &self.data;
+        let at = self.characters;
+        if at == 0 {
+            return 0;
+        }
+        if self.is_wide {
+            let mut low = 0;
+            let mut high = long(data, at + 12) as usize;
+            while low < high {
+                let middle = low + (high - low) / 2;
+                let group = at + 16 + middle * 12;
+                if c < long(data, group) {
+                    high = middle;
+                } else if c > long(data, group + 4) {
+                    low = middle + 1;
+                } else {
+                    return (long(data, group + 8).wrapping_add(c - long(data, group))) as u16;
+                }
+            }
+            return 0;
+        }
+        if c > 0xffff {
+            return 0;
+        }
+        let twice = unsigned(data, at + 6) as usize;
+        for i in 0..twice / 2 {
+            let end = at + 14 + i * 2;
+            if c > unsigned(data, end) {
+                continue;
+            }
+            let start = unsigned(data, end + twice + 2);
+            if c < start {
+                return 0;
+            }
+            let delta = unsigned(data, end + twice * 2 + 2);
+            let offset_at = end + twice * 3 + 2;
+            let offset = unsigned(data, offset_at) as usize;
+            if offset == 0 {
+                return c.wrapping_add(delta) as u16;
+            }
+            let glyph = unsigned(data, offset_at + offset + (c - start) as usize * 2);
+            return if glyph == 0 { 0 } else { glyph.wrapping_add(delta) as u16 };
+        }
+        0
+    }
+
+    /// How far a glyph moves the next one.
+    pub fn advance(&self, glyph: u16, size: f32) -> f32 {
+        if self.wide_count == 0 {
+            return 0.0;
+        }
+        let i = (glyph as u32).min(self.wide_count - 1);
+        unsigned(&self.data, self.hmtx.start + i as usize * 4) as f32 * size / self.units
+    }
+
+    /// How much closer or further apart two glyphs go than their widths say.
+    pub fn kern(&self, left: u16, right: u16, size: f32) -> f32 {
+        let key = (left as u32) << 16 | right as u32;
+        let mut low = 0;
+        let mut high = self.pair_count;
+        while low < high {
+            let middle = low + (high - low) / 2;
+            let at = self.pairs + middle * 6;
+            let found = long(&self.data, at);
+            if found == key {
+                return signed(&self.data, at + 4) as f32 * size / self.units;
+            }
+            if found < key {
+                low = middle + 1;
+            } else {
+                high = middle;
+            }
+        }
+        0.0
+    }
+
+    /// Where a glyph's outline is, or `None` if it is blank.
+    fn outline(&self, glyph: u16) -> Option<usize> {
+        let i = glyph as usize;
+        if i as u32 >= self.glyph_count {
+            return None;
+        }
+        let (from, to) = if self.long_offsets {
+            (long(&self.data, self.loca.start + i * 4) as usize, long(&self.data, self.loca.start + i * 4 + 4) as usize)
+        } else {
+            let at = self.loca.start + i * 2;
+            (unsigned(&self.data, at) as usize * 2, unsigned(&self.data, at + 2) as usize * 2)
+        };
+        if from < to && to <= self.glyf.length { Some(self.glyf.start + from) } else { None }
+    }
+
+    /// Draws a glyph at a size in pixels. `shift` moves it right by a part of a pixel.
+    pub fn draw(&self, glyph: u16, size: f32, shift: f32) -> Option<Bitmap> {
+        let at = self.outline(glyph)?;
+        let scale = size / self.units;
+        let left = (signed(&self.data, at + 2) as f32 * scale + shift).floor() - 1.0;
+        let right = (signed(&self.data, at + 6) as f32 * scale + shift).ceil() + 1.0;
+        let top = (-(signed(&self.data, at + 8) as f32) * scale).floor() - 1.0;
+        let bottom = (-(signed(&self.data, at + 4) as f32) * scale).ceil() + 1.0;
+        let (width, height) = (right - left, bottom - top);
+        if !(width > 0.0 && height > 0.0 && width < 4096.0 && height < 4096.0) {
+            return None;
+        }
+
+        let mut raster = Raster::new(width as usize, height as usize);
+        let place = Transform { xx: scale, xy: 0.0, yx: 0.0, yy: -scale, dx: shift - left, dy: -top };
+        self.trace(at, place, 0, &mut raster);
+        Some(Bitmap {
+            left: left as i32,
+            top: top as i32,
+            width: width as usize,
+            height: height as usize,
+            coverage: raster.finish(),
+        })
+    }
+
+    fn trace(&self, at: usize, place: Transform, depth: u32, raster: &mut Raster) {
+        let contours = signed(&self.data, at);
+        if contours >= 0 {
+            self.trace_simple(at + 10, contours as usize, place, raster);
+        } else if depth < DEEPEST {
+            self.trace_composite(at + 10, place, depth, raster);
+        }
+    }
+
+    fn trace_composite(&self, start: usize, place: Transform, depth: u32, raster: &mut Raster) {
+        let data = &self.data;
+        let mut at = start;
+        // A bound on the parts, since a bad font may never say that it is done.
+        for _ in 0..64 {
+            let flags = unsigned(data, at);
+            let glyph = unsigned(data, at + 2) as u16;
+            at += 4;
+            let (dx, dy) = if flags & 1 != 0 {
+                (signed(data, at), signed(data, at + 2))
+            } else {
+                (byte(data, at) as i8 as i32, byte(data, at + 1) as i8 as i32)
+            };
+            at += if flags & 1 != 0 { 4 } else { 2 };
+            let mut inner = Transform { xx: 1.0, xy: 0.0, yx: 0.0, yy: 1.0, dx: dx as f32, dy: dy as f32 };
+            if flags & 8 != 0 {
+                inner.xx = fraction(data, at);
+                inner.yy = inner.xx;
+                at += 2;
+            } else if flags & 0x40 != 0 {
+                inner.xx = fraction(data, at);
+                inner.yy = fraction(data, at + 2);
+                at += 4;
+            } else if flags & 0x80 != 0 {
+                inner.xx = fraction(data, at);
+                inner.xy = fraction(data, at + 2);
+                inner.yx = fraction(data, at + 4);
+                inner.yy = fraction(data, at + 6);
+                at += 8;
+            }
+            if let Some(part) = self.outline(glyph) {
+                self.trace(part, place.after(inner), depth + 1, raster);
+            }
+            if flags & 0x20 == 0 {
+                return;
+            }
+        }
+    }
+
+    fn trace_simple(&self, start: usize, contours: usize, place: Transform, raster: &mut Raster) {
+        let data = &self.data;
+        if contours == 0 {
+            return;
+        }
+        let count = unsigned(data, start + contours * 2 - 2) as usize + 1;
+        if count > MOST_POINTS {
+            return;
+        }
+        let mut at = start + contours * 2 + 2 + unsigned(data, start + contours * 2) as usize;
+
+        let mut flags: Vec<u8> = Vec::with_capacity(count);
+        while flags.len() < count {
+            let flag = byte(data, at);
+            at += 1;
+            let mut times = 1;
+            if flag & 8 != 0 {
+                times += byte(data, at) as usize;
+                at += 1;
+            }
+            for _ in 0..times {
+                flags.push(flag);
+            }
+        }
+
+        let mut xs: Vec<i32> = Vec::with_capacity(count);
+        at = read_coordinates(data, at, &flags, count, 2, 16, &mut xs);
+        let mut ys: Vec<i32> = Vec::with_capacity(count);
+        read_coordinates(data, at, &flags, count, 4, 32, &mut ys);
+
+        let mut first = 0;
+        for contour in 0..contours {
+            let last = unsigned(data, start + contour * 2) as usize;
+            if last >= count || last < first {
+                return;
+            }
+            let mut points = Vec::with_capacity(last - first + 1);
+            for i in first..last + 1 {
+                points.push((place.apply(xs[i] as f32, ys[i] as f32), flags[i] & 1 != 0));
+            }
+            trace_contour(&points, raster);
+            first = last + 1;
+        }
+    }
+}
+
+/// Reads one axis of a glyph's points, each as a distance from the one before. It gives where the reading stopped.
+fn read_coordinates(
+    data: &[u8],
+    start: usize,
+    flags: &[u8],
+    count: usize,
+    short: u8,
+    same: u8,
+    into: &mut Vec<i32>,
+) -> usize {
+    let mut at = start;
+    let mut value: i32 = 0;
+    for i in 0..count {
+        let flag = flags[i];
+        if flag & short != 0 {
+            let change = byte(data, at) as i32;
+            at += 1;
+            value += if flag & same != 0 { change } else { -change };
+        } else if flag & same == 0 {
+            value += signed(data, at);
+            at += 2;
+        }
+        into.push(value);
+    }
+    at
+}
+
+fn halfway(a: Point, b: Point) -> Point {
+    Point { x: (a.x + b.x) / 2.0, y: (a.y + b.y) / 2.0 }
+}
+
+/// Draws one closed contour. Between two control points in a row, the curve passes halfway.
+fn trace_contour(points: &[(Point, bool)], raster: &mut Raster) {
+    let count = points.len();
+    if count < 2 {
+        return;
+    }
+    let start = match points.iter().position(|p| p.1) {
+        Some(i) => i,
+        None => count,
+    };
+    let origin = if start < count { points[start].0 } else { halfway(points[count - 1].0, points[0].0) };
+    let first = if start < count { start + 1 } else { 0 };
+    let steps = if start < count { count - 1 } else { count };
+
+    let mut from = origin;
+    let mut control: Option<Point> = None;
+    for i in 0..steps {
+        let (point, is_on) = points[(first + i) % count];
+        match (control, is_on) {
+            (None, true) => {
+                raster.line(from, point);
+                from = point;
+            }
+            (None, false) => control = Some(point),
+            (Some(c), true) => {
+                raster.curve(from, c, point);
+                from = point;
+                control = None;
+            }
+            (Some(c), false) => {
+                let middle = halfway(c, point);
+                raster.curve(from, c, middle);
+                from = middle;
+                control = Some(point);
+            }
+        }
+    }
+    match control {
+        Some(c) => raster.curve(from, c, origin),
+        None => raster.line(from, origin),
+    }
+}
+
+/// A closed shape of straight sides as a picture, for charts and icons.
+pub fn draw_polygon(points: &[Point], area: Rect) -> Option<Bitmap> {
+    let bounds = area.bounds();
+    let width = bounds.x.to - bounds.x.from;
+    let height = bounds.y.to - bounds.y.from;
+    if width <= 0 || height <= 0 || width > 16384 || height > 16384 || points.len() < 3 {
+        return None;
+    }
+    let mut raster = Raster::new(width as usize, height as usize);
+    let (dx, dy) = (bounds.x.from as f32, bounds.y.from as f32);
+    let mut from = points[points.len() - 1];
+    for to in points {
+        raster.line(Point { x: from.x - dx, y: from.y - dy }, Point { x: to.x - dx, y: to.y - dy });
+        from = *to;
+    }
+    Some(Bitmap {
+        left: bounds.x.from,
+        top: bounds.y.from,
+        width: width as usize,
+        height: height as usize,
+        coverage: raster.finish(),
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::super::faces;
+    use super::*;
+
+    fn face(data: &[u8]) -> Face {
+        Face::parse(data.to_vec()).unwrap()
+    }
+
+    #[test]
+    fn it_reads_the_fonts_that_it_ships() {
+        for data in [faces::INTER_REGULAR, faces::INTER_MEDIUM, faces::INTER_SEMIBOLD, faces::JETBRAINS_MONO] {
+            let face = face(data);
+            for c in ['A', 'g', '0', '~', 'é', '…', '→'] {
+                assert!(face.glyph(c) != 0, "{c:?}");
+                assert!(face.advance(face.glyph(c), 16.0) > 0.0, "{c:?}");
+                assert!(face.draw(face.glyph(c), 16.0, 0.0).is_some(), "{c:?}");
+            }
+            assert!(face.draw(face.glyph(' '), 16.0, 0.0).is_none());
+            assert_eq!(face.glyph('漢'), 0);
+        }
+    }
+
+    #[test]
+    fn a_monospaced_font_has_one_width() {
+        let face = face(faces::JETBRAINS_MONO);
+        let width = face.advance(face.glyph('i'), 13.0);
+        assert_eq!(width, face.advance(face.glyph('W'), 13.0));
+    }
+
+    #[test]
+    fn it_kerns() {
+        let face = face(faces::INTER_REGULAR);
+        assert!(face.kern(face.glyph('A'), face.glyph('V'), 16.0) < 0.0);
+        assert_eq!(face.kern(face.glyph('n'), face.glyph('n'), 16.0), 0.0);
+    }
+
+    /// The outline of a full stop is a disc or a square, so its coverage is near its box.
+    #[test]
+    fn a_dash_is_solid() {
+        let face = face(faces::INTER_REGULAR);
+        let dash = face.draw(face.glyph('—'), 64.0, 0.0).unwrap();
+        let most = dash.coverage.iter().fold(0, |a: u8, b| a.max(*b));
+        assert_eq!(most, 255);
+    }
+
+    /// Damage must not stop the program, whatever it does to the glyphs.
+    #[test]
+    fn it_survives_damage() {
+        let mut seed: u32 = 1;
+        for _ in 0..60 {
+            let mut data = faces::INTER_REGULAR.to_vec();
+            for _ in 0..40 {
+                seed = seed.wrapping_mul(1664525).wrapping_add(1013904223);
+                let at = (seed >> 8) as usize % data.len();
+                data[at] = (seed & 255) as u8;
+            }
+            if let Some(face) = Face::parse(data) {
+                for c in "The quick brown Ägypt".chars() {
+                    let glyph = face.glyph(c);
+                    face.kern(glyph, glyph, 20.0);
+                    face.draw(glyph, 20.0, 0.25);
+                }
+            }
+        }
+        for length in [0, 3, 12, 100, 5000, 20000] {
+            if let Some(face) = Face::parse(faces::INTER_REGULAR[..length].to_vec()) {
+                face.draw(face.glyph('g'), 20.0, 0.0);
+            }
+        }
+        assert!(Face::parse(b"not a font at all".to_vec()).is_none());
+    }
+}

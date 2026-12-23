@@ -1,0 +1,146 @@
+//! Which key or character a key's number means.
+
+use super::super::input::{Key, KeyPress, Mods};
+
+/// The display's table: for each key, what it means alone, with Shift, and in other groups.
+pub struct Keyboard {
+    pub first: u8,
+    pub per_key: usize,
+    pub symbols: Vec<u32>,
+}
+
+const SHIFT: u16 = 1;
+const CAPS_LOCK: u16 = 2;
+const CONTROL: u16 = 4;
+const ALT: u16 = 8;
+const NUM_LOCK: u16 = 16;
+/// The key to the right of the space bar, on most layouts but the American.
+const ALT_GR: u16 = 128;
+
+impl Keyboard {
+    fn symbol(&self, code: u8, column: usize) -> u32 {
+        if code < self.first || column >= self.per_key {
+            return 0;
+        }
+        let at = (code - self.first) as usize * self.per_key + column;
+        self.symbols.get(at).copied().unwrap_or(0)
+    }
+
+    /// What a press means, given the state of the other keys. A key such as Shift by itself means nothing.
+    pub fn read(&self, code: u8, state: u16) -> Option<KeyPress> {
+        let has = |bit: u16| state & bit != 0;
+        let shift = has(SHIFT);
+        let group = if state >> 13 & 3 == 1 { 2 } else { 0 };
+        let start = if has(ALT_GR) { 4 } else { group };
+
+        let plain = self.symbol(code, start);
+        let shifted = self.symbol(code, start + 1);
+        // The keypad's keys are digits if either Num Lock or Shift is on.
+        let is_keypad = shifted >= 0xff80 && shifted <= 0xffb9;
+        let uses_shift = if is_keypad { has(NUM_LOCK) != shift } else { shift };
+        let mut symbol = if uses_shift && shifted != 0 { shifted } else { plain };
+        if symbol == 0 {
+            symbol = self.symbol(code, if shift { 1 } else { 0 });
+        }
+
+        let mut key = to_key(symbol)?;
+        if has(CAPS_LOCK) {
+            if let Key::Char(c) = key {
+                if c.is_alphabetic() {
+                    key = Key::Char(if shift { lower(c) } else { upper(c) });
+                }
+            }
+        }
+        let mods = Mods { shift: shift || symbol == LEFT_TAB, ctrl: has(CONTROL), alt: has(ALT) };
+        Some(KeyPress { key, mods })
+    }
+}
+
+fn upper(c: char) -> char {
+    c.to_uppercase().next().unwrap_or(c)
+}
+
+fn lower(c: char) -> char {
+    c.to_lowercase().next().unwrap_or(c)
+}
+
+/// What Tab is called while Shift is down.
+const LEFT_TAB: u32 = 0xfe20;
+
+fn to_key(symbol: u32) -> Option<Key> {
+    let key = match symbol {
+        0xff08 => Key::Backspace,
+        0xff09 | LEFT_TAB => Key::Tab,
+        0xff0d | 0xff8d => Key::Enter,
+        0xff1b => Key::Escape,
+        0xffff | 0xff9f => Key::Delete,
+        0xff50 | 0xff95 => Key::Home,
+        0xff51 | 0xff96 => Key::Left,
+        0xff52 | 0xff97 => Key::Up,
+        0xff53 | 0xff98 => Key::Right,
+        0xff54 | 0xff99 => Key::Down,
+        0xff55 | 0xff9a => Key::PageUp,
+        0xff56 | 0xff9b => Key::PageDown,
+        0xff57 | 0xff9c => Key::End,
+        0xffb0..=0xffb9 => Key::Char(char::from_u32(symbol - 0xffb0 + 48)?),
+        0xffaa => Key::Char('*'),
+        0xffab => Key::Char('+'),
+        0xffac => Key::Char(','),
+        0xffad => Key::Char('-'),
+        0xffae => Key::Char('.'),
+        0xffaf => Key::Char('/'),
+        0x20ac => Key::Char('€'),
+        // The first 256 are those of Latin-1, and any other character has its own number plus this one.
+        0x20..=0x7e | 0xa0..=0xff => Key::Char(char::from_u32(symbol)?),
+        0x01000100..=0x0110ffff => Key::Char(char::from_u32(symbol - 0x01000000)?),
+        _ => return None,
+    };
+    Some(key)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn keyboard() -> Keyboard {
+        // `a`, Tab, the keypad's 4, and `e` with the euro on its third level.
+        let mut symbols = vec![0x61, 0x41, 0, 0, 0, 0];
+        symbols.extend_from_slice(&[0xff09, LEFT_TAB, 0, 0, 0, 0]);
+        symbols.extend_from_slice(&[0xff96, 0xffb4, 0, 0, 0, 0]);
+        symbols.extend_from_slice(&[0x65, 0x45, 0, 0, 0x20ac, 0]);
+        Keyboard { first: 8, per_key: 6, symbols }
+    }
+
+    #[test]
+    fn letters_follow_shift_and_caps_lock() {
+        let k = keyboard();
+        assert_eq!(k.read(8, 0).unwrap().key, Key::Char('a'));
+        assert_eq!(k.read(8, SHIFT).unwrap().key, Key::Char('A'));
+        assert_eq!(k.read(8, CAPS_LOCK).unwrap().key, Key::Char('A'));
+        assert_eq!(k.read(8, CAPS_LOCK | SHIFT).unwrap().key, Key::Char('a'));
+        assert!(k.read(8, CONTROL).unwrap().mods.ctrl);
+    }
+
+    #[test]
+    fn tab_goes_back_with_shift() {
+        assert_eq!(keyboard().read(9, SHIFT), Some(KeyPress { key: Key::Tab, mods: Mods::SHIFT }));
+    }
+
+    #[test]
+    fn the_keypad_follows_num_lock() {
+        let k = keyboard();
+        assert_eq!(k.read(10, 0).unwrap().key, Key::Left);
+        assert_eq!(k.read(10, NUM_LOCK).unwrap().key, Key::Char('4'));
+    }
+
+    #[test]
+    fn the_third_level() {
+        assert_eq!(keyboard().read(11, ALT_GR).unwrap().key, Key::Char('€'));
+    }
+
+    #[test]
+    fn a_key_outside_the_table_means_nothing() {
+        assert_eq!(keyboard().read(3, 0), None);
+        assert_eq!(keyboard().read(200, 0), None);
+    }
+}

@@ -1,0 +1,91 @@
+//! An opaque image in memory.
+
+use super::color::Color;
+use brille_kernel::blend::blend;
+use brille_kernel::pixels;
+use brille_kernel::span::Bounds;
+
+/// Each pixel is `0xffRRGGBB`, and rows follow each other with no gap.
+#[derive(Clone, PartialEq)]
+pub struct Pixmap {
+    width: usize,
+    height: usize,
+    data: Vec<u32>,
+}
+
+impl Pixmap {
+    pub fn new(width: usize, height: usize, color: Color) -> Pixmap {
+        Pixmap { width, height, data: vec![color.pack(); width * height] }
+    }
+
+    pub fn width(&self) -> usize {
+        self.width
+    }
+
+    pub fn height(&self) -> usize {
+        self.height
+    }
+
+    pub fn data(&self) -> &[u32] {
+        &self.data
+    }
+
+    pub fn bounds(&self) -> Bounds {
+        Bounds::new(0, 0, self.width as i32, self.height as i32)
+    }
+
+    pub fn row(&self, y: usize) -> &[u32] {
+        &self.data[y * self.width..(y + 1) * self.width]
+    }
+
+    /// One row to write to, so that a loop over it needs no multiplication.
+    pub fn row_mut(&mut self, y: usize) -> &mut [u32] {
+        let start = y * self.width;
+        &mut self.data[start..start + self.width]
+    }
+
+    pub fn at(&self, x: usize, y: usize) -> Color {
+        Color::unpack(self.data[y * self.width + x])
+    }
+
+    /// Replaces what is in these bounds, with no mixing.
+    pub fn clear(&mut self, bounds: Bounds, color: Color) {
+        let area = bounds.clip(self.bounds());
+        for y in area.y.from..area.y.to {
+            pixels::fill(self.row_mut(y as usize), area.x.from as usize, area.x.to as usize, color.pack());
+        }
+    }
+}
+
+/// `color` over a pixel, with its opacity scaled by `coverage`, where 255 is all of it.
+pub fn mix(pixel: u32, color: Color, coverage: u8) -> u32 {
+    let alpha = blend(0, color.a, coverage);
+    if alpha == 0 {
+        return pixel;
+    }
+    if alpha == 255 {
+        return color.pack();
+    }
+    let r = blend((pixel >> 16 & 255) as u8, color.r, alpha);
+    let g = blend((pixel >> 8 & 255) as u8, color.g, alpha);
+    let b = blend((pixel & 255) as u8, color.b, alpha);
+    0xff000000 | (r as u32) << 16 | (g as u32) << 8 | b as u32
+}
+
+/// Mixes a color over the pixels from `from` up to `to`.
+pub fn fill(row: &mut [u32], from: i32, to: i32, color: Color) {
+    if to <= from {
+        return;
+    }
+    let (from, to) = (from.max(0) as usize, to.max(0) as usize);
+    if color.a == 255 {
+        pixels::fill(row, from, to, color.pack());
+        return;
+    }
+    let end = to.min(row.len());
+    if from < end {
+        for pixel in &mut row[from..end] {
+            *pixel = mix(*pixel, color, 255);
+        }
+    }
+}

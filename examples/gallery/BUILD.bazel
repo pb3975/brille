@@ -1,0 +1,11 @@
+load("@rattle//bazel:rules.bzl", "rattle_binary")
+
+rattle_binary(
+    name = "gallery",
+    o3 = True,
+    deps = [
+        "//crates/brille",
+        "//crates/kit:brille_kit",
+        "@rattle//library/std",
+    ],
+)

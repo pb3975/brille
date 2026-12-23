@@ -1,0 +1,183 @@
+//! Writes PNG files.
+//!
+//! Each row is stored as its difference from the one above, since most of an interface repeats downward. What is
+//! left is mostly zeros, which a simple compressor handles well.
+
+use super::pixmap::Pixmap;
+
+pub fn encode(image: &Pixmap) -> Vec<u8> {
+    let (width, height) = (image.width(), image.height());
+    let mut raw = Vec::with_capacity((width * 3 + 1) * height);
+    for y in 0..height {
+        raw.push(if y == 0 { 0 } else { 2 });
+        for x in 0..width {
+            let c = image.at(x, y);
+            let above = if y == 0 { super::color::Color::CLEAR } else { image.at(x, y - 1) };
+            raw.push(c.r.wrapping_sub(above.r));
+            raw.push(c.g.wrapping_sub(above.g));
+            raw.push(c.b.wrapping_sub(above.b));
+        }
+    }
+
+    let mut header = Vec::new();
+    header.extend_from_slice(&(width as u32).to_be_bytes());
+    header.extend_from_slice(&(height as u32).to_be_bytes());
+    // 8 bits a channel, red, green and blue, and the only choices of the rest.
+    header.extend_from_slice(&[8, 2, 0, 0, 0]);
+
+    let mut file = vec![0x89, b'P', b'N', b'G', b'\r', b'\n', 0x1a, b'\n'];
+    let table = crc_table();
+    chunk(&mut file, &table, b"IHDR", &header);
+    chunk(&mut file, &table, b"IDAT", &compress(&raw));
+    chunk(&mut file, &table, b"IEND", &[]);
+    file
+}
+
+fn crc_table() -> Vec<u32> {
+    let mut table = Vec::with_capacity(256);
+    for n in 0..256 {
+        let mut c: u32 = n;
+        for _ in 0..8 {
+            c = if c & 1 != 0 { 0xedb88320 ^ (c >> 1) } else { c >> 1 };
+        }
+        table.push(c);
+    }
+    table
+}
+
+fn chunk(file: &mut Vec<u8>, table: &[u32], kind: &[u8; 4], data: &[u8]) {
+    file.extend_from_slice(&(data.len() as u32).to_be_bytes());
+    let start = file.len();
+    file.extend_from_slice(kind);
+    file.extend_from_slice(data);
+    let mut crc: u32 = 0xffffffff;
+    for byte in &file[start..] {
+        crc = table[((crc ^ *byte as u32) & 255) as usize] ^ (crc >> 8);
+    }
+    file.extend_from_slice(&(crc ^ 0xffffffff).to_be_bytes());
+}
+
+fn checksum(data: &[u8]) -> u32 {
+    let (mut a, mut b): (u32, u32) = (1, 0);
+    // The sums can't overflow within this many bytes.
+    for part in data.chunks(5000) {
+        for byte in part {
+            a += *byte as u32;
+            b += a;
+        }
+        a %= 65521;
+        b %= 65521;
+    }
+    b << 16 | a
+}
+
+struct Bits {
+    out: Vec<u8>,
+    pending: u64,
+    count: u32,
+}
+
+impl Bits {
+    /// Appends the low bits of a value, lowest first.
+    fn put(&mut self, value: u32, count: u32) {
+        self.pending |= (value as u64) << self.count;
+        self.count += count;
+        while self.count >= 8 {
+            self.out.push((self.pending & 255) as u8);
+            self.pending >>= 8;
+            self.count -= 8;
+        }
+    }
+
+    /// Appends a Huffman code, which goes highest bit first.
+    fn code(&mut self, value: u32, count: u32) {
+        let mut reversed = 0;
+        for i in 0..count {
+            if value >> i & 1 != 0 {
+                reversed |= 1 << (count - 1 - i);
+            }
+        }
+        self.put(reversed, count);
+    }
+
+    /// A literal byte, the end (256) or a length's symbol, in the format's fixed code.
+    fn symbol(&mut self, value: u32) {
+        if value < 144 {
+            self.code(0x30 + value, 8);
+        } else if value < 256 {
+            self.code(0x190 + value - 144, 9);
+        } else if value < 280 {
+            self.code(value - 256, 7);
+        } else {
+            self.code(0xc0 + value - 280, 8);
+        }
+    }
+}
+
+const LENGTHS: [u16; 29] =
+    [3, 4, 5, 6, 7, 8, 9, 10, 11, 13, 15, 17, 19, 23, 27, 31, 35, 43, 51, 59, 67, 83, 99, 115, 131, 163, 195, 227, 258];
+const DISTANCES: [u16; 30] = [
+    1, 2, 3, 4, 5, 7, 9, 13, 17, 25, 33, 49, 65, 97, 129, 193, 257, 385, 513, 769, 1025, 1537, 2049, 3073, 4097, 6145,
+    8193, 12289, 16385, 24577,
+];
+
+/// The last entry that is at most `value`.
+fn slot(table: &[u16], value: usize) -> usize {
+    let mut i = 0;
+    while i + 1 < table.len() && table[i + 1] as usize <= value {
+        i += 1;
+    }
+    i
+}
+
+fn hash(data: &[u8], at: usize) -> usize {
+    let word = data[at] as u32 | (data[at + 1] as u32) << 8 | (data[at + 2] as u32) << 16;
+    (word.wrapping_mul(0x9e3779b1) >> 17) as usize
+}
+
+/// One zlib stream. It looks back only to the last place with the same three bytes.
+fn compress(data: &[u8]) -> Vec<u8> {
+    let mut bits = Bits { out: vec![0x78, 0x01], pending: 0, count: 0 };
+    bits.put(1, 1);
+    bits.put(1, 2);
+    let mut seen: Vec<usize> = vec![usize::MAX; 1 << 15];
+    let mut at = 0;
+    while at < data.len() {
+        let mut length = 0;
+        let mut distance = 0;
+        if at + 3 <= data.len() {
+            let slot = hash(data, at);
+            let last = seen[slot];
+            seen[slot] = at;
+            if last != usize::MAX && at - last <= 32768 {
+                let most = (data.len() - at).min(258);
+                while length < most && data[last + length] == data[at + length] {
+                    length += 1;
+                }
+                distance = at - last;
+            }
+        }
+        if length < 4 {
+            bits.symbol(data[at] as u32);
+            at += 1;
+            continue;
+        }
+        let i = slot(&LENGTHS, length);
+        bits.symbol(257 + i as u32);
+        // The longest length is a symbol of its own, with no more bits.
+        let extra = if i < 8 || i == 28 { 0 } else { (i as u32 - 4) / 4 };
+        bits.put((length - LENGTHS[i] as usize) as u32, extra);
+        let j = slot(&DISTANCES, distance);
+        bits.code(j as u32, 5);
+        let extra = if j < 4 { 0 } else { (j as u32 - 2) / 2 };
+        bits.put((distance - DISTANCES[j] as usize) as u32, extra);
+        at += length;
+    }
+    bits.symbol(256);
+    if bits.count > 0 {
+        bits.put(0, 8 - bits.count);
+    }
+    let mut out = bits.out;
+    out.extend_from_slice(&checksum(data).to_be_bytes());
+    out
+}

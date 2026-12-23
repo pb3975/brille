@@ -1,0 +1,10 @@
+//! A window on an X11 display, or on a Wayland one through XWayland.
+//!
+//! It speaks the protocol itself, over the display's socket, so there is no C library below. Pixels go through that
+//! socket too. Only the areas that changed are sent, and the next frame waits until the server has drawn the last.
+
+mod connection;
+mod keyboard;
+mod window;
+
+pub use window::run;

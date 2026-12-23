@@ -1,0 +1,155 @@
+//! Design tokens: the colors, sizes and springs that components share.
+
+use brille_paint::{Color, rgb};
+
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub struct Theme {
+    pub is_dark: bool,
+    /// Behind everything.
+    pub bg: Color,
+    /// A card on the background.
+    pub surface: Color,
+    /// A menu or a dialog, above the cards.
+    pub raised: Color,
+    /// A field that is sunk into its card.
+    pub sunken: Color,
+    pub border: Color,
+    pub border_strong: Color,
+    pub text: Color,
+    pub muted: Color,
+    pub faint: Color,
+    /// A button that isn't the main one, and a switch that is off.
+    pub control: Color,
+    pub control_hover: Color,
+    pub control_press: Color,
+    pub accent: Color,
+    pub accent_hover: Color,
+    pub accent_press: Color,
+    /// Text on the accent color.
+    pub on_accent: Color,
+    /// A wash of the accent, for what is selected.
+    pub accent_soft: Color,
+    pub danger: Color,
+    pub danger_soft: Color,
+    pub warning: Color,
+    pub warning_soft: Color,
+    pub success: Color,
+    pub success_soft: Color,
+    pub knob: Color,
+    pub ring: Color,
+    pub selection: Color,
+    pub shadow: Color,
+    pub scrim: Color,
+}
+
+const fn see_through(hex: u32, alpha: u8) -> Color {
+    let c = rgb(hex);
+    Color { r: c.r, g: c.g, b: c.b, a: alpha }
+}
+
+const DARK: Theme = Theme {
+    is_dark: true,
+    bg: rgb(0x111312),
+    surface: rgb(0x191c1b),
+    raised: rgb(0x222625),
+    sunken: rgb(0x131615),
+    border: rgb(0x2a2f2d),
+    border_strong: rgb(0x3b4340),
+    text: rgb(0xecf1ee),
+    muted: rgb(0x9da8a3),
+    faint: rgb(0x6c7772),
+    control: rgb(0x2a302e),
+    control_hover: rgb(0x343b38),
+    control_press: rgb(0x252a28),
+    accent: rgb(0x3fcf8e),
+    accent_hover: rgb(0x5adba0),
+    accent_press: rgb(0x33b57b),
+    on_accent: rgb(0x052819),
+    accent_soft: see_through(0x3fcf8e, 34),
+    danger: rgb(0xf2716b),
+    danger_soft: see_through(0xf2716b, 36),
+    warning: rgb(0xe9b35a),
+    warning_soft: see_through(0xe9b35a, 34),
+    success: rgb(0x3fcf8e),
+    success_soft: see_through(0x3fcf8e, 34),
+    knob: rgb(0xf6faf8),
+    ring: rgb(0x3fcf8e),
+    selection: see_through(0x3fcf8e, 90),
+    shadow: see_through(0x000000, 130),
+    scrim: see_through(0x050706, 150),
+};
+
+const LIGHT: Theme = Theme {
+    is_dark: false,
+    bg: rgb(0xf4f6f5),
+    surface: rgb(0xffffff),
+    raised: rgb(0xffffff),
+    sunken: rgb(0xf8faf9),
+    border: rgb(0xdfe5e2),
+    border_strong: rgb(0xc3ccc8),
+    text: rgb(0x161a18),
+    muted: rgb(0x5b6661),
+    faint: rgb(0x8b9691),
+    control: rgb(0xe6ebe8),
+    control_hover: rgb(0xdbe2de),
+    control_press: rgb(0xced7d2),
+    accent: rgb(0x0f7f57),
+    accent_hover: rgb(0x0c704c),
+    accent_press: rgb(0x0a5f41),
+    on_accent: rgb(0xffffff),
+    accent_soft: see_through(0x0f7f57, 26),
+    danger: rgb(0xc83c36),
+    danger_soft: see_through(0xc83c36, 24),
+    warning: rgb(0x9a6409),
+    warning_soft: see_through(0xd9971f, 40),
+    success: rgb(0x0f7f57),
+    success_soft: see_through(0x0f7f57, 26),
+    knob: rgb(0xffffff),
+    ring: rgb(0x0f7f57),
+    selection: see_through(0x0f7f57, 60),
+    shadow: see_through(0x1c2a24, 44),
+    scrim: see_through(0x141c18, 90),
+};
+
+pub fn theme(is_dark: bool) -> Theme {
+    if is_dark { DARK } else { LIGHT }
+}
+
+/// Text styles.
+pub mod type_ {
+    use brille_paint::Font;
+
+    pub const DISPLAY: Font = Font::new(Font::SEMIBOLD, 28.0, 34.0).tracked(-0.55);
+    pub const TITLE: Font = Font::new(Font::SEMIBOLD, 20.0, 26.0).tracked(-0.3);
+    pub const HEADING: Font = Font::new(Font::SEMIBOLD, 15.0, 20.0).tracked(-0.1);
+    pub const BODY: Font = Font::new(Font::REGULAR, 14.0, 20.0);
+    pub const STRONG: Font = Font::new(Font::MEDIUM, 14.0, 20.0);
+    pub const LABEL: Font = Font::new(Font::MEDIUM, 13.0, 18.0);
+    pub const SMALL: Font = Font::new(Font::REGULAR, 13.0, 18.0);
+    pub const CAPTION: Font = Font::new(Font::MEDIUM, 11.5, 16.0).tracked(0.1);
+    pub const MONO: Font = Font::new(Font::MONO, 13.0, 19.0);
+    pub const MONO_SMALL: Font = Font::new(Font::MONO, 11.5, 16.0);
+}
+
+/// Springs for `El::motion`.
+pub mod motion {
+    use super::super::motion::Spring;
+
+    /// For small controls, such as a switch.
+    pub const SNAPPY: Spring = Spring::new(0.28, 0.12);
+    /// For panels and lists.
+    pub const SMOOTH: Spring = Spring::new(0.42, 0.0);
+    pub const BOUNCY: Spring = Spring::new(0.5, 0.35);
+    /// For a change of color under the pointer.
+    pub const QUICK: Spring = Spring::new(0.16, 0.0);
+}
+
+/// Corners, from a small control to a window's panel.
+pub mod radius {
+    pub const SMALL: f32 = 5.0;
+    pub const CONTROL: f32 = 7.0;
+    pub const CARD: f32 = 12.0;
+    pub const DIALOG: f32 = 16.0;
+    /// More than half of any height, which makes a pill.
+    pub const FULL: f32 = 9999.0;
+}

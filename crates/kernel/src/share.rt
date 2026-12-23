@@ -1,0 +1,58 @@
+//! Dividing a length among several items.
+//!
+//! Layout uses this both ways: to hand out the room that is left to the items that grow, and to take back the room
+//! that is missing from the items that shrink.
+
+/// Divides `space` in proportion to `weights`.
+///
+/// Nothing is lost to rounding: the parts add up to `space` exactly, unless every weight is 0. If the weights are
+/// room that can be given up, and there is enough of it, then no item gives up more than it has.
+#[total]
+pub fn share(space: u32, weights: &[u32]) -> Vec<u32>
+    ensures count { length result ≡ length weights.now }
+    ensures whole { 0 < specs.sum weights.now → specs.sum weights.now < 2 ^ 64 → specs.sum result ≡ space }
+    ensures bounded { space ≤ specs.sum weights.now → specs.sum weights.now < 2 ^ 64 → specs.AllBelow result weights.now }
+{
+    let mut parts = Vec::new();
+    let mut weight_left = total(weights);
+    let mut space_left = space;
+
+    for &weight in weights {
+        let mut part = 0;
+        if weight_left > 0 && weight as u64 <= weight_left {
+            part = portion(space_left, weight, weight_left);
+            weight_left -= weight as u64;
+        }
+        space_left -= part;
+        parts.push(part);
+    }
+    parts
+}
+
+/// The sum of the weights, or 0 if that needs more than 64 bits.
+#[total]
+fn total(weights: &[u32]) -> u64
+    ensures { specs.sum weights.now < 2 ^ 64 → result ≡ specs.sum weights.now }
+{
+    let mut sum: u64 = 0;
+    for &weight in weights {
+        match sum.checked_add(weight as u64) {
+            Some(more) => sum = more,
+            None => return 0,
+        }
+    }
+    sum
+}
+
+/// `space * weight / all`, rounded down.
+#[total]
+fn portion(space: u32, weight: u32, all: u64) -> u32
+    requires { (0 < all) × (weight ≤ all) }
+    ensures value { result ≡ space * weight / all }
+    ensures bounded { result ≤ space }
+    ensures last { weight ≡ all → result ≡ space }
+    ensures fair { space ≤ all → result ≤ weight }
+    ensures rest { space ≤ all → space + weight ≤ all + result }
+{
+    (space as u64 * weight as u64 / all) as u32
+}

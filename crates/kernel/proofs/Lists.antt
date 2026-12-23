@@ -1,0 +1,42 @@
+-- What the loops' proofs use of lists.
+
+from Prim.Native.Nat use suc, zero
+from RattleGenerated.Prelude use
+    List, None, Option, Some, [], drop, inl, inr, length, max, min, refl, ℕ, ℤ, ⊤, ◌*◌, ◌++◌, ◌+◌, ◌-◌, ◌/◌, ◌<◌,
+    ◌^◌, ◌↔◌, ◌∷◌, ◌≡◌, ◌≢◌, ◌≤◌, ◌⊎◌
+from Rattle.brille_kernel.specs use AllBelow, HitAt, Inside, sum
+from Rattle.brille_kernel.types use span-Bounds as Bounds
+from native.List use get_elem?
+from std.Path use ap, sym
+
+pub sum-pushed : (parts : List ℕ) (part : ℕ) → sum (parts ++ [ part ]) ≡ sum parts + part
+sum-pushed [] part = omega
+sum-pushed (x ∷ parts) part = omega (sum-pushed parts part)
+
+pub drop-pushed : (parts weights : List ℕ) (part weight : ℕ) (rest : List ℕ)
+    → drop (length parts) weights ≡ weight ∷ rest → drop (length (parts ++ [ part ])) weights ≡ rest
+drop-pushed [] [] _ _ _ found = absurd (grind only found)
+drop-pushed [] (_ ∷ _) _ _ _ found = grind only found
+drop-pushed (_ ∷ _) [] _ _ _ found = absurd (grind only found)
+drop-pushed (_ ∷ parts) (_ ∷ weights) part weight rest found = drop-pushed parts weights part weight rest found
+
+pub below-pushed : (parts weights : List ℕ) (part weight : ℕ) (rest : List ℕ)
+    → AllBelow parts weights → drop (length parts) weights ≡ weight ∷ rest → part ≤ weight
+    → AllBelow (parts ++ [ part ]) weights
+below-pushed [] [] _ _ _ _ _ _ = tt
+below-pushed [] (x ∷ _) part weight _ _ found below = (grind only (found, below), tt)
+below-pushed (_ ∷ _) [] _ _ _ _ _ _ = tt
+below-pushed (_ ∷ parts) (_ ∷ weights) part weight rest all found below =
+    (all.0, below-pushed parts weights part weight rest all.1 found below)
+
+-- An item's fact says what `HitAt` says of its place.
+pub hit_is : (all : List Bounds) (i : ℕ) (b : Bounds) (x y : ℤ)
+    → get_elem? all i ≡ Some b → HitAt all i x y ↔ Inside b.x.from b.x.to b.y.from b.y.to x y
+hit_is [] _ _ _ _ found = absurd (grind only found)
+hit_is (_ ∷ _) zero b x y found = grind only found
+hit_is (_ ∷ rest) (suc i) b x y found = hit_is rest i b x y found
+
+pub none_past : (all : List Bounds) (i : ℕ) (x y : ℤ) → length all ≤ i → ¬ HitAt all i x y
+none_past [] _ _ _ _ hit = hit
+none_past (_ ∷ _) zero _ _ past _ = absurd (omega only past)
+none_past (_ ∷ rest) (suc i) x y past hit = none_past rest i x y (omega only past) hit
