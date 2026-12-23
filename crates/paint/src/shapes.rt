@@ -174,10 +174,70 @@ fn cumulative(x: f32) -> f32 {
     if x < 0.0 { rest } else { 1.0 - rest }
 }
 
-/// The shadow of a box, as if blurred. `blur` is twice the bell curve's standard deviation, as in CSS.
+/// How strong a blurred box is at some distance from its middle. It is the same on all four sides.
+struct Blurred {
+    round: Round,
+    /// Turns points into standard deviations, for `cumulative`.
+    scale: f32,
+    reach: f32,
+    /// Up to this distance across from the middle, a row is as strong as it is there.
+    flat: f32,
+    /// `at` gives the strength at `flat` and at each of these steps beyond it.
+    step: f32,
+    count: usize,
+}
+
+impl Blurred {
+    /// The strengths of the row that is `down` from the middle.
+    ///
+    /// A blurred box is a product of two curves, but for its corners. For those, a row takes the average of the
+    /// box's width at a few heights nearby, as weighted by the curve.
+    fn at(&self, down: f32) -> Vec<f32> {
+        const SLICES: usize = 8;
+        let round = &self.round;
+        let mut levels = vec![0.0; self.count];
+        let top = (-round.hy).max(down - self.reach);
+        let bottom = round.hy.min(down + self.reach);
+        if bottom <= top {
+            return levels;
+        }
+        let share = |from: f32, to: f32| cumulative((to - down) * self.scale) - cumulative((from - down) * self.scale);
+        // Between the corners, one slice is enough.
+        let straight = round.hy - round.radius;
+        let (from, to) = (top.max(-straight), bottom.min(straight));
+        let mut slices = [(0.0, 0.0); 2 * SLICES + 1];
+        if to > from {
+            slices[0] = (share(from, to), round.hx);
+        }
+        for (side, (from, to)) in [(top, bottom.min(-straight)), (top.max(straight), bottom)].into_iter().enumerate() {
+            let step = (to - from) / SLICES as f32;
+            if step <= 0.0 {
+                continue;
+            }
+            for i in 0..SLICES {
+                let from = from + step * i as f32;
+                let high = (from + step / 2.0).abs() - straight;
+                let half = round.hx - round.radius + (round.radius * round.radius - high * high).max(0.0).sqrt();
+                slices[1 + side * SLICES + i] = (share(from, from + step), half);
+            }
+        }
+        for (share, half) in slices {
+            if share > 0.0002 {
+                for (i, level) in levels.iter_mut().enumerate() {
+                    let away = self.flat + self.step * i as f32;
+                    *level += share * (cumulative((half - away) * self.scale) - cumulative((-half - away) * self.scale));
+                }
+            }
+        }
+        levels
+    }
+}
+
+/// The shadow of a box, as if blurred. `blur` is twice the bell curve's standard deviation, as in CSS. `hide` is what
+/// will be drawn over, if anything.
 ///
-/// A blurred box is a product of two curves, but for its corners. For those, each row takes the average of the
-/// box's width at a few heights nearby, as weighted by the curve. `hide` is what will be drawn over, if anything.
+/// What is blurred is smooth, so it is worked out only at some points, a fraction of the blur apart, and the pixels
+/// take what is between them.
 pub fn draw_shadow(target: &mut Pixmap, clip: &Clip, rect: Rect, radius: f32, blur: f32, color: Color, hide: Option<Rect>) {
     let sigma = (blur / 2.0).max(0.3);
     let reach = sigma * 3.0;
@@ -186,8 +246,8 @@ pub fn draw_shadow(target: &mut Pixmap, clip: &Clip, rect: Rect, radius: f32, bl
         return;
     }
     let round = Round::new(rect, radius);
+    let (cx, cy) = (round.cx, round.cy);
     let corners = corners(clip);
-    let scale = 1.0 / (sigma * 1.4142135);
     let covered = match hide {
         Some(under) => Bounds::new(
             (under.x + 1.0).ceil() as i32,
@@ -198,53 +258,51 @@ pub fn draw_shadow(target: &mut Pixmap, clip: &Clip, rect: Rect, radius: f32, bl
         None => Bounds::new(0, 0, 0, 0),
     };
 
-    let count = (area.x.to - area.x.from) as usize;
-    let mut levels: Vec<f32> = vec![0.0; count];
-    const SAMPLES: usize = 8;
+    let step = (sigma / 6.0).max((sigma / 3.0).min(0.5));
+    let flat = (round.hx - round.radius - reach).max(0.0);
+    let flat_down = (round.hy - round.radius - reach).max(0.0);
+    let count = ((round.hx + reach - flat) / step).ceil() as usize + 2;
+    let blurred = Blurred { scale: 1.0 / (sigma * 1.4142135), reach, flat, step, count, round };
+    // The rows at two steps, between which the current one is.
+    let mut rows: [(i32, Vec<f32>); 2] = [(-1, Vec::new()), (-1, Vec::new())];
+    let mut levels = vec![0.0; count];
+    let per_step = 1.0 / step;
+
     for y in area.y.from..area.y.to {
         let center = y as f32 + 0.5;
-        for level in levels.iter_mut() {
-            *level = 0.0;
+        let down = ((center - cy).abs() - flat_down).max(0.0) * per_step;
+        let first = down as i32;
+        // The last row's first may be this one's second, or the other way round.
+        if rows[0].0 == first + 1 || rows[1].0 == first {
+            rows.swap(0, 1);
         }
-
-        // Each sample is a slice of the box, with its share of the curve and half its width.
-        let top = (round.cy - round.hy).max(center - reach);
-        let bottom = (round.cy + round.hy).min(center + reach);
-        if bottom <= top {
-            continue;
+        for (i, wanted) in [first, first + 1].into_iter().enumerate() {
+            if rows[i].0 != wanted {
+                rows[i] = (wanted, blurred.at(flat_down + step * wanted as f32));
+            }
         }
-        let step = (bottom - top) / SAMPLES as f32;
-        for i in 0..SAMPLES {
-            let from = top + step * i as f32;
-            let share = cumulative((from + step - center) * scale) - cumulative((from - center) * scale);
-            let qy = (from + step / 2.0 - round.cy).abs() - round.hy + round.radius;
-            let half = if qy > 0.0 {
-                round.hx - round.radius + (round.radius * round.radius - qy * qy).max(0.0).sqrt()
-            } else {
-                round.hx
-            };
-            if share < 0.0005 {
-                continue;
-            }
-            // In the middle, the curve has reached all of its height.
-            let flat = (half - reach).max(0.0);
-            for x in 0..count {
-                let away = ((area.x.from + x as i32) as f32 + 0.5 - round.cx).abs();
-                levels[x] += if away < flat {
-                    share
-                } else {
-                    share * (cumulative((half - away) * scale) - cumulative((-half - away) * scale))
-                };
-            }
+        let part = down - first as f32;
+        for (level, (a, b)) in levels.iter_mut().zip(rows[0].1.iter().zip(rows[1].1.iter())) {
+            *level = a + (b - a) * part;
         }
 
         let row = target.row_mut(y as usize);
         let skip = if covered.y.contains(y) { covered.x } else { Span::new(0, 0) };
-        for x in 0..count {
-            let at = area.x.from + x as i32;
-            if !skip.contains(at) && levels[x] > 0.002 {
-                mix_at(row, at, center, color, levels[x].min(1.0), &corners);
+        let mut x = area.x.from;
+        while x < area.x.to {
+            if skip.contains(x) {
+                x = skip.to;
+                continue;
             }
+            let along = ((x as f32 + 0.5 - cx).abs() - flat).max(0.0) * per_step;
+            let i = along as usize;
+            if let (Some(a), Some(b)) = (levels.get(i), levels.get(i + 1)) {
+                let level = a + (b - a) * (along - i as f32);
+                if level > 0.002 {
+                    mix_at(row, x, center, color, level.min(1.0), &corners);
+                }
+            }
+            x += 1;
         }
     }
 }
@@ -497,6 +555,41 @@ mod tests {
         assert_eq!(target.at(9, 20), target.at(30, 20));
         assert_eq!(target.at(20, 9), target.at(20, 30));
         assert!(target.at(5, 20).r < target.at(8, 20).r);
+    }
+
+    /// The strength at a point as it is by definition, from many small squares.
+    fn blurred_by_definition(rect: Rect, radius: f32, sigma: f32, x: f32, y: f32) -> f32 {
+        let round = Round::new(rect, radius);
+        let (mut sum, mut all) = (0.0, 0.0);
+        for i in -40..41 {
+            for j in -40..41 {
+                let (dx, dy) = (i as f32 * sigma / 10.0, j as f32 * sigma / 10.0);
+                let weight = (-(dx * dx + dy * dy) / (2.0 * sigma * sigma)).exp();
+                all += weight;
+                sum += weight * round.coverage(x + dx, y + dy);
+            }
+        }
+        sum / all
+    }
+
+    #[test]
+    fn a_shadow_is_what_a_blur_would_give() {
+        for (rect, radius, blur) in [
+            (Rect::new(30.3, 35.6, 40.0, 30.0), 15.0, 20.0),
+            (Rect::new(35.0, 35.0, 30.0, 30.0), 15.0, 30.0),
+            (Rect::new(20.0, 40.0, 60.0, 20.0), 4.0, 6.0),
+            (Rect::new(40.0, 20.0, 20.0, 60.0), 0.0, 12.0),
+        ] {
+            let mut target = Pixmap::new(100, 100, Color::BLACK);
+            let clip = Clip { bounds: target.bounds(), round: None };
+            draw_shadow(&mut target, &clip, rect, radius, blur, Color::WHITE, None);
+            for i in 0..100 {
+                let (x, y) = (i * 7 % 100, i * 13 % 100);
+                let wanted = blurred_by_definition(rect, radius, blur / 2.0, x as f32 + 0.5, y as f32 + 0.5) * 255.0;
+                let got = target.at(x, y).r as f32;
+                assert!((got - wanted).abs() < 3.0, "{rect:?} at {x} {y}: {got} instead of {wanted}");
+            }
+        }
     }
 
     #[test]

@@ -348,6 +348,32 @@ fn scrolling_stops_at_the_ends() {
     assert_eq!(rect(&mut r, "0").1, 0.0);
 }
 
+fn log(count: &u32, _: &Cx) -> El<u32> {
+    col().full().child(col().key("list").h(50.0).scroll_to_end().children((0..*count).map(|i| el().key(&format!("{i}")).h(20.0))))
+}
+
+#[test]
+fn a_log_stays_at_its_end() {
+    let mut r = show(10, log);
+    assert_eq!(rect(&mut r, "9").1, 30.0);
+    let add = |r: &mut Runtime<u32>| {
+        r.state += 1;
+        r.touch();
+        r.finish_motion();
+    };
+    add(&mut r);
+    assert_eq!(rect(&mut r, "10").1, 30.0);
+    // Whoever reads what is further up isn't moved.
+    r.pointer_move(10.0, 10.0);
+    r.wheel(-30.0);
+    r.finish_motion();
+    add(&mut r);
+    assert_eq!(rect(&mut r, "10").1, 60.0);
+    r.wheel(500.0);
+    add(&mut r);
+    assert_eq!(rect(&mut r, "12").1, 30.0);
+}
+
 #[test]
 fn what_is_scrolled_away_cannot_be_pressed() {
     let mut r = show(0, long);

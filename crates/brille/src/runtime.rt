@@ -383,6 +383,7 @@ impl<S> Runtime<S> {
     pub fn type_text(&mut self, text: &str) {
         for c in text.chars() {
             self.key(KeyPress { key: Key::Char(c), mods: Mods::NONE });
+            self.key_up(Key::Char(c));
         }
     }
 
@@ -751,8 +752,10 @@ impl<S> Runtime<S> {
         match press.key {
             Key::Char(c) if mods.ctrl => match c.to_ascii_lowercase() {
                 'a' => self.edit(i, |edit| edit.select_all()),
+                // With nothing selected, the app may have something else to copy.
+                'c' | 'x' if from == to => return false,
                 'c' | 'x' => {
-                    if from != to && !is_secret {
+                    if !is_secret {
                         self.copied = Some(selected);
                         if c.to_ascii_lowercase() == 'x' {
                             self.edit(i, |edit| edit.delete(Step::Left));

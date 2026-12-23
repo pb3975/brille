@@ -87,6 +87,11 @@ impl Fonts {
         if i < self.faces.len() { &self.faces[i] } else { &self.faces[0] }
     }
 
+    /// Whether a font has this character. If not, a mark with a question mark shows in its place.
+    pub fn has(&self, font: Font, character: char) -> bool {
+        self.face(font).glyph(character) != 0
+    }
+
     /// How far below a line's top its baseline is. The font's own height is centered in the line's.
     pub fn baseline(&self, font: Font) -> f32 {
         let face = self.face(font);

@@ -42,6 +42,13 @@ Give a `key` to every element that a test, a script or a person's focus has to f
 
 `cx.size("key")` gives any element's size, and `cx.text_width(font, text)` that of text. A handler that measures text needs fonts in the state: make them with `Rc::new(Fonts::new())`, and give the same ones to `App::fonts`.
 
+## Fields and lists
+
+- An `on_change` that corrects what was typed, as `*` to `×`, does it with `TextEdit::amend`, so that undo still works.
+- Ctrl+C with nothing selected isn't used by a field, so the root's `on_key` can copy what the window is about.
+- `.scroll_to_end()` is for a log or a chat: it stays at the end as more comes, unless a person has scrolled away.
+- The fonts have the Latin and Greek letters and a few signs. `Fonts::has` says whether a character is there, and a test can check a whole window with it, as [Adder's](../apps/adder/src/tests.rt) does.
+
 ## Things that move
 
 For an interface, use `.motion(spring)` and `.enter(..)`, and nothing else. For a game or a simulation, `App::on_frame(|s, dt| ..)` runs before each frame, and gives whether there is more to come. The window draws at most 120 frames a second. A simulation has to give the same result at any rate, so step it by a fixed time, and keep the rest of `dt` for the next frame.

@@ -80,6 +80,16 @@ impl TextEdit {
         self.is_typing = false;
     }
 
+    /// Puts other text in its place, as a part of the last change, so undoing that undoes both. An `on_change` can
+    /// use it to correct what was typed. `caret` is a byte of the new text.
+    pub fn amend(&mut self, text: &str, caret: usize) {
+        let is_typing = self.is_typing;
+        self.text = text.to_string();
+        self.caret = text.len();
+        self.place(caret, false);
+        self.is_typing = is_typing;
+    }
+
     /// Gives the text, and leaves the field empty.
     pub fn take(&mut self) -> String {
         let text = self.text.clone();

@@ -120,6 +120,8 @@ pub struct Style {
     pub position: Position,
     pub clip: bool,
     pub scroll: bool,
+    /// It scrolls along when more comes at its end.
+    pub follows: bool,
 
     pub fill: Option<Fill>,
     pub hover_fill: Option<Fill>,
@@ -175,6 +177,7 @@ impl Style {
             position: Position::Flow,
             clip: false,
             scroll: false,
+            follows: false,
             fill: None,
             hover_fill: None,
             press_fill: None,

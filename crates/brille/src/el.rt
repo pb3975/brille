@@ -330,6 +330,13 @@ impl<S> El<S> {
         self
     }
 
+    /// Scrolls, and starts at its end. It stays there when more comes, unless a person has scrolled away from it. That
+    /// is for a chat or a log.
+    pub fn scroll_to_end(mut self) -> Self {
+        self.style.follows = true;
+        self.scroll()
+    }
+
     // ---- Looks
 
     pub fn fill(mut self, color: Color) -> Self {

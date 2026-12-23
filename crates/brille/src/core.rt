@@ -27,6 +27,8 @@ struct Kept {
     color: Shade,
     /// How far its content is scrolled.
     scroll: Track,
+    /// How far it can be.
+    most_scroll: f32,
     /// How far a field's text is moved left, to show the caret.
     field_shift: f32,
 }
@@ -220,6 +222,7 @@ impl Core {
         let style = &node.style;
         let stamp = self.stamp;
         let shift = self.field_shift(i);
+        let most = (points(node.content_height) - h).max(0.0);
 
         if let Some(kept) = self.kept.get_mut(&node.id) {
             // With two nodes of one key, the first has it.
@@ -258,8 +261,10 @@ impl Core {
             } else {
                 kept.fill = Shade::at(fill);
             }
-            let most = (points(node.content_height) - h).max(0.0);
-            kept.scroll.target = kept.scroll.target.max(0.0).min(most);
+            let was_at_end = kept.scroll.target >= kept.most_scroll - 1.0;
+            let wanted = if style.follows && was_at_end { most } else { kept.scroll.target };
+            kept.scroll.target = wanted.max(0.0).min(most);
+            kept.most_scroll = most;
             return;
         }
 
@@ -273,7 +278,8 @@ impl Core {
             fill: Shade::at(fill),
             border: Shade::at(border),
             color: Shade::at(color),
-            scroll: Track::at(0.0),
+            scroll: Track::at(if style.follows { most } else { 0.0 }),
+            most_scroll: most,
             field_shift: shift,
         };
         if let Some(entrance) = style.entrance {
