@@ -11,6 +11,7 @@
 mod button;
 mod choice;
 mod field;
+mod files;
 mod icon;
 mod menu;
 mod overlay;
@@ -22,6 +23,7 @@ mod tests;
 pub use button::{button, danger, icon_button, primary, quiet};
 pub use choice::{checkbox, radio_group, segmented, switch, tabs};
 pub use field::{input, labeled, search};
+pub use files::{FilePicker, file_picker};
 pub use icon::{Icon, icon};
 pub use menu::{menu, select};
 pub use overlay::{dialog, toast};

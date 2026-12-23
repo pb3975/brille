@@ -3,10 +3,11 @@
 //! The same script gives the same pixels each time, on any machine.
 
 use super::app::App;
-use super::input::{Key, KeyPress, Mods};
+use super::input::{Button, Key, KeyPress, Mods, Tx};
 use super::runtime::{Env, Runtime};
-use brille_paint::png;
+use brille_paint::{Fonts, png};
 use std::fs;
+use std::rc::Rc;
 use std::time::Instant;
 
 pub struct Options {
@@ -41,9 +42,15 @@ steps of a script:
   click KEY         press the element with this key, or \"the text\" that it shows
   hover KEY         move the pointer to an element
   move X Y          move the pointer; down and up press and release its button there
+  point KEY X Y     move the pointer to this far from an element's corner, as for a canvas
+  press             click where the pointer is; down and up without X Y do half of that
+  double, menu      the same for a double click and for the right button
   drag KEY DX DY    press an element, move this far in ten steps, and release
-  wheel KEY DY      scroll over an element
-  key NAME          a key, as in Enter, a, ctrl+a or shift+Tab
+  wheel KEY DY      scroll over an element; scroll DX DY does so where the pointer is
+  mods NAMES        hold these for the pointer from now on, as in ctrl+shift; none lets go
+  key NAME          a key, as in Enter, a, ctrl+a or shift+Tab; ctrl+v pastes what was copied
+  close             close the window, which an app may refuse
+  hold NAME         keep a key down; release NAME lets it come up
   type TEXT         type this into the field with the focus
   paste TEXT        put this there at once, as from the clipboard
   wait SECONDS      let time pass; settle waits until nothing moves
@@ -158,6 +165,9 @@ struct Session<S> {
     timer: Option<super::app::Timer<S>>,
     /// Until the timer runs again.
     left: f32,
+    clipboard: String,
+    on_close: Option<fn(&mut S, &mut Tx) -> bool>,
+    is_closed: bool,
 }
 
 const FRAME: f32 = 1.0 / 60.0;
@@ -208,6 +218,28 @@ impl<S> Session<S> {
         fs::write(path, png::encode(self.runtime.pixels())).map_err(|e| format!("can't write {path}: {e}"))
     }
 
+    /// Does with the clipboard what a window would.
+    fn share_clipboard(&mut self) {
+        if let Some(text) = self.runtime.take_copied() {
+            self.clipboard = text;
+        }
+        if self.runtime.take_pastes() {
+            self.runtime.paste(&self.clipboard);
+        }
+    }
+
+    /// Where the pointer is.
+    fn pointer(&self) -> (f32, f32) {
+        self.runtime.core.pointer.unwrap_or((0.0, 0.0))
+    }
+
+    fn click(&mut self, button: Button) {
+        let (x, y) = self.pointer();
+        self.runtime.button_down(button, x, y);
+        self.wait(FRAME * 3.0);
+        self.runtime.button_up(button, x, y);
+    }
+
     fn place(&mut self, target: &str) -> Result<(f32, f32), String> {
         let found = match target.strip_prefix('"') {
             Some(text) => self.runtime.find_text(text.trim_end_matches('"')),
@@ -220,7 +252,12 @@ impl<S> Session<S> {
 fn drive<S>(app: App<S>, options: Options) -> Result<(), String> {
     let app = prepare(app, &options)?;
     let env = Env { is_dark: app.is_dark, scale: options.scale };
-    let mut session = Session { runtime: Runtime::new(app.state, app.view, app.size, env), timer: app.timer, left: 0.0 };
+    let fonts = app.fonts.unwrap_or_else(|| Rc::new(Fonts::new()));
+    let mut runtime = Runtime::with_fonts(app.state, app.view, app.size, env, fonts);
+    if let Some(run) = app.on_frame {
+        runtime.on_frame(run);
+    }
+    let mut session = Session { runtime, timer: app.timer, left: 0.0, clipboard: String::new(), on_close: app.on_close, is_closed: false };
     if let Some(timer) = &session.timer {
         session.left = timer.every;
     }
@@ -233,6 +270,10 @@ fn drive<S>(app: App<S>, options: Options) -> Result<(), String> {
         for line in script.lines() {
             line_number += 1;
             step(&mut session, line.trim()).map_err(|e| format!("{path}:{line_number}: {line}\n  {e}"))?;
+            session.share_clipboard();
+            if session.is_closed || session.runtime.quits() {
+                return Ok(());
+            }
         }
     }
     if let Some(seconds) = options.bench {
@@ -256,6 +297,12 @@ fn read_input() -> std::io::Result<String> {
     let mut text = String::new();
     std::io::Read::read_to_string(&mut std::io::stdin(), &mut text)?;
     Ok(text)
+}
+
+/// Reads names such as `ctrl+shift`.
+fn read_mods(names: &str) -> Mods {
+    let has = |name: &str| names.split('+').any(|n| n == name);
+    Mods { shift: has("shift"), ctrl: has("ctrl"), alt: has("alt") }
 }
 
 /// Reads a key such as `ctrl+shift+z`.
@@ -289,8 +336,33 @@ fn step<S>(session: &mut Session<S>, line: &str) -> Result<(), String> {
             session.wait(FRAME * 3.0);
             session.runtime.pointer_up(x, y);
         }
+        "point" => {
+            let (key, x, y) = (words.get(0).copied().unwrap_or(""), numeric(1)?, numeric(2)?);
+            let rect = session.runtime.rect(key).ok_or(format!("nothing is called {key}"))?;
+            session.runtime.pointer_move(rect.x + x, rect.y + y);
+        }
+        "press" => session.click(Button::Left),
+        "double" => {
+            session.click(Button::Left);
+            session.click(Button::Left);
+        }
+        "menu" => session.click(Button::Right),
+        "close" => {
+            let may = session.on_close.map_or(true, |ask| session.runtime.may_close(ask));
+            session.is_closed |= may;
+        }
+        "scroll" => session.runtime.wheel_by(numeric(0)?, numeric(1)?),
+        "mods" => session.runtime.set_mods(read_mods(rest)),
+        "hold" => {
+            let press = key_press(rest).ok_or(format!("there is no key {rest}"))?;
+            session.runtime.key(press);
+        }
+        "release" => {
+            let press = key_press(rest).ok_or(format!("there is no key {rest}"))?;
+            session.runtime.key_up(press.key);
+        }
         "move" | "down" | "up" => {
-            let (x, y) = (numeric(0)?, numeric(1)?);
+            let (x, y) = if rest.is_empty() && verb != "move" { session.pointer() } else { (numeric(0)?, numeric(1)?) };
             match verb {
                 "move" => session.runtime.pointer_move(x, y),
                 "down" => session.runtime.pointer_down(x, y),
@@ -317,7 +389,15 @@ fn step<S>(session: &mut Session<S>, line: &str) -> Result<(), String> {
             session.runtime.pointer_move(x, y);
             session.runtime.wheel(numeric(1)?);
         }
-        "key" => session.runtime.key(key_press(rest).ok_or(format!("there is no key {rest}"))?),
+        "key" => {
+            let press = key_press(rest).ok_or(format!("there is no key {rest}"))?;
+            if press.mods.ctrl && press.key == Key::Char('v') {
+                session.runtime.paste(&session.clipboard);
+            } else {
+                session.runtime.key(press);
+                session.runtime.key_up(press.key);
+            }
+        }
         "type" => session.runtime.type_text(rest),
         "paste" => session.runtime.paste(rest),
         "wait" => session.wait(numeric(0)?),

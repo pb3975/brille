@@ -1,5 +1,6 @@
 //! What is shown, as text, for people and agents that can't look at it.
 
+use super::canvas::Paint;
 use super::core::{Core, visible};
 use super::style::Kind;
 
@@ -32,6 +33,7 @@ fn node(core: &Core, i: usize, depth: usize, out: &mut String) {
             Kind::Text(_) => "text",
             Kind::Field(_) => "textbox",
             Kind::Drawing { .. } => "",
+            Kind::Canvas(_) => "canvas",
             Kind::Box if node_.can_press => "button",
             Kind::Box if style.scroll => "scroll",
             Kind::Box if style.key.is_some() || i == 0 => "box",
@@ -95,6 +97,17 @@ fn node(core: &Core, i: usize, depth: usize, out: &mut String) {
     }
     out.push('\n');
 
+    if let Kind::Canvas(marks) = &style.kind {
+        for mark in marks {
+            if let Paint::Text { text, x, top, width, font, .. } = &mark.paint {
+                for _ in 0..depth + 1 {
+                    out.push_str("  ");
+                }
+                let place = format!("{},{} {}x{}", (r.x + x).round(), (r.y + top).round(), width.round(), font.line.round());
+                out.push_str(&format!("text {text:?} {place}\n"));
+            }
+        }
+    }
     if is_whole {
         return;
     }

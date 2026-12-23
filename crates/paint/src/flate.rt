@@ -1,0 +1,468 @@
+//! The compression of PNG and ZIP files: DEFLATE, and the two checksums that go with it.
+//!
+//! What is read may be damaged, or made to do harm. Bad data gives `None`, and a limit bounds the memory.
+
+fn crc_table() -> Vec<u32> {
+    let mut table = Vec::with_capacity(256);
+    for n in 0..256 {
+        let mut c: u32 = n;
+        for _ in 0..8 {
+            c = if c & 1 != 0 { 0xedb88320 ^ (c >> 1) } else { c >> 1 };
+        }
+        table.push(c);
+    }
+    table
+}
+
+/// The checksum of PNG and ZIP.
+pub fn crc32(parts: &[&[u8]]) -> u32 {
+    let table = crc_table();
+    let mut crc: u32 = 0xffffffff;
+    for part in parts {
+        for byte in *part {
+            crc = table[((crc ^ *byte as u32) & 255) as usize] ^ (crc >> 8);
+        }
+    }
+    crc ^ 0xffffffff
+}
+
+/// The checksum of a zlib stream.
+pub fn adler32(data: &[u8]) -> u32 {
+    let (mut a, mut b): (u32, u32) = (1, 0);
+    // The sums can't overflow within this many bytes.
+    for part in data.chunks(5000) {
+        for byte in part {
+            a += *byte as u32;
+            b += a;
+        }
+        a %= 65521;
+        b %= 65521;
+    }
+    b << 16 | a
+}
+
+struct Bits {
+    out: Vec<u8>,
+    pending: u64,
+    count: u32,
+}
+
+impl Bits {
+    /// Appends the low bits of a value, lowest first.
+    fn put(&mut self, value: u32, count: u32) {
+        self.pending |= (value as u64) << self.count;
+        self.count += count;
+        while self.count >= 8 {
+            self.out.push((self.pending & 255) as u8);
+            self.pending >>= 8;
+            self.count -= 8;
+        }
+    }
+
+    /// Appends a Huffman code, which goes highest bit first.
+    fn code(&mut self, value: u32, count: u32) {
+        let mut reversed = 0;
+        for i in 0..count {
+            if value >> i & 1 != 0 {
+                reversed |= 1 << (count - 1 - i);
+            }
+        }
+        self.put(reversed, count);
+    }
+
+    /// A literal byte, the end (256) or a length's symbol, in the format's fixed code.
+    fn symbol(&mut self, value: u32) {
+        if value < 144 {
+            self.code(0x30 + value, 8);
+        } else if value < 256 {
+            self.code(0x190 + value - 144, 9);
+        } else if value < 280 {
+            self.code(value - 256, 7);
+        } else {
+            self.code(0xc0 + value - 280, 8);
+        }
+    }
+}
+
+const LENGTHS: [u16; 29] =
+    [3, 4, 5, 6, 7, 8, 9, 10, 11, 13, 15, 17, 19, 23, 27, 31, 35, 43, 51, 59, 67, 83, 99, 115, 131, 163, 195, 227, 258];
+const DISTANCES: [u16; 30] = [
+    1, 2, 3, 4, 5, 7, 9, 13, 17, 25, 33, 49, 65, 97, 129, 193, 257, 385, 513, 769, 1025, 1537, 2049, 3073, 4097, 6145,
+    8193, 12289, 16385, 24577,
+];
+
+/// The last entry that is at most `value`.
+fn slot(table: &[u16], value: usize) -> usize {
+    let mut i = 0;
+    while i + 1 < table.len() && table[i + 1] as usize <= value {
+        i += 1;
+    }
+    i
+}
+
+fn hash(data: &[u8], at: usize) -> usize {
+    let word = data[at] as u32 | (data[at + 1] as u32) << 8 | (data[at + 2] as u32) << 16;
+    (word.wrapping_mul(0x9e3779b1) >> 17) as usize
+}
+
+/// Compresses. It looks back only to the last place with the same three bytes.
+pub fn deflate(data: &[u8]) -> Vec<u8> {
+    let mut bits = Bits { out: Vec::new(), pending: 0, count: 0 };
+    bits.put(1, 1);
+    bits.put(1, 2);
+    let mut seen: Vec<usize> = vec![usize::MAX; 1 << 15];
+    let mut at = 0;
+    while at < data.len() {
+        let mut length = 0;
+        let mut distance = 0;
+        if at + 3 <= data.len() {
+            let slot = hash(data, at);
+            let last = seen[slot];
+            seen[slot] = at;
+            if last != usize::MAX && at - last <= 32768 {
+                let most = (data.len() - at).min(258);
+                while length < most && data[last + length] == data[at + length] {
+                    length += 1;
+                }
+                distance = at - last;
+            }
+        }
+        if length < 4 {
+            bits.symbol(data[at] as u32);
+            at += 1;
+            continue;
+        }
+        let i = slot(&LENGTHS, length);
+        bits.symbol(257 + i as u32);
+        // The longest length is a symbol of its own, with no more bits.
+        let extra = if i < 8 || i == 28 { 0 } else { (i as u32 - 4) / 4 };
+        bits.put((length - LENGTHS[i] as usize) as u32, extra);
+        let j = slot(&DISTANCES, distance);
+        bits.code(j as u32, 5);
+        let extra = if j < 4 { 0 } else { (j as u32 - 2) / 2 };
+        bits.put((distance - DISTANCES[j] as usize) as u32, extra);
+        at += length;
+    }
+    bits.symbol(256);
+    if bits.count > 0 {
+        bits.put(0, 8 - bits.count);
+    }
+    bits.out
+}
+
+/// The same as a zlib stream, which PNG wants.
+pub fn zlib(data: &[u8]) -> Vec<u8> {
+    let mut out = vec![0x78, 0x01];
+    out.append(&mut deflate(data));
+    out.extend_from_slice(&adler32(data).to_be_bytes());
+    out
+}
+
+struct Reader<'a> {
+    data: &'a [u8],
+    at: usize,
+    pending: u64,
+    count: u32,
+}
+
+impl<'a> Reader<'a> {
+    fn fill(&mut self) {
+        while self.count <= 48 && self.at < self.data.len() {
+            self.pending |= (self.data[self.at] as u64) << self.count;
+            self.at += 1;
+            self.count += 8;
+        }
+    }
+
+    fn take(&mut self, count: u32) -> Option<u32> {
+        if count == 0 {
+            return Some(0);
+        }
+        self.fill();
+        if self.count < count {
+            return None;
+        }
+        let value = (self.pending & ((1u64 << count) - 1)) as u32;
+        self.pending >>= count;
+        self.count -= count;
+        Some(value)
+    }
+
+    /// Reads one symbol, one bit at a time after a table for the short codes.
+    fn symbol(&mut self, code: &Code) -> Option<usize> {
+        self.fill();
+        let entry = code.short[(self.pending & (SHORT as u64 - 1)) as usize];
+        if entry != 0 {
+            let length = (entry & 15) as u32;
+            if self.count < length {
+                return None;
+            }
+            self.pending >>= length;
+            self.count -= length;
+            return Some((entry >> 4) as usize);
+        }
+        let (mut value, mut first, mut index) = (0i32, 0i32, 0i32);
+        for length in 1..16 {
+            value |= self.take(1)? as i32;
+            let count = code.counts[length] as i32;
+            if value - count < first {
+                return code.symbols.get((index + value - first) as usize).map(|s| *s as usize);
+            }
+            index += count;
+            first = (first + count) << 1;
+            value <<= 1;
+        }
+        None
+    }
+}
+
+/// How many entries the table of short codes has. A code of up to 9 bits is found at once.
+const SHORT: usize = 512;
+
+/// A Huffman code: how many symbols have each length, and the symbols in the order of their codes.
+struct Code {
+    counts: [u16; 16],
+    symbols: Vec<u16>,
+    /// The symbol and its length, by the next 9 bits. 0 for a longer one.
+    short: Vec<u32>,
+}
+
+impl Code {
+    fn new(lengths: &[u8]) -> Option<Code> {
+        let mut counts = [0u16; 16];
+        for length in lengths {
+            counts[(*length & 15) as usize] += 1;
+        }
+        counts[0] = 0;
+        let mut left: i32 = 1;
+        let mut offsets = [0usize; 16];
+        for i in 1..16 {
+            left = left * 2 - counts[i] as i32;
+            if left < 0 {
+                return None;
+            }
+            offsets[i] = offsets[i - 1] + counts[i - 1] as usize;
+        }
+        let mut symbols = vec![0u16; lengths.len()];
+        for (symbol, length) in lengths.iter().enumerate() {
+            let i = (*length & 15) as usize;
+            if i != 0 {
+                symbols[offsets[i]] = symbol as u16;
+                offsets[i] += 1;
+            }
+        }
+
+        let mut short = vec![0u32; SHORT];
+        let (mut value, mut index) = (0usize, 0usize);
+        for length in 1..10usize {
+            for _ in 0..counts[length] {
+                let mut reversed = 0;
+                for bit in 0..length {
+                    if value >> bit & 1 != 0 {
+                        reversed |= 1 << (length - 1 - bit);
+                    }
+                }
+                let entry = (symbols[index] as u32) << 4 | length as u32;
+                let mut at = reversed;
+                while at < SHORT {
+                    short[at] = entry;
+                    at += 1 << length;
+                }
+                value += 1;
+                index += 1;
+            }
+            value <<= 1;
+        }
+        Some(Code { counts, symbols, short })
+    }
+}
+
+const ORDER: [usize; 19] = [16, 17, 18, 0, 8, 7, 9, 6, 10, 5, 11, 4, 12, 3, 13, 2, 14, 1, 15];
+
+/// The codes that a block brings with it.
+fn read_codes(reader: &mut Reader) -> Option<(Code, Code)> {
+    let literals = reader.take(5)? as usize + 257;
+    let distances = reader.take(5)? as usize + 1;
+    let count = reader.take(4)? as usize + 4;
+    let mut lengths = [0u8; 19];
+    for i in 0..count {
+        lengths[ORDER[i]] = reader.take(3)? as u8;
+    }
+    let code = Code::new(&lengths)?;
+    let mut all: Vec<u8> = Vec::with_capacity(literals + distances);
+    while all.len() < literals + distances {
+        let (value, times) = match reader.symbol(&code)? {
+            16 => (*all.last()?, 3 + reader.take(2)?),
+            17 => (0, 3 + reader.take(3)?),
+            18 => (0, 11 + reader.take(7)?),
+            length => (length as u8, 1),
+        };
+        for _ in 0..times {
+            all.push(value);
+        }
+    }
+    if all.len() > literals + distances {
+        return None;
+    }
+    Some((Code::new(&all[..literals])?, Code::new(&all[literals..])?))
+}
+
+/// Undoes `deflate`, or any other compressor of that format. `None` if the data is bad or gives more than `most` bytes.
+pub fn inflate(data: &[u8], most: usize) -> Option<Vec<u8>> {
+    let mut reader = Reader { data, at: 0, pending: 0, count: 0 };
+    let mut out: Vec<u8> = Vec::new();
+    loop {
+        let is_last = reader.take(1)? == 1;
+        match reader.take(2)? {
+            0 => {
+                let rest = reader.count % 8;
+                reader.take(rest)?;
+                let length = reader.take(16)?;
+                if reader.take(16)? != length ^ 0xffff || out.len() + length as usize > most {
+                    return None;
+                }
+                for _ in 0..length {
+                    out.push(reader.take(8)? as u8);
+                }
+            }
+            1 => {
+                let mut lengths = [8u8; 288];
+                for i in 144..256 {
+                    lengths[i] = 9;
+                }
+                for i in 256..280 {
+                    lengths[i] = 7;
+                }
+                inflate_block(&mut reader, &Code::new(&lengths)?, &Code::new(&[5; 30])?, &mut out, most)?;
+            }
+            2 => {
+                let (literals, distances) = read_codes(&mut reader)?;
+                inflate_block(&mut reader, &literals, &distances, &mut out, most)?;
+            }
+            _ => return None,
+        }
+        if is_last {
+            return Some(out);
+        }
+    }
+}
+
+fn inflate_block(reader: &mut Reader, literals: &Code, distances: &Code, out: &mut Vec<u8>, most: usize) -> Option<()> {
+    loop {
+        let symbol = reader.symbol(literals)?;
+        if symbol == 256 {
+            return Some(());
+        }
+        if symbol < 256 {
+            if out.len() >= most {
+                return None;
+            }
+            out.push(symbol as u8);
+            continue;
+        }
+        let i = symbol - 257;
+        let extra = if i < 8 || i == 28 { 0 } else { (i as u32 - 4) / 4 };
+        let length = *LENGTHS.get(i)? as usize + reader.take(extra)? as usize;
+        let j = reader.symbol(distances)?;
+        let extra = if j < 4 { 0 } else { (j as u32 - 2) / 2 };
+        let distance = *DISTANCES.get(j)? as usize + reader.take(extra)? as usize;
+        if distance > out.len() || out.len() + length > most {
+            return None;
+        }
+        let start = out.len() - distance;
+        for n in 0..length {
+            let byte = out[start + n];
+            out.push(byte);
+        }
+    }
+}
+
+/// Undoes `zlib`. The checksum isn't checked.
+pub fn unzlib(data: &[u8], most: usize) -> Option<Vec<u8>> {
+    if data.len() < 2 || data[0] & 15 != 8 || data[1] & 32 != 0 {
+        return None;
+    }
+    inflate(&data[2..], most)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn sample(seed: u32, length: usize) -> Vec<u8> {
+        let mut seed = seed;
+        let mut data: Vec<u8> = Vec::new();
+        while data.len() < length {
+            seed = seed.wrapping_mul(1664525).wrapping_add(1013904223);
+            if seed >> 28 < 6 && data.len() > 40 {
+                let from = data.len() - 1 - (seed >> 8) as usize % 40;
+                for i in 0..(seed >> 16 & 63) as usize {
+                    let byte = data[from + i % (data.len() - from)];
+                    data.push(byte);
+                }
+            } else {
+                data.push((seed >> 20) as u8);
+            }
+        }
+        data
+    }
+
+    #[test]
+    fn what_is_compressed_comes_back() {
+        for (seed, length) in [(1, 0), (2, 1), (3, 700), (4, 70_000)] {
+            let data = sample(seed, length);
+            assert!(inflate(&deflate(&data), 1 << 20) == Some(data.clone()));
+            assert!(unzlib(&zlib(&data), 1 << 20) == Some(data));
+        }
+    }
+
+    /// Made by Python's zlib, with codes of its own.
+    #[test]
+    fn it_reads_what_others_write() {
+        let data = [
+            0x55, 0x50, 0x59, 0x12, 0x83, 0x20, 0x0c, 0xbd, 0x4a, 0x8e, 0x20, 0xa0, 0xc0, 0x4c, 0x4f, 0xa3, 0x15, 0x95, 0x16, 0xa5,
+            0xd5, 0xba, 0x9e, 0xbe, 0x90, 0x88, 0xd3, 0x7e, 0xf1, 0xc8, 0xf2, 0x96, 0xb8, 0xf2, 0xd8, 0x35, 0x3c, 0xe6, 0xfe, 0x35,
+            0x15, 0xd0, 0xfb, 0xd1, 0x30, 0xf8, 0x74, 0x46, 0x41, 0xed, 0x5b, 0x0d, 0x2e, 0x34, 0x05, 0x56, 0x35, 0xf8, 0x46, 0xc1,
+            0x7b, 0xb6, 0xe6, 0xe3, 0x76, 0x8e, 0x0d, 0x1e, 0xb6, 0xda, 0x49, 0xc6, 0x71, 0x06, 0x7e, 0x31, 0x63, 0x06, 0x6b, 0x67,
+            0x9d, 0xc9, 0xe2, 0xee, 0x35, 0x2b, 0x13, 0x50, 0x49, 0xa4, 0xf1, 0x5b, 0x46, 0x58, 0xc5, 0xdd, 0x1c, 0x2a, 0xbf, 0x99,
+            0xfa, 0x7c, 0x74, 0x1a, 0x2f, 0x82, 0xa0, 0x04, 0x67, 0xc3, 0xb7, 0xbe, 0x09, 0x98, 0xcc, 0x62, 0x06, 0x64, 0xe6, 0x84,
+            0x75, 0xea, 0x31, 0x22, 0x41, 0x69, 0x06, 0xd5, 0xe8, 0xd7, 0x41, 0x9d, 0x41, 0x56, 0x7b, 0x94, 0x63, 0x3d, 0x31, 0xa2,
+            0xe6, 0x3f, 0x6a, 0x92, 0x5c, 0x04, 0x82, 0xfb, 0xf3, 0x52, 0x89, 0x92, 0x39, 0x86, 0x12, 0xd4, 0xc9, 0x29, 0x5b, 0x18,
+            0xd5, 0x54, 0x10, 0xc9, 0x2b, 0xfa, 0xc0, 0x52, 0x41, 0x76, 0x0a, 0x4a, 0xf4, 0x97, 0x36, 0x1e, 0xc7, 0x37, 0x0c, 0xd1,
+            0xa9, 0x2b, 0xc8, 0xa7, 0xa4, 0xf3, 0x22, 0xd6, 0x5f,
+        ];
+        let text = String::from_utf8(inflate(&data, 10_000).unwrap()).unwrap();
+        assert_eq!(text, "lazy8 jumps5 more1 the7 dog8 lazy3 more8 of7 quietly2 lazy2 jugs6 the1 over0 while0 dog7 quietly6 quietly7 jumps5 fox0 jumps7 the4 boxed4 boxed8 quietly5 of6 liquid;3 seven0 dog2 seven8 liquid;1 the4 while1 brown7 more1 wizards1 boxed2 the4 boxed6 fox0 quick6 liquid;5 of4 jugs3 quick4 the1 fox8 quick3 boxed4 dog2 quick5 seven5 jumps6 quietly7 jugs6 of1 jugs4 boxed3 while6 dog8 while8");
+    }
+
+    #[test]
+    fn a_limit_holds() {
+        let data = vec![7u8; 5000];
+        assert!(inflate(&deflate(&data), 4999).is_none());
+        assert!(inflate(&deflate(&data), 5000).is_some());
+    }
+
+    #[test]
+    fn bad_data_gives_nothing_worse_than_none() {
+        let good = deflate(&sample(9, 3000));
+        let mut seed: u32 = 5;
+        for _ in 0..300 {
+            let mut bad = good.clone();
+            for _ in 0..3 {
+                seed = seed.wrapping_mul(1664525).wrapping_add(1013904223);
+                let at = (seed >> 8) as usize % bad.len();
+                bad[at] = (seed & 255) as u8;
+            }
+            let _ = inflate(&bad, 100_000);
+        }
+        for length in 0..60 {
+            let _ = inflate(&good[..length], 100_000);
+        }
+    }
+
+    #[test]
+    fn the_checksums_are_the_usual_ones() {
+        assert_eq!(crc32(&[b"1234", b"56789"]), 0xcbf43926);
+        assert_eq!(adler32(b"Wikipedia"), 0x11e60398);
+    }
+}

@@ -1,5 +1,5 @@
 use super::*;
-use brille::{Cx, El, Env, Key, KeyPress, Mods, Runtime, TextEdit, col};
+use brille::{Cx, El, Env, Key, KeyPress, Mods, Runtime, TextEdit, Tx, col};
 
 struct State {
     is_on: bool,
@@ -68,7 +68,7 @@ fn start() -> Runtime<State> {
     Runtime::new(State::new(), view, (240.0, 640.0), Env { is_dark: false, scale: 1.0 })
 }
 
-fn press(r: &mut Runtime<State>, key: Key) {
+fn press<S>(r: &mut Runtime<S>, key: Key) {
     r.key(KeyPress { key, mods: Mods::NONE });
 }
 
@@ -235,4 +235,60 @@ fn random_input_never_breaks_the_picture() {
             assert!(kept.data() == r.pixels().data(), "after {i} events");
         }
     }
+}
+
+#[derive(Default)]
+struct Files {
+    picker: Option<FilePicker>,
+    chosen: Vec<String>,
+}
+
+fn files(s: &Files, cx: &Cx) -> El<Files> {
+    let picker = s.picker.as_ref().map(|p| {
+        file_picker(cx, "files", p, |s: &mut Files| s.picker.as_mut(), |s: &mut Files, path: &str, _: &mut Tx| {
+            s.chosen.push(path.to_string());
+            s.picker = None;
+        }, |s: &mut Files| s.picker = None)
+    });
+    col().full().maybe(picker)
+}
+
+#[test]
+fn files_are_chosen_and_replaced_only_on_purpose() {
+    let folder = format!("{}/brille-files-{}", std::env::temp_dir().display(), std::process::id());
+    std::fs::create_dir_all(format!("{folder}/inner")).unwrap();
+    for name in ["b.csv", "A.csv", "c.txt", "inner/d.csv"] {
+        std::fs::write(format!("{folder}/{name}"), "x").unwrap();
+    }
+    let mut r = Runtime::new(Files::default(), files, (600.0, 600.0), Env { is_dark: true, scale: 1.0 });
+    r.state.picker = Some(FilePicker::open(&format!("{folder}/"), &[".csv"]));
+    r.touch();
+    r.finish_motion();
+    // Folders first, then by name whatever the case, and only the ending that was asked for.
+    let tree = r.tree();
+    let at = |name: &str| tree.find(&format!("option {name:?}"));
+    assert!(at("inner") < at("A.csv") && at("A.csv") < at("b.csv") && at("inner").is_some() && at("c.txt").is_none(), "{tree}");
+    r.click("files/inner");
+    r.finish_motion();
+    r.click("files/d.csv");
+    assert_eq!(r.state.chosen, vec![format!("{folder}/inner/d.csv")]);
+    assert!(r.state.picker.is_none());
+
+    r.state.picker = Some(FilePicker::save(&format!("{folder}/b.csv"), &[".csv"]));
+    r.touch();
+    r.finish_motion();
+    r.click("files/accept");
+    assert!(r.find_text("Replace").is_some() && r.state.chosen.len() == 1);
+    r.click("files/accept");
+    assert_eq!(r.state.chosen.len(), 2);
+
+    r.state.picker = Some(FilePicker::save(&format!("{folder}/b.csv"), &[".csv"]));
+    r.touch();
+    r.finish_motion();
+    r.click("files/name");
+    r.key(KeyPress { key: Key::Char('a'), mods: Mods::CTRL });
+    r.type_text("new");
+    press(&mut r, Key::Enter);
+    assert_eq!(r.state.chosen.last(), Some(&format!("{folder}/new.csv")));
+    std::fs::remove_dir_all(&folder).unwrap();
 }

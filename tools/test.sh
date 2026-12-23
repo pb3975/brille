@@ -5,7 +5,7 @@
 set -euo pipefail
 cd "$(dirname "$0")/.."
 source tools/toolchain.sh
-[ $# -gt 0 ] || set -- $(grep -rl --include='*.rt' '^ *#\[test\]' crates examples | cut -d/ -f1,2 | sort -u)
+[ $# -gt 0 ] || set -- $(grep -rl --include='*.rt' '^ *#\[test\]' crates examples apps 2>/dev/null | cut -d/ -f1,2 | sort -u)
 
 one() {
   local status=0 output

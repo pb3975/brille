@@ -1,0 +1,72 @@
+# Building an app with Brille
+
+This is for whoever writes an app, a person or an agent. The [README](../README.md) shows what an app looks like. The sources are short and say the rest: [el.rt](../crates/brille/src/el.rt) has every property of an element, [canvas.rt](../crates/brille/src/canvas.rt) the painter, [input.rt](../crates/brille/src/input.rt) what a handler gets, [app.rt](../crates/brille/src/app.rt) the window, [tok.rt](../crates/brille/src/tok.rt) the colors and type, and [the kit](../crates/kit/src) the components. [The monitor](../examples/monitor/src/main.rt) is a small app that is complete.
+
+## A crate
+
+An app is a folder with a `BUILD.bazel` and a `src/main.rt`, like [the gallery](../examples/gallery). Its rule's name is the crate's name, and so an identifier. Every dependency in `deps` is on a line of its own, since `tools/build.sh` reads them too. More modules are more files in `src/`, with `mod name;` in `main.rt`.
+
+| | |
+|---|---|
+| `tools/build.sh apps/NAME` | builds `build/dev/NAME` in about a second, with no proofs |
+| `tools/build.sh --o3 apps/NAME` | the same, optimized, as `build/o3/NAME`. Measure speed with this one |
+| `tools/test.sh apps/NAME` | runs its tests, each in a process of its own |
+
+## The language
+
+A file that starts with `#![dialect(Rust)]` is Rust to read and to write, with most of `std`: collections, strings, files, threads, `Rc`, `RefCell`, iterators and closures. There are no outside crates. Rattle's [reference](https://github.com/anthropics/rattle/blob/main/rattle/docs/REFERENCE.md) has a list of what is missing. If the compiler refuses something that Rust takes, its message says what, and writing it more plainly is nearly always enough.
+
+- **No `unsafe`.** Rattle proves that code without it has no undefined behavior, with nothing for you to write.
+- A panic ends the program, as an index out of range does, or an integer that overflows. Use `get`, `checked_add`, `saturating_sub` or `wrapping_mul` where a value comes from outside.
+- `include_bytes!` and a build script aren't there. Data goes in the source, as in [faces.rt](../crates/paint/src/faces.rt).
+
+## State, view, handlers
+
+The view is a function from the state to elements. It runs again after each event, so it has to be quick, and it can't change the state. Handlers change the state. What a view would compute again each time belongs in the state, worked out when what it depends on changes. Where only the view knows enough, as for a picture at the window's scale, a `RefCell` in the state can keep it.
+
+A handler has to own what it captures, so give it an index or an id rather than a reference. Large data that many places share goes in an `Rc`.
+
+Give a `key` to every element that a test, a script or a person's focus has to find again. A key is used once in a window.
+
+## A canvas
+
+`canvas(cx, "sheet", |p| ..)` is an element that you draw yourself. `p.width` and `p.height` are the room that the layout gave it, so give it `.grow(1.0)`, `.full()` or `.size(w, h)`. All lengths are points from its corner.
+
+- Draw only what can be seen. A sheet of a million rows draws the forty that show.
+- `rect`, `round` and `border` are put on whole pixels, so that lines are sharp. `circle`, `ring`, `line`, `stroke` and `polygon` aren't, so that they move smoothly. Set `p.snaps = false` for boxes that move.
+- What never changes can be drawn once, with `canvas::picture(cx.fonts(), w, h, cx.scale, ground, |p| ..)`, kept as a `Picture`, and shown with `p.image`. That is a copy, and so much quicker than drawing it again.
+- For pixels that you compute, make a `Pixmap::from_pixels(w, h, data)`, each pixel being `0xffRRGGBB`, and show it the same way. Threads can compute the `Vec<u32>`.
+- Children of a canvas go on top of it. That is how to put a text field over a cell, with `.absolute(x, y)`.
+- `.on_pointer` gets every button, with positions from the canvas's corner, the number of clicks and the keys that are held. `.on_wheel` gets the wheel both ways, and Ctrl with it means zoom.
+- A canvas that takes keys needs `.focusable(true)`, and `.autofocus()` if it should have them from the start. If nothing has the focus, keys go to the root's `on_key`.
+
+`cx.size("key")` gives any element's size, and `cx.text_width(font, text)` that of text. A handler that measures text needs fonts in the state: make them with `Rc::new(Fonts::new())`, and give the same ones to `App::fonts`.
+
+## Things that move
+
+For an interface, use `.motion(spring)` and `.enter(..)`, and nothing else. For a game or a simulation, `App::on_frame(|s, dt| ..)` runs before each frame, and gives whether there is more to come. The window draws at most 120 frames a second. A simulation has to give the same result at any rate, so step it by a fixed time, and keep the rest of `dt` for the next frame.
+
+For keys that are held, note them in `on_key` and forget them in `on_key_up`. A held key repeats, so `on_key` comes several times.
+
+## Files
+
+`FilePicker` and `file_picker` in the kit are the dialogs to open and to save. `App::on_close` can ask about unsaved work first. `Tx::title` changes the window's title.
+
+Read files as if they were made to do harm. A bad one gives an error that the person sees, never a panic.
+
+## Seeing and testing it without a window
+
+Every app has `--snap`, `--tree`, `--script`, `--scene` and `--bench`: see `--help`. A script can use canvases with `point KEY X Y` and then `press`, `double`, `menu`, `down` and `up`. `expect TEXT` finds text on a canvas too.
+
+- Give an app a few `scene`s, so that a picture of each state is one command away. **Look at the pictures**, at `--scale 1` and `2`, dark and light, and in a small window.
+- `--snap` waits until nothing moves. For a game, say how long with `--wait 2`.
+- `build/o3/NAME --bench 5` prints how long each frame takes. A frame has 8 ms at 120 a second. Aim for 4 in all.
+- Tests with `#[test]` can test a module by itself, or the whole app with `Runtime`, as in [the kit's tests](../crates/kit/src/tests.rt).
+
+## Looks
+
+- Colors come from `cx.theme`, so that dark and light both work. What has its own colors, as a page or a game does, is the exception.
+- Use the type styles in `tok::type_`, the radii in `tok::radius`, and gaps that are multiples of 4.
+- One main button in a window, and one accent color. Lines and shadows are faint. Text that matters less is `muted`, and not smaller and smaller.
+- Everything that the pointer can do has a key or a visible button, and everything that takes the pointer says so with a cursor or with how it looks under it.
+- Words are short and plain. An error says what happened and what to do.

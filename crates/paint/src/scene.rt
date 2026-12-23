@@ -3,7 +3,7 @@
 use super::color::Color;
 use super::font;
 use super::geometry::{Point, Rect};
-use super::pixmap::Pixmap;
+use super::pixmap::{Picture, Pixmap};
 use super::shapes;
 use super::text::{Font, Fonts, Placed};
 use brille_kernel::span::Bounds;
@@ -67,13 +67,16 @@ pub enum Item {
     Glyphs { font: Font, x: f32, y: f32, glyphs: Vec<Placed>, color: Color },
     Stroke { points: Vec<Point>, width: f32, color: Color },
     Polygon { points: Vec<Point>, fill: Color },
+    /// A picture stretched to `rect`, whose sides are on whole pixels. `smooth` mixes the picture's pixels where it is
+    /// enlarged, and otherwise each stays a square.
+    Image { picture: Picture, rect: Rect, opacity: f32, smooth: bool },
 }
 
 impl Item {
     /// The pixels that it may change, before clipping.
     fn bounds(&self) -> Bounds {
         match self {
-            Item::Box { rect, .. } | Item::Border { rect, .. } => rect.bounds(),
+            Item::Box { rect, .. } | Item::Border { rect, .. } | Item::Image { rect, .. } => rect.bounds(),
             Item::Shadow { rect, blur, .. } => rect.grow((blur / 2.0).max(0.3) * 3.0).bounds(),
             Item::Glyphs { font, x, y, glyphs, .. } => {
                 let end = match glyphs.last() {
@@ -158,7 +161,7 @@ impl Scene {
     }
 
     /// Draws what is within an area, over whatever was there.
-    pub fn draw(&self, target: &mut Pixmap, fonts: &mut Fonts, area: Bounds) {
+    pub fn draw(&self, target: &mut Pixmap, fonts: &Fonts, area: Bounds) {
         target.clear(area, self.ground);
         for entry in &self.entries {
             if entry.bounds.clip(area).is_empty() {
@@ -169,12 +172,12 @@ impl Scene {
         }
     }
 
-    pub fn draw_all(&self, target: &mut Pixmap, fonts: &mut Fonts) {
+    pub fn draw_all(&self, target: &mut Pixmap, fonts: &Fonts) {
         self.draw(target, fonts, target.bounds());
     }
 }
 
-fn draw_item(item: &Item, target: &mut Pixmap, fonts: &mut Fonts, clip: &Clip) {
+fn draw_item(item: &Item, target: &mut Pixmap, fonts: &Fonts, clip: &Clip) {
     match item {
         Item::Box { rect, radius, fill } => shapes::draw_box(target, clip, *rect, *radius, fill),
         Item::Border { rect, radius, width, color } => {
@@ -192,6 +195,9 @@ fn draw_item(item: &Item, target: &mut Pixmap, fonts: &mut Fonts, clip: &Clip) {
                     shapes::draw_bitmap(target, clip, &bitmap, left, baseline, *color, contrast);
                 }
             }
+        }
+        Item::Image { picture, rect, opacity, smooth } => {
+            shapes::draw_image(target, clip, picture.pixels(), *rect, *opacity, *smooth)
         }
         Item::Stroke { points, width, color } => shapes::draw_stroke(target, clip, points, *width, *color),
         Item::Polygon { points, fill } => {

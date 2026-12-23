@@ -1,0 +1,219 @@
+//! Choosing a file to open, or where to save one.
+
+use super::button::{button, icon_button, primary};
+use super::field::input;
+use super::icon::{Icon, icon};
+use super::overlay::dialog;
+use brille::tok::{radius, type_};
+use brille::{Cx, El, Key, KeyPress, TextEdit, Tx, col, row, text};
+use std::fs;
+
+struct Entry {
+    name: String,
+    is_folder: bool,
+}
+
+/// Which folder is shown and what is typed. An app keeps an `Option<FilePicker>`, and shows `file_picker` while it is
+/// `Some`.
+pub struct FilePicker {
+    saves: bool,
+    /// Without the slash at its end, so the root is empty.
+    folder: String,
+    entries: Vec<Entry>,
+    /// Endings such as `.csv`. With none, every file is shown.
+    endings: &'static [&'static str],
+    name: TextEdit,
+    error: Option<String>,
+    /// Whether Save was pressed on a name that exists already.
+    asks: bool,
+}
+
+fn parent(folder: &str) -> &str {
+    folder.rfind('/').map_or("", |at| &folder[..at])
+}
+
+impl FilePicker {
+    fn new(saves: bool, path: &str, endings: &'static [&'static str]) -> FilePicker {
+        let here = || std::env::current_dir().map(|p| p.to_string_lossy().into_owned()).unwrap_or("/".to_string());
+        let full = if path.starts_with('/') { path.to_string() } else { format!("{}/{path}", here().trim_end_matches('/')) };
+        let name = full[parent(&full).len() + 1..].to_string();
+        let mut picker = FilePicker {
+            saves,
+            folder: String::new(),
+            entries: Vec::new(),
+            endings,
+            name: TextEdit::new(if saves { &name } else { "" }),
+            error: None,
+            asks: false,
+        };
+        picker.enter(parent(&full).to_string());
+        picker
+    }
+
+    /// To open a file with one of these endings. It starts in the folder of `path`, or in the current one if that is
+    /// only a name or empty.
+    pub fn open(path: &str, endings: &'static [&'static str]) -> FilePicker {
+        FilePicker::new(false, path, endings)
+    }
+
+    /// To save as `path`, or as another name. The first ending is added to a name that has none of them.
+    pub fn save(path: &str, endings: &'static [&'static str]) -> FilePicker {
+        FilePicker::new(true, path, endings)
+    }
+
+    /// The folder that is shown.
+    pub fn folder(&self) -> &str {
+        if self.folder.is_empty() { "/" } else { &self.folder }
+    }
+
+    fn enter(&mut self, folder: String) {
+        self.asks = false;
+        let shown = if folder.is_empty() { "/" } else { &folder };
+        let found = match fs::read_dir(shown) {
+            Ok(found) => found,
+            Err(e) => {
+                self.error = Some(format!("can't read {shown}: {e}"));
+                return;
+            }
+        };
+        self.error = None;
+        self.entries.clear();
+        for entry in found {
+            let Ok(entry) = entry else {
+                continue;
+            };
+            let name = entry.file_name().to_string_lossy().into_owned();
+            // `metadata` of the path follows a link, so that a link to a folder is one.
+            let is_folder = fs::metadata(format!("{folder}/{name}")).map_or(false, |m| m.is_dir());
+            if !name.starts_with('.') && (is_folder || self.takes(&name)) {
+                self.entries.push(Entry { name, is_folder });
+            }
+        }
+        self.entries.sort_by(|a, b| {
+            b.is_folder.cmp(&a.is_folder).then_with(|| a.name.to_lowercase().cmp(&b.name.to_lowercase()))
+        });
+        self.folder = folder;
+    }
+
+    fn takes(&self, name: &str) -> bool {
+        let name = name.to_lowercase();
+        self.endings.is_empty() || self.endings.iter().any(|ending| name.ends_with(ending))
+    }
+
+    fn pick(&mut self, i: usize) -> Option<String> {
+        let (name, is_folder) = (self.entries.get(i)?.name.clone(), self.entries.get(i)?.is_folder);
+        if is_folder {
+            self.enter(format!("{}/{name}", self.folder));
+            return None;
+        }
+        self.name.set(&name);
+        self.asks = false;
+        if self.saves { None } else { Some(format!("{}/{name}", self.folder)) }
+    }
+
+    /// The path that was typed, if it can be used.
+    fn accept(&mut self) -> Option<String> {
+        let mut name = self.name.text().trim().to_string();
+        if name.is_empty() {
+            return None;
+        }
+        if self.saves && !self.takes(&name) {
+            name.push_str(self.endings.first().copied().unwrap_or(""));
+        }
+        let path = if name.starts_with('/') { name.clone() } else { format!("{}/{name}", self.folder) };
+        match fs::metadata(&path) {
+            Ok(found) if found.is_dir() => {
+                self.enter(path.trim_end_matches('/').to_string());
+                self.name.set("");
+                return None;
+            }
+            Ok(_) if self.saves && !self.asks => {
+                self.asks = true;
+                self.error = Some(format!("{name} exists already. Press Replace to write over it."));
+                return None;
+            }
+            Err(_) if !self.saves => {
+                self.error = Some(format!("there is no {name}"));
+                return None;
+            }
+            _ => {}
+        }
+        Some(path)
+    }
+}
+
+/// The dialog for a `FilePicker`. `find` says where that is, `done` runs with the whole path of the file, and `close`
+/// runs if there is none. After either, the app sets its `FilePicker` to `None`, or a new one if it failed.
+///
+/// Add it to the root of the window, after everything else.
+pub fn file_picker<S: 'static, G, F, C>(cx: &Cx, key: &str, picker: &FilePicker, find: G, done: F, close: C) -> El<S>
+where
+    G: Fn(&mut S) -> Option<&mut FilePicker> + Copy + 'static,
+    F: Fn(&mut S, &str, &mut Tx) + Copy + 'static,
+    C: Fn(&mut S) + Copy + 'static,
+{
+    let t = cx.theme;
+    let rows = picker.entries.iter().enumerate().map(|(i, entry)| {
+        let kind = if entry.is_folder { Icon::Folder } else { Icon::File };
+        row().key(&format!("{key}/{}", entry.name)).role("option").label(&entry.name).h(30.0).px(9.0).gap(9.0).items_center()
+            .radius(radius::SMALL).fill(t.control.fade(0.0)).hover_fill(t.control)
+            .on_press_tx(move |s: &mut S, tx: &mut Tx| {
+                if let Some(path) = find(s).and_then(|p| p.pick(i)) {
+                    done(s, &path, tx);
+                }
+            })
+            .child(row().color(if entry.is_folder { t.accent } else { t.faint }).child(icon(kind, 15.0)))
+            .child(text(&entry.name).font(type_::SMALL).truncate().grow(1.0))
+    });
+    let is_empty = picker.entries.is_empty();
+    let accept = move |s: &mut S, tx: &mut Tx| {
+        if let Some(path) = find(s).and_then(|p| p.accept()) {
+            done(s, &path, tx);
+        }
+    };
+    let up = icon_button(cx, Icon::Up, "Folder above").key(&format!("{key}/up")).disabled(picker.folder.is_empty())
+        .on_press(move |s: &mut S| {
+            if let Some(p) = find(s) {
+                p.enter(parent(&p.folder).to_string());
+            }
+        });
+    // The field always finds a text, since the dialog only shows while there is a picker. The other one is for the
+    // moment between a click that closes it and the next view.
+    let place = row().gap(6.0).items_center().child(up)
+        .child(text(picker.folder()).font(type_::SMALL).color(t.muted).truncate().grow(1.0));
+    let body = col().gap(8.0).child(place)
+        .child(
+            col().key(&format!("{key}/list")).h((cx.height - 330.0).max(90.0).min(300.0)).p(4.0).radius(radius::CONTROL)
+                .fill(t.sunken).border(1.0, t.border).scroll()
+                .maybe(is_empty.then(|| text("Nothing to show here").font(type_::SMALL).color(t.faint).p(8.0)))
+                .children(rows),
+        )
+        .child(
+            input(cx, &format!("{key}/name"), &picker.name, move |s: &mut S| match find(s) {
+                Some(p) => &mut p.name,
+                None => panic!("the file picker is gone"),
+            })
+            .label("File name").placeholder("File name").on_submit(accept)
+            .on_change(move |s: &mut S| {
+                if let Some(p) = find(s) {
+                    p.asks = false;
+                    p.error = None;
+                }
+            }),
+        )
+        .maybe(picker.error.as_ref().map(|e| text(e).font(type_::SMALL).color(t.danger).wrap()));
+    let verb = if picker.asks { "Replace" } else if picker.saves { "Save" } else { "Open" };
+    let actions = vec![
+        button(cx, "Cancel").key(&format!("{key}/cancel")).on_press(move |s: &mut S| close(s)),
+        primary(cx, verb).key(&format!("{key}/accept")).disabled(picker.name.text().trim().is_empty()).on_press_tx(accept),
+    ];
+    let title = if picker.saves { "Save as" } else { "Open" };
+    dialog(cx, key, title, body, actions, close).on_key(move |s: &mut S, press: KeyPress, _: &mut Tx| {
+        // As in a browser.
+        let goes_up = press.key == Key::Up && press.mods.alt;
+        if let (Some(p), true) = (find(s), goes_up) {
+            p.enter(parent(&p.folder).to_string());
+        }
+        goes_up
+    })
+}

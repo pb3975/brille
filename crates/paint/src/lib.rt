@@ -7,6 +7,7 @@
 
 pub mod color;
 pub mod faces;
+pub mod flate;
 pub mod font;
 pub mod geometry;
 pub mod outline;
@@ -18,6 +19,6 @@ pub mod text;
 
 pub use color::{Color, rgb, rgba};
 pub use geometry::{Point, Rect};
-pub use pixmap::Pixmap;
+pub use pixmap::{Picture, Pixmap};
 pub use scene::{Clip, Fill, Item, Scene};
 pub use text::{Font, Fonts};

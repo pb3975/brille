@@ -2,6 +2,7 @@
 
 use super::faces;
 use super::font::{Bitmap, Face};
+use std::cell::RefCell;
 use std::collections::HashMap;
 use std::rc::Rc;
 
@@ -58,13 +59,13 @@ const MOST_GLYPHS: usize = 8192;
 
 pub struct Fonts {
     faces: Vec<Face>,
-    drawn: HashMap<(u8, u16, u32, u8), Option<Rc<Bitmap>>>,
+    drawn: RefCell<HashMap<(u8, u16, u32, u8), Option<Rc<Bitmap>>>>,
 }
 
 impl Fonts {
-    /// With the four fonts that `Font` names.
+    /// With the four fonts that `Font` names. An app can `add` its own, and give them to `App::fonts`.
     pub fn new() -> Fonts {
-        let mut fonts = Fonts { faces: Vec::new(), drawn: HashMap::new() };
+        let mut fonts = Fonts { faces: Vec::new(), drawn: RefCell::new(HashMap::new()) };
         for data in [faces::INTER_REGULAR, faces::INTER_MEDIUM, faces::INTER_SEMIBOLD, faces::JETBRAINS_MONO] {
             fonts.add(data.to_vec());
         }
@@ -231,19 +232,20 @@ impl Fonts {
     }
 
     /// The picture of a glyph whose left edge is at `x`, and the whole pixel to draw it from.
-    pub fn glyph(&mut self, font: Font, glyph: u16, x: f32) -> (i32, Option<Rc<Bitmap>>) {
+    pub fn glyph(&self, font: Font, glyph: u16, x: f32) -> (i32, Option<Rc<Bitmap>>) {
         let steps = (x * SHIFTS).round();
         let whole = (steps / SHIFTS).floor();
         let shift = steps - whole * SHIFTS;
         let key = (font.face, glyph, font.size.to_bits(), shift as u8);
-        if let Some(found) = self.drawn.get(&key) {
+        let mut drawn = self.drawn.borrow_mut();
+        if let Some(found) = drawn.get(&key) {
             return (whole as i32, found.clone());
         }
-        if self.drawn.len() >= MOST_GLYPHS {
-            self.drawn.clear();
+        if drawn.len() >= MOST_GLYPHS {
+            drawn.clear();
         }
         let bitmap = self.face(font).draw(glyph, font.size, shift / SHIFTS).map(Rc::new);
-        self.drawn.insert(key, bitmap.clone());
+        drawn.insert(key, bitmap.clone());
         (whole as i32, bitmap)
     }
 }

@@ -57,6 +57,9 @@ pub struct Node {
     pub can_drag: bool,
     pub can_dismiss: bool,
     pub watches_hover: bool,
+    pub takes_pointer: bool,
+    pub takes_wheel: bool,
+    pub has_menu: bool,
 
     pub frame: Frame,
     /// Of all that is in a box that scrolls.
@@ -93,6 +96,9 @@ impl Node {
             || self.can_press
             || self.can_drag
             || self.watches_hover
+            || self.takes_pointer
+            || self.takes_wheel
+            || self.has_menu
     }
 
     pub fn can_focus(&self) -> bool {
@@ -149,6 +155,9 @@ fn add<S>(
         can_drag: on.drag.is_some() && !is_off,
         can_dismiss: on.dismiss.is_some(),
         watches_hover: on.hover.is_some(),
+        takes_pointer: on.pointer.is_some() && !is_off,
+        takes_wheel: on.wheel.is_some() && !is_off,
+        has_menu: on.menu.is_some() && !is_off,
         frame: Frame::default(),
         content_height: 0,
         lines: Vec::new(),

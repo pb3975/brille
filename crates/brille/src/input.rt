@@ -16,6 +16,12 @@ pub enum Key {
     End,
     PageUp,
     PageDown,
+    Insert,
+    /// F1 to F12.
+    F(u8),
+    /// These two by themselves, for games. Otherwise see `Mods`.
+    LeftShift,
+    RightShift,
 }
 
 impl Key {
@@ -35,8 +41,14 @@ impl Key {
             "End" => Key::End,
             "PageUp" => Key::PageUp,
             "PageDown" => Key::PageDown,
+            "Insert" => Key::Insert,
+            "LeftShift" => Key::LeftShift,
+            "RightShift" => Key::RightShift,
             "Space" => Key::Char(' '),
             _ => {
+                if let Some(number) = name.strip_prefix('F').and_then(|n| n.parse::<u8>().ok()) {
+                    return if number > 0 && number < 13 { Some(Key::F(number)) } else { None };
+                }
                 let mut characters = name.chars();
                 let first = characters.next()?;
                 if characters.next().is_some() {
@@ -95,10 +107,62 @@ pub struct Drag {
 }
 
 #[derive(Clone, Copy, PartialEq, Debug)]
+pub enum Button {
+    Left,
+    Middle,
+    Right,
+}
+
+/// What the pointer did.
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub enum Act {
+    Down,
+    /// It moved with a button down.
+    Move,
+    Up,
+    /// It moved with none down.
+    Hover,
+    Leave,
+}
+
+/// What the pointer does on an element, in points from its corner. While a button is down that may be outside it.
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub struct Pointer {
+    pub act: Act,
+    /// For `Hover` and `Leave` this is `Left`.
+    pub button: Button,
+    pub x: f32,
+    pub y: f32,
+    /// How far it went since the button was pressed.
+    pub dx: f32,
+    pub dy: f32,
+    /// 2 for a double click, and so on.
+    pub clicks: u32,
+    pub mods: Mods,
+}
+
+/// A turn of the wheel, in points, where more shows what is further right or down.
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub struct Wheel {
+    pub dx: f32,
+    pub dy: f32,
+    /// Where the pointer is, from the element's corner.
+    pub x: f32,
+    pub y: f32,
+    pub mods: Mods,
+}
+
+#[derive(Clone, Copy, PartialEq, Debug)]
 pub enum Cursor {
     Arrow,
     Hand,
     Text,
+    Cross,
+    /// Four ways, for what can be moved.
+    Move,
+    /// Left and right, for the edge of a column.
+    ResizeX,
+    ResizeY,
 }
 
 /// What a handler can ask for besides a new state.
@@ -108,6 +172,9 @@ pub struct Tx {
     pub(crate) copied: Option<String>,
     pub(crate) focus: Option<String>,
     pub(crate) dark: Option<bool>,
+    pub(crate) pastes: bool,
+    pub(crate) title: Option<String>,
+    pub(crate) reveal: Option<String>,
 }
 
 impl Tx {
@@ -132,5 +199,20 @@ impl Tx {
 
     pub fn set_dark(&mut self, is_dark: bool) {
         self.dark = Some(is_dark);
+    }
+
+    /// Does what Ctrl+V does, for a button or a menu.
+    pub fn paste(&mut self) {
+        self.pastes = true;
+    }
+
+    /// Changes the window's title.
+    pub fn title(&mut self, title: &str) {
+        self.title = Some(title.to_string());
+    }
+
+    /// Scrolls so that the element with this key can be seen.
+    pub fn reveal(&mut self, key: &str) {
+        self.reveal = Some(key.to_string());
     }
 }

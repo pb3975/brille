@@ -1,5 +1,6 @@
 //! What is kept from one view to the next, and how a tree is shown. None of it depends on the app's type.
 
+use super::canvas::{self, enlarge, intersect, snap};
 use super::input::Cursor;
 use super::layout::lay_out;
 use super::motion::{Shade, Spring, Track};
@@ -9,6 +10,7 @@ use super::tree::{Node, find, is_within, key_id, points};
 use brille_kernel::span::{Bounds, topmost};
 use brille_paint::{Clip, Color, Fill, Font, Fonts, Item, Pixmap, Point, Rect, Scene};
 use std::collections::HashMap;
+use std::rc::Rc;
 
 /// What an element has from one view to the next.
 struct Kept {
@@ -54,7 +56,7 @@ const CLOSE: f32 = 0.02;
 const MARGIN: f32 = 6.0;
 
 pub struct Core {
-    pub fonts: Fonts,
+    pub fonts: Rc<Fonts>,
     pub nodes: Vec<Node>,
     kept: HashMap<u64, Kept>,
     pub width: f32,
@@ -109,21 +111,6 @@ struct Output {
     floating: Vec<(usize, Color)>,
 }
 
-fn intersect(a: Rect, b: Rect) -> Rect {
-    let (x, y) = (a.x.max(b.x), a.y.max(b.y));
-    Rect::new(x, y, (a.right().min(b.right()) - x).max(0.0), (a.bottom().min(b.bottom()) - y).max(0.0))
-}
-
-fn enlarge(rect: Rect, by: f32) -> Rect {
-    Rect::new(rect.x * by, rect.y * by, rect.w * by, rect.h * by)
-}
-
-/// Moves each side to the nearest pixel. Boxes that touch still touch.
-fn snap(rect: Rect) -> Rect {
-    let (x, y) = (rect.x.round(), rect.y.round());
-    Rect::new(x, y, rect.right().round() - x, rect.bottom().round() - y)
-}
-
 /// The text that a field shows, and where a byte of its own text is in that.
 pub fn visible(field: &Field) -> String {
     if field.is_secret { "•".repeat(field.text.chars().count()) } else { field.text.clone() }
@@ -145,10 +132,10 @@ pub fn hidden_at(field: &Field, at: usize) -> usize {
 }
 
 impl Core {
-    pub fn new(width: f32, height: f32, scale: f32, is_dark: bool) -> Core {
+    pub fn new(width: f32, height: f32, scale: f32, is_dark: bool, fonts: Rc<Fonts>) -> Core {
         let theme = theme(is_dark);
         let mut core = Core {
-            fonts: Fonts::new(),
+            fonts,
             nodes: Vec::new(),
             kept: HashMap::new(),
             width,
@@ -469,18 +456,6 @@ impl Core {
         }
     }
 
-    /// Scrolls what is under the pointer, or what is around that if it is at its end.
-    pub fn wheel(&mut self, dy: f32) -> bool {
-        let mut from = self.hot;
-        while let Some(i) = self.above(from, |n| n.style.scroll) {
-            if self.scroll_by(i, dy) {
-                return true;
-            }
-            from = self.nodes[i].parent;
-        }
-        false
-    }
-
     pub fn scroll_by(&mut self, i: usize, dy: f32) -> bool {
         let node = &self.nodes[i];
         let most = (points(node.content_height) - points(node.frame.h)).max(0.0);
@@ -707,6 +682,16 @@ impl Core {
                     out.scene.push(item, clip);
                 }
             }
+            Kind::Canvas(marks) => {
+                let mut clip = clip;
+                clip.bounds = place.bounds().clip(clip.bounds);
+                if radius > 0.5 {
+                    clip.round = Some((place, radius));
+                }
+                for mark in marks {
+                    canvas::push(mark, rect.x, rect.y, scale, opacity, clip, &self.fonts, &mut out.scene);
+                }
+            }
         }
 
         let mut inside = Around { x: rect.x, y: rect.y - kept.scroll.value, opacity, color, is_moving, is_fading, ..around };
@@ -862,7 +847,7 @@ impl Core {
             None => vec![all],
         };
         for area in &areas {
-            self.scene.draw(&mut self.pixels, &mut self.fonts, *area);
+            self.scene.draw(&mut self.pixels, &self.fonts, *area);
         }
         if !areas.is_empty() {
             self.drawn = Some(self.scene.clone());

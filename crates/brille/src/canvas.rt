@@ -1,0 +1,307 @@
+//! A canvas: an element that an app draws itself, for what boxes and text can't make, such as a sheet or a game.
+
+use super::el::{El, canvas_of};
+use super::runtime::Cx;
+use super::style::Align;
+use brille_paint::text::Placed;
+use brille_paint::{Clip, Color, Fill, Font, Fonts, Item, Picture, Pixmap, Point, Rect, Scene};
+use std::rc::Rc;
+
+/// One thing that was drawn, in points from the canvas's corner.
+#[derive(Clone, PartialEq, Debug)]
+pub(crate) enum Paint {
+    Box { rect: Rect, radius: f32, fill: Fill },
+    Border { rect: Rect, radius: f32, width: f32, color: Color },
+    Glow { rect: Rect, radius: f32, blur: f32, color: Color },
+    /// `glyphs` are placed in pixels, and `font` is in points.
+    Text { font: Font, text: String, width: f32, x: f32, top: f32, glyphs: Vec<Placed>, color: Color },
+    Stroke { points: Vec<Point>, width: f32, color: Color },
+    Polygon { points: Vec<Point>, color: Color },
+    Image { picture: Picture, rect: Rect, opacity: f32, smooth: bool },
+}
+
+#[derive(Clone, PartialEq, Debug)]
+pub(crate) struct Mark {
+    pub paint: Paint,
+    pub clip: Option<Rect>,
+    pub snaps: bool,
+}
+
+/// Draws on a canvas. Lengths are in points, from the canvas's top left corner.
+pub struct Painter {
+    pub width: f32,
+    pub height: f32,
+    /// Moves the sides of boxes and borders to whole pixels, so that they are sharp. Turn it off for what moves.
+    pub snaps: bool,
+    scale: f32,
+    fonts: Rc<Fonts>,
+    clip: Option<Rect>,
+    marks: Vec<Mark>,
+}
+
+/// An element that `draw` draws. It gets all of the room that the element had in the last layout, so give it a size
+/// with `size`, `grow` or `full`. When that room changes, the view runs again.
+///
+/// It runs at once, so it can borrow the state. Children go on top of it, and what is outside it is hidden. A
+/// script and `--tree` find its text as they do an element's.
+pub fn canvas<S, F: FnOnce(&mut Painter)>(cx: &Cx, key: &str, draw: F) -> El<S> {
+    let (width, height) = cx.size(key);
+    let mut painter = Painter::new(cx.fonts(), width, height, cx.scale);
+    if width > 0.0 && height > 0.0 {
+        draw(&mut painter);
+    }
+    canvas_of(painter.marks).key(key)
+}
+
+/// Draws into a picture instead of a window: for a file, or to draw once what many frames show.
+pub fn picture<F: FnOnce(&mut Painter)>(
+    fonts: &Rc<Fonts>,
+    width: f32,
+    height: f32,
+    scale: f32,
+    ground: Color,
+    draw: F,
+) -> Pixmap {
+    let mut painter = Painter::new(fonts, width, height, scale);
+    draw(&mut painter);
+    let side = |points: f32| (points * scale).round().max(1.0).min(16384.0) as usize;
+    let mut pixels = Pixmap::new(side(width), side(height), ground);
+    let clip = Clip { bounds: pixels.bounds(), round: None };
+    let mut scene = Scene::new(ground);
+    for mark in &painter.marks {
+        push(mark, 0.0, 0.0, scale, 1.0, clip, fonts, &mut scene);
+    }
+    scene.draw_all(&mut pixels, fonts);
+    pixels
+}
+
+impl Painter {
+    fn new(fonts: &Rc<Fonts>, width: f32, height: f32, scale: f32) -> Painter {
+        Painter { width, height, snaps: true, scale, fonts: fonts.clone(), clip: None, marks: Vec::new() }
+    }
+
+    fn add(&mut self, paint: Paint) {
+        self.marks.push(Mark { paint, clip: self.clip, snaps: self.snaps });
+    }
+
+    /// Pixels for each point.
+    pub fn scale(&self) -> f32 {
+        self.scale
+    }
+
+    pub fn fonts(&self) -> &Fonts {
+        &self.fonts
+    }
+
+    /// Hides what `draw` puts outside a box.
+    pub fn clip<F: FnOnce(&mut Painter)>(&mut self, to: Rect, draw: F) {
+        let before = self.clip;
+        self.clip = Some(match before {
+            Some(outer) => intersect(outer, to),
+            None => to,
+        });
+        draw(self);
+        self.clip = before;
+    }
+
+    pub fn rect(&mut self, rect: Rect, color: Color) {
+        self.fill(rect, 0.0, Fill::Solid(color));
+    }
+
+    /// A box with round corners.
+    pub fn round(&mut self, rect: Rect, radius: f32, color: Color) {
+        self.fill(rect, radius, Fill::Solid(color));
+    }
+
+    /// The same with a gradient.
+    pub fn fill(&mut self, rect: Rect, radius: f32, fill: Fill) {
+        if rect.w > 0.0 && rect.h > 0.0 && !fill.is_clear() {
+            self.add(Paint::Box { rect, radius, fill });
+        }
+    }
+
+    /// A line along the inside of a box's edge.
+    pub fn border(&mut self, rect: Rect, radius: f32, width: f32, color: Color) {
+        self.add(Paint::Border { rect, radius, width, color });
+    }
+
+    /// A soft box, for a light or a shadow. It fades over `blur`, half of that on each side of the edge.
+    pub fn glow(&mut self, rect: Rect, radius: f32, blur: f32, color: Color) {
+        self.add(Paint::Glow { rect, radius, blur, color });
+    }
+
+    /// A disc. It isn't moved to whole pixels, so that it can move smoothly.
+    pub fn circle(&mut self, x: f32, y: f32, radius: f32, color: Color) {
+        self.loose(|p| p.round(Rect::new(x - radius, y - radius, radius * 2.0, radius * 2.0), radius, color));
+    }
+
+    /// The line of a circle, `width` of it inside `radius`.
+    pub fn ring(&mut self, x: f32, y: f32, radius: f32, width: f32, color: Color) {
+        self.loose(|p| p.border(Rect::new(x - radius, y - radius, radius * 2.0, radius * 2.0), radius, width, color));
+    }
+
+    fn loose<F: FnOnce(&mut Painter)>(&mut self, draw: F) {
+        let before = self.snaps;
+        self.snaps = false;
+        draw(self);
+        self.snaps = before;
+    }
+
+    pub fn line(&mut self, from: Point, to: Point, width: f32, color: Color) {
+        self.stroke(vec![from, to], width, color);
+    }
+
+    /// Lines through all of these points, with round ends.
+    pub fn stroke(&mut self, points: Vec<Point>, width: f32, color: Color) {
+        if !points.is_empty() {
+            self.add(Paint::Stroke { points, width, color });
+        }
+    }
+
+    /// The smooth curve that starts toward `b` and arrives from `c`.
+    pub fn curve(&mut self, a: Point, b: Point, c: Point, d: Point, width: f32, color: Color) {
+        let reach = (a.x - b.x).abs() + (a.y - b.y).abs() + (c.x - d.x).abs() + (c.y - d.y).abs() + (b.x - c.x).abs() + (b.y - c.y).abs();
+        let steps = (reach / 8.0).max(6.0).min(60.0) as usize;
+        let mut points = Vec::with_capacity(steps + 1);
+        for i in 0..steps + 1 {
+            let t = i as f32 / steps as f32;
+            let u = 1.0 - t;
+            let (p, q, r, s) = (u * u * u, 3.0 * u * u * t, 3.0 * u * t * t, t * t * t);
+            points.push(Point { x: p * a.x + q * b.x + r * c.x + s * d.x, y: p * a.y + q * b.y + r * c.y + s * d.y });
+        }
+        self.stroke(points, width, color);
+    }
+
+    /// A filled shape with straight sides.
+    pub fn polygon(&mut self, points: Vec<Point>, color: Color) {
+        if points.len() > 2 {
+            self.add(Paint::Polygon { points, color });
+        }
+    }
+
+    /// One line of text from this corner. The top is that of the font's line, so the letters are centered in it. It
+    /// gives the width.
+    pub fn text(&mut self, font: Font, text: &str, x: f32, top: f32, color: Color) -> f32 {
+        let width = self.fonts.width(font, text);
+        if !text.is_empty() {
+            let glyphs = self.fonts.place(font.scale(self.scale), text);
+            self.add(Paint::Text { font, text: text.to_string(), width, x, top, glyphs, color });
+        }
+        width
+    }
+
+    /// One line of text in a box: centered up and down, and shortened with an ellipsis if it is too long.
+    pub fn text_in(&mut self, font: Font, text: &str, rect: Rect, align: Align, color: Color) {
+        let mut width = self.fonts.width(font, text);
+        let short;
+        let mut shown = text;
+        if width > rect.w + 0.05 {
+            short = self.fonts.truncate(font, text, rect.w);
+            shown = &short;
+            width = rect.w;
+        }
+        let x = match align {
+            Align::Start | Align::Stretch => rect.x,
+            Align::Center => rect.x + (rect.w - width) / 2.0,
+            Align::End => rect.right() - width,
+        };
+        self.text(font, shown, x, rect.y + (rect.h - font.line) / 2.0, color);
+    }
+
+    pub fn width_of(&self, font: Font, text: &str) -> f32 {
+        self.fonts.width(font, text)
+    }
+
+    /// A picture stretched to a box.
+    pub fn image(&mut self, picture: &Picture, rect: Rect) {
+        self.image_with(picture, rect, 1.0, true);
+    }
+
+    /// The same with an opacity. If `smooth` is off, enlarged pixels stay square.
+    pub fn image_with(&mut self, picture: &Picture, rect: Rect, opacity: f32, smooth: bool) {
+        self.add(Paint::Image { picture: picture.clone(), rect, opacity, smooth });
+    }
+}
+
+pub(crate) fn intersect(a: Rect, b: Rect) -> Rect {
+    let (x, y) = (a.x.max(b.x), a.y.max(b.y));
+    Rect::new(x, y, (a.right().min(b.right()) - x).max(0.0), (a.bottom().min(b.bottom()) - y).max(0.0))
+}
+
+pub(crate) fn enlarge(rect: Rect, by: f32) -> Rect {
+    Rect::new(rect.x * by, rect.y * by, rect.w * by, rect.h * by)
+}
+
+/// Moves each side to the nearest pixel. Boxes that touch still touch.
+pub(crate) fn snap(rect: Rect) -> Rect {
+    let (x, y) = (rect.x.round(), rect.y.round());
+    Rect::new(x, y, rect.right().round() - x, rect.bottom().round() - y)
+}
+
+/// Adds a mark to a scene, for a canvas whose corner is here in points.
+pub(crate) fn push(mark: &Mark, x: f32, y: f32, scale: f32, opacity: f32, clip: Clip, fonts: &Fonts, scene: &mut Scene) {
+    let mut clip = clip;
+    if let Some(own) = mark.clip {
+        clip.bounds = snap(enlarge(own.offset(x, y), scale)).bounds().clip(clip.bounds);
+        if clip.bounds.is_empty() {
+            return;
+        }
+    }
+    let place = |rect: &Rect| {
+        let large = enlarge(rect.offset(x, y), scale);
+        if mark.snaps { snap(large) } else { large }
+    };
+    // A thin box that has room for no pixel still shows, as a line of a sheet should.
+    let filled = |rect: &Rect| {
+        let mut large = place(rect);
+        if mark.snaps {
+            large.w = large.w.max(1.0);
+            large.h = large.h.max(1.0);
+        }
+        large
+    };
+    let all = |points: &Vec<Point>| -> Vec<Point> {
+        points.iter().map(|p| Point { x: (p.x + x) * scale, y: (p.y + y) * scale }).collect()
+    };
+    let round = |rect: &Rect, radius: f32| radius.min(rect.w / 2.0).min(rect.h / 2.0).max(0.0) * scale;
+    let item = match &mark.paint {
+        Paint::Box { rect, radius, fill } => {
+            Item::Box { rect: filled(rect), radius: round(rect, *radius), fill: fill.fade(opacity) }
+        }
+        Paint::Border { rect, radius, width, color } => {
+            let width = if mark.snaps { (width * scale).round().max(1.0) } else { width * scale };
+            Item::Border { rect: place(rect), radius: round(rect, *radius), width, color: color.fade(opacity) }
+        }
+        Paint::Glow { rect, radius, blur, color } => Item::Shadow {
+            rect: enlarge(rect.offset(x, y), scale),
+            radius: round(rect, *radius),
+            blur: blur * scale,
+            color: color.fade(opacity),
+            hide: None,
+        },
+        Paint::Text { font, x: left, top, glyphs, color, .. } => {
+            if glyphs.is_empty() || color.a == 0 {
+                return;
+            }
+            let large = font.scale(scale);
+            Item::Glyphs {
+                font: large,
+                x: (x + left) * scale,
+                y: (y + top) * scale + fonts.baseline(large),
+                glyphs: glyphs.clone(),
+                color: color.fade(opacity),
+            }
+        }
+        Paint::Stroke { points, width, color } => {
+            Item::Stroke { points: all(points), width: width * scale, color: color.fade(opacity) }
+        }
+        Paint::Polygon { points, color } => Item::Polygon { points: all(points), fill: color.fade(opacity) },
+        Paint::Image { picture, rect, opacity: own, smooth } => Item::Image {
+            picture: picture.clone(),
+            rect: snap(enlarge(rect.offset(x, y), scale)),
+            opacity: opacity * own,
+            smooth: *smooth,
+        },
+    };
+    scene.push(item, clip);
+}

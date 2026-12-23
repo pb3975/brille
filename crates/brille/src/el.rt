@@ -1,7 +1,8 @@
 //! Elements, which a view builds anew each time that it runs.
 
+use super::canvas;
 use super::edit::TextEdit;
-use super::input::{Cursor, Drag, KeyPress, Tx};
+use super::input::{Cursor, Drag, Key, KeyPress, Pointer, Tx, Wheel};
 use super::motion::Spring;
 use super::style::{Align, Axis, Entrance, Field, Justify, Kind, Mark, Position, Shadow, Side, Size, Style};
 use brille_paint::{Color, Fill, Font, Point};
@@ -17,11 +18,30 @@ pub(crate) struct Handlers<S> {
     pub change: Option<Rc<dyn Fn(&mut S)>>,
     pub submit: Option<Rc<dyn Fn(&mut S, &mut Tx)>>,
     pub dismiss: Option<Rc<dyn Fn(&mut S)>>,
+    pub pointer: Option<Rc<dyn Fn(&mut S, Pointer, &mut Tx)>>,
+    pub wheel: Option<Rc<dyn Fn(&mut S, Wheel) -> bool>>,
+    pub menu: Option<Rc<dyn Fn(&mut S, f32, f32)>>,
+    pub key_up: Option<Rc<dyn Fn(&mut S, Key)>>,
+    pub paste: Option<Rc<dyn Fn(&mut S, &str, &mut Tx)>>,
 }
 
 impl<S> Handlers<S> {
     fn new() -> Handlers<S> {
-        Handlers { press: None, drag: None, key: None, hover: None, edit: None, change: None, submit: None, dismiss: None }
+        Handlers {
+            press: None,
+            drag: None,
+            key: None,
+            hover: None,
+            edit: None,
+            change: None,
+            submit: None,
+            dismiss: None,
+            pointer: None,
+            wheel: None,
+            menu: None,
+            key_up: None,
+            paste: None,
+        }
     }
 }
 
@@ -76,6 +96,11 @@ pub fn text_input<S>(edit: &TextEdit) -> El<S> {
 /// Lines and shapes, in a space of this size that is stretched to the element's. Give it a `size`.
 pub fn drawing<S>(width: f32, height: f32) -> El<S> {
     new(Kind::Drawing { width, height, marks: Vec::new() }, Axis::Row)
+}
+
+/// `canvas::canvas` makes these.
+pub(crate) fn canvas_of<S>(marks: Vec<canvas::Mark>) -> El<S> {
+    new(Kind::Canvas(marks), Axis::Row)
 }
 
 impl<S> El<S> {
@@ -552,6 +577,40 @@ impl<S> El<S> {
     /// Runs on Escape, or on a click outside it.
     pub fn on_dismiss<F: Fn(&mut S) + 'static>(mut self, run: F) -> Self {
         self.on.dismiss = Some(Rc::new(run));
+        self
+    }
+
+    /// Runs for all that the pointer does on it, with any button: for a canvas. While a button is down, moves go on
+    /// outside it. An element inside it that takes the click has it instead.
+    pub fn on_pointer<F: Fn(&mut S, Pointer, &mut Tx) + 'static>(mut self, run: F) -> Self {
+        self.on.pointer = Some(Rc::new(run));
+        self
+    }
+
+    /// Runs for the wheel, also sideways, and with the keys that are down, so that it can scroll or zoom. It gives
+    /// whether it used it. If not, what is around it scrolls.
+    pub fn on_wheel<F: Fn(&mut S, Wheel) -> bool + 'static>(mut self, run: F) -> Self {
+        self.on.wheel = Some(Rc::new(run));
+        self
+    }
+
+    /// Runs on a click with the right button, with its place in the window, which is where to show a menu.
+    pub fn on_menu<F: Fn(&mut S, f32, f32) + 'static>(mut self, run: F) -> Self {
+        self.on.menu = Some(Rc::new(run));
+        self
+    }
+
+    /// Runs when a key comes up that went down while it, or something in it, had the focus. For the root it runs for
+    /// every key. If the window loses the focus, all keys come up.
+    pub fn on_key_up<F: Fn(&mut S, Key) + 'static>(mut self, run: F) -> Self {
+        self.on.key_up = Some(Rc::new(run));
+        self
+    }
+
+    /// Runs with the clipboard's text on Ctrl+V, while it or something in it has the focus, but no field has. For
+    /// the root it also runs if nothing has the focus.
+    pub fn on_paste<F: Fn(&mut S, &str, &mut Tx) + 'static>(mut self, run: F) -> Self {
+        self.on.paste = Some(Rc::new(run));
         self
     }
 }

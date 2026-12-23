@@ -1,7 +1,8 @@
 //! Tests of layout, input and drawing together, through the same `Runtime` that a window uses.
 
 use super::*;
-use brille_paint::Pixmap;
+use super::tok::type_;
+use std::rc::Rc;
 
 const ENV: Env = Env { is_dark: true, scale: 1.0 };
 
@@ -389,4 +390,139 @@ fn what_changed_is_all_that_changed() {
     r.invalidate();
     r.render();
     assert!(same_pixels(&kept, r.pixels()));
+}
+
+// ---- Canvases, and what goes with them
+
+#[derive(Default)]
+struct Pad {
+    heard: Vec<String>,
+    frames: u32,
+    seen: std::cell::RefCell<Vec<(f32, f32)>>,
+}
+
+fn pad(s: &Pad, cx: &Cx) -> El<Pad> {
+    let sheet = canvas(cx, "sheet", |p: &mut Painter| {
+        s.seen.borrow_mut().push((p.width, p.height));
+        p.rect(Rect::new(0.0, 0.0, p.width, p.height), rgb(0x102030));
+        p.text(type_::BODY, "Drawn", 10.0, 20.0, Color::WHITE);
+        p.clip(Rect::new(0.0, 0.0, 5.0, 5.0), |p| p.rect(Rect::new(0.0, 0.0, 50.0, 50.0), rgb(0xff0000)));
+        p.circle(60.0, 40.0, 8.0, rgb(0x00ff00));
+    });
+    let sheet = sheet.grow(1.0).focusable(true)
+        .on_pointer(|s: &mut Pad, p: Pointer, _: &mut Tx| {
+            s.heard.push(format!("{:?} {:?} {},{} by {},{} x{}", p.act, p.button, p.x, p.y, p.dx, p.dy, p.clicks))
+        })
+        .on_wheel(|s: &mut Pad, w: Wheel| {
+            s.heard.push(format!("wheel {},{} at {},{} {}", w.dx, w.dy, w.x, w.y, w.mods.ctrl));
+            w.dy < 100.0
+        })
+        .on_paste(|s: &mut Pad, text: &str, _: &mut Tx| s.heard.push(format!("paste {text}")))
+        .on_key_up(|s: &mut Pad, key: Key| s.heard.push(format!("up {key:?}")));
+    col().full().child(row().key("bar").h(40.0).on_menu(|s: &mut Pad, x, y| s.heard.push(format!("menu {x},{y}")))).child(sheet)
+}
+
+/// What the handlers heard since the last call, without moves.
+fn heard(r: &mut Runtime<Pad>) -> Vec<String> {
+    let heard = std::mem::take(&mut r.state.heard);
+    heard.into_iter().filter(|h| !h.starts_with("Hover") && !h.starts_with("Leave")).collect()
+}
+
+#[test]
+fn a_canvas_is_drawn_for_the_size_that_it_has() {
+    let mut r = show(Pad::default(), pad);
+    assert_eq!(r.state.seen.borrow().last().copied(), Some((200.0, 60.0)));
+    r.render();
+    let at = |r: &Runtime<Pad>, x: usize, y: usize| r.pixels().at(x, y);
+    assert!(at(&r, 2, 42) == rgb(0xff0000) && at(&r, 7, 42) == rgb(0x102030) && at(&r, 60, 80) == rgb(0x00ff00));
+    let count = r.state.seen.borrow().len();
+    r.resize(500.0, 200.0, 1.0);
+    r.frame(0.0);
+    assert_eq!(r.state.seen.borrow().last().copied(), Some((500.0, 160.0)));
+    // Once for the old size and once for the new, and no more.
+    assert_eq!(r.state.seen.borrow().len(), count + 2);
+    assert!(r.find_text("Drawn").is_some_and(|(x, y)| x > 10.0 && y == 70.0));
+    assert!(r.tree().contains("text \"Drawn\" 10,60"));
+}
+
+#[test]
+fn a_canvas_hears_every_button_and_goes_on_outside() {
+    let mut r = show(Pad::default(), pad);
+    r.button_down(Button::Middle, 30.0, 50.0);
+    r.pointer_move(20.0, 10.0);
+    // Another button does nothing meanwhile.
+    r.button_down(Button::Left, 20.0, 10.0);
+    r.button_up(Button::Left, 20.0, 10.0);
+    r.button_up(Button::Middle, 20.0, 10.0);
+    assert_eq!(heard(&mut r), vec![
+        "Down Middle 30,10 by 0,0 x1", "Move Middle 20,-30 by -10,-40 x1", "Move Middle 20,-30 by -10,-40 x1",
+        "Move Middle 20,-30 by -10,-40 x1", "Up Middle 20,-30 by -10,-40 x1",
+    ]);
+    r.pointer_down(30.0, 50.0);
+    r.pointer_up(30.0, 50.0);
+    r.pointer_down(31.0, 50.0);
+    r.pointer_up(31.0, 50.0);
+    let clicks: Vec<String> = heard(&mut r).into_iter().filter(|h| h.starts_with("Down")).collect();
+    assert_eq!(clicks, vec!["Down Left 30,10 by 0,0 x1", "Down Left 31,10 by 0,0 x2"]);
+    r.button_down(Button::Right, 5.0, 6.0);
+    assert_eq!(heard(&mut r), vec!["menu 5,6"]);
+}
+
+#[test]
+fn wheel_paste_and_keys_reach_a_canvas() {
+    let mut r = show(Pad::default(), pad);
+    r.pointer_down(30.0, 50.0);
+    r.pointer_up(30.0, 50.0);
+    heard(&mut r);
+    r.set_mods(Mods::CTRL);
+    r.wheel_by(3.0, 4.0);
+    r.paste("text");
+    press(&mut r, Key::Char('Z'));
+    press(&mut r, Key::Char('Z'));
+    press(&mut r, Key::LeftShift);
+    r.key_up(Key::Char('Z'));
+    r.key_up(Key::Char('Z'));
+    r.release_keys();
+    assert_eq!(heard(&mut r), vec!["wheel 3,4 at 30,10 true", "paste text", "up Char('Z')", "up LeftShift"]);
+}
+
+#[test]
+fn frames_run_until_nothing_moves_and_an_event_wakes_them() {
+    let mut r = show(Pad::default(), pad);
+    r.on_frame(|s: &mut Pad, _| {
+        s.frames += 1;
+        s.frames % 5 != 0
+    });
+    for _ in 0..20 {
+        r.frame(0.01);
+    }
+    assert_eq!(r.state.frames, 5);
+    assert!(!r.frame(0.0).is_moving);
+    press(&mut r, Key::Char('a'));
+    r.touch();
+    assert!(r.frame(0.0).is_moving);
+    for _ in 0..20 {
+        r.frame(0.01);
+    }
+    assert_eq!(r.state.frames, 10);
+}
+
+#[test]
+fn a_picture_is_the_same_as_the_canvas() {
+    let fonts = Rc::new(Fonts::new());
+    let draw = |p: &mut Painter| {
+        p.round(Rect::new(3.0, 3.0, 30.0, 14.0), 4.0, rgb(0x3366cc));
+        p.text(type_::BODY, "Ag", 5.0, 0.0, Color::WHITE);
+    };
+    let picture = canvas::picture(&fonts, 40.0, 20.0, 2.0, Color::BLACK, draw);
+    assert_eq!((picture.width(), picture.height()), (80, 40));
+    let mut r = Runtime::with_fonts((), |_: &(), cx: &Cx| {
+        canvas(cx, "all", |p: &mut Painter| {
+            p.rect(Rect::new(0.0, 0.0, 40.0, 20.0), Color::BLACK);
+            p.round(Rect::new(3.0, 3.0, 30.0, 14.0), 4.0, rgb(0x3366cc));
+            p.text(type_::BODY, "Ag", 5.0, 0.0, Color::WHITE);
+        }).full()
+    }, (40.0, 20.0), Env { is_dark: true, scale: 2.0 }, fonts);
+    r.render();
+    assert!(same_pixels(&picture, r.pixels()));
 }

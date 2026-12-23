@@ -3,7 +3,10 @@
 use super::el::El;
 use super::headless;
 use super::runtime::Cx;
+use super::input::Tx;
 use super::x11;
+use brille_paint::Fonts;
+use std::rc::Rc;
 
 /// A state to start in, by name, so that a picture can be taken of it.
 pub struct Scene<S> {
@@ -27,6 +30,9 @@ pub struct App<S> {
     pub(crate) scenes: Vec<Scene<S>>,
     pub(crate) timer: Option<Timer<S>>,
     pub(crate) is_dark: bool,
+    pub(crate) fonts: Option<Rc<Fonts>>,
+    pub(crate) on_frame: Option<fn(&mut S, f32) -> bool>,
+    pub(crate) on_close: Option<fn(&mut S, &mut Tx) -> bool>,
 }
 
 impl<S> App<S> {
@@ -41,6 +47,9 @@ impl<S> App<S> {
             scenes: Vec::new(),
             timer: None,
             is_dark: true,
+            fonts: None,
+            on_frame: None,
+            on_close: None,
         }
     }
 
@@ -65,6 +74,27 @@ impl<S> App<S> {
     /// Runs this every so many seconds, and then the view.
     pub fn every(mut self, seconds: f32, run: fn(&mut S)) -> Self {
         self.timer = Some(Timer { every: seconds, run });
+        self
+    }
+
+    /// Fonts of its own, made with `Fonts::new` and `Fonts::add`. The state can keep the same ones, to measure text in
+    /// a handler.
+    pub fn fonts(mut self, fonts: Rc<Fonts>) -> Self {
+        self.fonts = Some(fonts);
+        self
+    }
+
+    /// Runs this before each frame, with the seconds since the last one, for a game or a simulation. It gives whether
+    /// anything still moves. Once it doesn't, the app sleeps, and the next event wakes it.
+    pub fn on_frame(mut self, run: fn(&mut S, f32) -> bool) -> Self {
+        self.on_frame = Some(run);
+        self
+    }
+
+    /// Runs this when the window is about to be closed, and closes it only if this gives true. To ask about unsaved
+    /// work, give false, show a dialog, and call `Tx::quit` from that.
+    pub fn on_close(mut self, run: fn(&mut S, &mut Tx) -> bool) -> Self {
+        self.on_close = Some(run);
         self
     }
 

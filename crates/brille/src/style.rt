@@ -1,5 +1,6 @@
 //! What an element looks like and how it is laid out, apart from what it does.
 
+use super::canvas;
 use super::input::Cursor;
 use super::motion::Spring;
 use brille_paint::{Color, Fill, Font, Point};
@@ -86,17 +87,19 @@ pub struct Field {
 }
 
 #[derive(Clone, PartialEq, Debug)]
-pub enum Kind {
+pub(crate) enum Kind {
     Box,
     Text(String),
     Field(Field),
     /// Marks in a space of this size, which is stretched to the element's.
     Drawing { width: f32, height: f32, marks: Vec<Mark> },
+    /// What an app drew itself, in points.
+    Canvas(Vec<canvas::Mark>),
 }
 
 #[derive(Clone, PartialEq, Debug)]
 pub struct Style {
-    pub kind: Kind,
+    pub(crate) kind: Kind,
     pub key: Option<String>,
 
     pub axis: Axis,
@@ -151,7 +154,7 @@ pub struct Style {
 }
 
 impl Style {
-    pub fn new(kind: Kind, axis: Axis) -> Style {
+    pub(crate) fn new(kind: Kind, axis: Axis) -> Style {
         Style {
             kind,
             key: None,

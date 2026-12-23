@@ -109,6 +109,7 @@ impl<'a> Layout<'a> {
         match &style.kind {
             Kind::Box => self.flex(i, w, h, room, false),
             Kind::Drawing { width, height, .. } => (units(*width) + across, units(*height) + down),
+            Kind::Canvas(_) => (across, down),
             Kind::Field(_) => (units(FIELD_WIDTH) + across, units(style.font.line) + down),
             Kind::Text(text) => {
                 let natural = units_up(self.fonts.width(style.font, text));
@@ -141,7 +142,7 @@ impl<'a> Layout<'a> {
         if let Kind::Text(text) = &style.kind {
             let room = if style.wrap { points(w - units(style.pad[0]) - units(style.pad[2])) } else { f32::MAX };
             node.lines = self.fonts.wrap(style.font, text, room);
-        } else if let Kind::Box = &style.kind {
+        } else if let Kind::Box | Kind::Canvas(_) = &style.kind {
             self.flex(i, Some(w), Some(h), None, true);
             self.place_absolute(i, w, h);
         }

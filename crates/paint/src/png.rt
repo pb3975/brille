@@ -1,9 +1,11 @@
-//! Writes PNG files.
+//! Writes and reads PNG files.
 //!
 //! Each row is stored as its difference from the one above, since most of an interface repeats downward. What is
 //! left is mostly zeros, which a simple compressor handles well.
 
-use super::pixmap::Pixmap;
+use super::color::Color;
+use super::flate;
+use super::pixmap::{Pixmap, mix};
 
 pub fn encode(image: &Pixmap) -> Vec<u8> {
     let (width, height) = (image.width(), image.height());
@@ -12,7 +14,7 @@ pub fn encode(image: &Pixmap) -> Vec<u8> {
         raw.push(if y == 0 { 0 } else { 2 });
         for x in 0..width {
             let c = image.at(x, y);
-            let above = if y == 0 { super::color::Color::CLEAR } else { image.at(x, y - 1) };
+            let above = if y == 0 { Color::CLEAR } else { image.at(x, y - 1) };
             raw.push(c.r.wrapping_sub(above.r));
             raw.push(c.g.wrapping_sub(above.g));
             raw.push(c.b.wrapping_sub(above.b));
@@ -26,158 +28,154 @@ pub fn encode(image: &Pixmap) -> Vec<u8> {
     header.extend_from_slice(&[8, 2, 0, 0, 0]);
 
     let mut file = vec![0x89, b'P', b'N', b'G', b'\r', b'\n', 0x1a, b'\n'];
-    let table = crc_table();
-    chunk(&mut file, &table, b"IHDR", &header);
-    chunk(&mut file, &table, b"IDAT", &compress(&raw));
-    chunk(&mut file, &table, b"IEND", &[]);
+    chunk(&mut file, b"IHDR", &header);
+    chunk(&mut file, b"IDAT", &flate::zlib(&raw));
+    chunk(&mut file, b"IEND", &[]);
     file
 }
 
-fn crc_table() -> Vec<u32> {
-    let mut table = Vec::with_capacity(256);
-    for n in 0..256 {
-        let mut c: u32 = n;
-        for _ in 0..8 {
-            c = if c & 1 != 0 { 0xedb88320 ^ (c >> 1) } else { c >> 1 };
-        }
-        table.push(c);
-    }
-    table
-}
-
-fn chunk(file: &mut Vec<u8>, table: &[u32], kind: &[u8; 4], data: &[u8]) {
+fn chunk(file: &mut Vec<u8>, kind: &[u8; 4], data: &[u8]) {
     file.extend_from_slice(&(data.len() as u32).to_be_bytes());
-    let start = file.len();
     file.extend_from_slice(kind);
     file.extend_from_slice(data);
-    let mut crc: u32 = 0xffffffff;
-    for byte in &file[start..] {
-        crc = table[((crc ^ *byte as u32) & 255) as usize] ^ (crc >> 8);
-    }
-    file.extend_from_slice(&(crc ^ 0xffffffff).to_be_bytes());
+    file.extend_from_slice(&flate::crc32(&[&kind[..], data]).to_be_bytes());
 }
 
-fn checksum(data: &[u8]) -> u32 {
-    let (mut a, mut b): (u32, u32) = (1, 0);
-    // The sums can't overflow within this many bytes.
-    for part in data.chunks(5000) {
-        for byte in part {
-            a += *byte as u32;
-            b += a;
+/// The most pixels of a picture that `decode` reads.
+const MOST_PIXELS: usize = 1 << 26;
+
+fn long(data: &[u8], at: usize) -> Option<usize> {
+    let b = data.get(at..at + 4)?;
+    Some((b[0] as usize) << 24 | (b[1] as usize) << 16 | (b[2] as usize) << 8 | b[3] as usize)
+}
+
+/// Reads a PNG, and puts it on `ground` where it is see-through. `None` if it is damaged, or interlaced.
+pub fn decode(file: &[u8], ground: Color) -> Option<Pixmap> {
+    if file.get(..8)? != [0x89, b'P', b'N', b'G', b'\r', b'\n', 0x1a, b'\n'] {
+        return None;
+    }
+    let (width, height) = (long(file, 16)?, long(file, 20)?);
+    let (depth, kind) = (*file.get(24)? as usize, *file.get(25)?);
+    let is_interlaced = *file.get(28)? != 0;
+    if width == 0 || height == 0 || width > MOST_PIXELS || height > MOST_PIXELS || width * height > MOST_PIXELS || is_interlaced {
+        return None;
+    }
+    let channels = match (kind, depth) {
+        (0, 1 | 2 | 4 | 8 | 16) => 1,
+        (3, 1 | 2 | 4 | 8) => 1,
+        (2, 8 | 16) => 3,
+        (4, 8 | 16) => 2,
+        (6, 8 | 16) => 4,
+        _ => return None,
+    };
+
+    let (mut palette, mut clear, mut packed): (&[u8], &[u8], Vec<u8>) = (&[], &[], Vec::new());
+    let mut at = 8;
+    while let Some(length) = long(file, at) {
+        let data = file.get(at + 8..(at + 8).checked_add(length)?)?;
+        match &file[at + 4..at + 8] {
+            b"PLTE" => palette = data,
+            b"tRNS" => clear = data,
+            b"IDAT" => packed.extend_from_slice(data),
+            b"IEND" => break,
+            _ => {}
         }
-        a %= 65521;
-        b %= 65521;
-    }
-    b << 16 | a
-}
-
-struct Bits {
-    out: Vec<u8>,
-    pending: u64,
-    count: u32,
-}
-
-impl Bits {
-    /// Appends the low bits of a value, lowest first.
-    fn put(&mut self, value: u32, count: u32) {
-        self.pending |= (value as u64) << self.count;
-        self.count += count;
-        while self.count >= 8 {
-            self.out.push((self.pending & 255) as u8);
-            self.pending >>= 8;
-            self.count -= 8;
-        }
+        at += length + 12;
     }
 
-    /// Appends a Huffman code, which goes highest bit first.
-    fn code(&mut self, value: u32, count: u32) {
-        let mut reversed = 0;
-        for i in 0..count {
-            if value >> i & 1 != 0 {
-                reversed |= 1 << (count - 1 - i);
-            }
-        }
-        self.put(reversed, count);
+    let across = (width * channels * depth + 7) / 8;
+    let back = (channels * depth / 8).max(1);
+    let mut raw = flate::unzlib(&packed, (across + 1) * height)?;
+    if raw.len() != (across + 1) * height {
+        return None;
     }
-
-    /// A literal byte, the end (256) or a length's symbol, in the format's fixed code.
-    fn symbol(&mut self, value: u32) {
-        if value < 144 {
-            self.code(0x30 + value, 8);
-        } else if value < 256 {
-            self.code(0x190 + value - 144, 9);
-        } else if value < 280 {
-            self.code(value - 256, 7);
-        } else {
-            self.code(0xc0 + value - 280, 8);
-        }
-    }
-}
-
-const LENGTHS: [u16; 29] =
-    [3, 4, 5, 6, 7, 8, 9, 10, 11, 13, 15, 17, 19, 23, 27, 31, 35, 43, 51, 59, 67, 83, 99, 115, 131, 163, 195, 227, 258];
-const DISTANCES: [u16; 30] = [
-    1, 2, 3, 4, 5, 7, 9, 13, 17, 25, 33, 49, 65, 97, 129, 193, 257, 385, 513, 769, 1025, 1537, 2049, 3073, 4097, 6145,
-    8193, 12289, 16385, 24577,
-];
-
-/// The last entry that is at most `value`.
-fn slot(table: &[u16], value: usize) -> usize {
-    let mut i = 0;
-    while i + 1 < table.len() && table[i + 1] as usize <= value {
-        i += 1;
-    }
-    i
-}
-
-fn hash(data: &[u8], at: usize) -> usize {
-    let word = data[at] as u32 | (data[at + 1] as u32) << 8 | (data[at + 2] as u32) << 16;
-    (word.wrapping_mul(0x9e3779b1) >> 17) as usize
-}
-
-/// One zlib stream. It looks back only to the last place with the same three bytes.
-fn compress(data: &[u8]) -> Vec<u8> {
-    let mut bits = Bits { out: vec![0x78, 0x01], pending: 0, count: 0 };
-    bits.put(1, 1);
-    bits.put(1, 2);
-    let mut seen: Vec<usize> = vec![usize::MAX; 1 << 15];
-    let mut at = 0;
-    while at < data.len() {
-        let mut length = 0;
-        let mut distance = 0;
-        if at + 3 <= data.len() {
-            let slot = hash(data, at);
-            let last = seen[slot];
-            seen[slot] = at;
-            if last != usize::MAX && at - last <= 32768 {
-                let most = (data.len() - at).min(258);
-                while length < most && data[last + length] == data[at + length] {
-                    length += 1;
+    let mut pixels: Vec<u32> = Vec::with_capacity(width * height);
+    let mut above = vec![0u8; across];
+    for y in 0..height {
+        let start = y * (across + 1);
+        let filter = raw[start];
+        let row = &mut raw[start + 1..start + 1 + across];
+        undo_filter(filter, row, &above, back)?;
+        for x in 0..width {
+            let sample = |channel: usize| -> u8 {
+                let i = x * channels + channel;
+                match depth {
+                    8 => row[i],
+                    16 => row[i * 2],
+                    _ => row[i * depth / 8] >> (8 - depth - i * depth % 8) & ((1u32 << depth) - 1) as u8,
                 }
-                distance = at - last;
+            };
+            let color = match kind {
+                3 => {
+                    let i = sample(0) as usize;
+                    let c = palette.get(i * 3..i * 3 + 3)?;
+                    Color { r: c[0], g: c[1], b: c[2], a: clear.get(i).copied().unwrap_or(255) }
+                }
+                0 | 4 => {
+                    let most = if depth < 8 { (1u32 << depth) - 1 } else { 255 };
+                    let v = (sample(0) as u32 * 255 / most) as u8;
+                    Color { r: v, g: v, b: v, a: if kind == 4 { sample(1) } else { 255 } }
+                }
+                _ => Color { r: sample(0), g: sample(1), b: sample(2), a: if kind == 6 { sample(3) } else { 255 } },
+            };
+            pixels.push(mix(ground.pack(), color, 255));
+        }
+        above.copy_from_slice(row);
+    }
+    Pixmap::from_pixels(width, height, pixels)
+}
+
+/// Adds back what each byte of a row was stored as a difference from.
+fn undo_filter(filter: u8, row: &mut [u8], above: &[u8], back: usize) -> Option<()> {
+    for i in 0..row.len() {
+        let left = if i >= back { row[i - back] } else { 0 };
+        let up = above[i];
+        let add = match filter {
+            0 => 0,
+            1 => left,
+            2 => up,
+            3 => ((left as u32 + up as u32) / 2) as u8,
+            4 => {
+                let corner = if i >= back { above[i - back] } else { 0 };
+                let guess = left as i32 + up as i32 - corner as i32;
+                let (a, b, c) = ((guess - left as i32).abs(), (guess - up as i32).abs(), (guess - corner as i32).abs());
+                if a <= b && a <= c { left } else if b <= c { up } else { corner }
+            }
+            _ => return None,
+        };
+        row[i] = row[i].wrapping_add(add);
+    }
+    Some(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_picture_comes_back() {
+        let mut image = Pixmap::new(37, 11, Color::WHITE);
+        for y in 0..11 {
+            for x in 0..37 {
+                image.row_mut(y)[x] = 0xff000000 | (x as u32 * 6) << 16 | (y as u32 * 20) << 8 | (x ^ y) as u32;
             }
         }
-        if length < 4 {
-            bits.symbol(data[at] as u32);
-            at += 1;
-            continue;
+        assert!(decode(&encode(&image), Color::BLACK) == Some(image));
+    }
+
+    #[test]
+    fn damage_gives_none_or_some_picture() {
+        let good = encode(&Pixmap::new(20, 20, Color::WHITE));
+        let mut seed: u32 = 3;
+        for _ in 0..200 {
+            let mut bad = good.clone();
+            seed = seed.wrapping_mul(1664525).wrapping_add(1013904223);
+            let at = (seed >> 8) as usize % bad.len();
+            bad[at] = (seed & 255) as u8;
+            let _ = decode(&bad, Color::BLACK);
         }
-        let i = slot(&LENGTHS, length);
-        bits.symbol(257 + i as u32);
-        // The longest length is a symbol of its own, with no more bits.
-        let extra = if i < 8 || i == 28 { 0 } else { (i as u32 - 4) / 4 };
-        bits.put((length - LENGTHS[i] as usize) as u32, extra);
-        let j = slot(&DISTANCES, distance);
-        bits.code(j as u32, 5);
-        let extra = if j < 4 { 0 } else { (j as u32 - 2) / 2 };
-        bits.put((distance - DISTANCES[j] as usize) as u32, extra);
-        at += length;
+        for length in 0..good.len() {
+            let _ = decode(&good[..length], Color::BLACK);
+        }
     }
-    bits.symbol(256);
-    if bits.count > 0 {
-        bits.put(0, 8 - bits.count);
-    }
-    let mut out = bits.out;
-    out.extend_from_slice(&checksum(data).to_be_bytes());
-    out
 }

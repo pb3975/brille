@@ -336,6 +336,75 @@ pub fn draw_bitmap(target: &mut Pixmap, clip: &Clip, bitmap: &Bitmap, x: i32, y:
     }
 }
 
+/// The mean of a few of the picture's pixels, each given with its weight. The weights add up to 256.
+fn average(picture: &Pixmap, samples: &[(usize, usize, u32)]) -> Color {
+    let (mut r, mut g, mut b) = (0u32, 0u32, 0u32);
+    for (x, y, weight) in samples {
+        let c = picture.at(*x, *y);
+        r += c.r as u32 * weight;
+        g += c.g as u32 * weight;
+        b += c.b as u32 * weight;
+    }
+    Color { r: (r >> 8).min(255) as u8, g: (g >> 8).min(255) as u8, b: (b >> 8).min(255) as u8, a: 255 }
+}
+
+/// A picture stretched to a box, whose sides are rounded to whole pixels.
+pub fn draw_image(target: &mut Pixmap, clip: &Clip, picture: &Pixmap, rect: Rect, opacity: f32, smooth: bool) {
+    let (left, top) = (rect.x.round(), rect.y.round());
+    let (across, down) = (rect.right().round() - left, rect.bottom().round() - top);
+    let area = Rect::new(left, top, across, down).bounds().clip(clip.bounds).clip(target.bounds());
+    let (width, height) = (picture.width(), picture.height());
+    if area.is_empty() || width == 0 || height == 0 {
+        return;
+    }
+    let corners = corners(clip);
+    let alpha = to_byte(opacity.max(0.0).min(1.0));
+    let is_plain = alpha == 255 && corners.is_none();
+    if is_plain && across == width as f32 && down == height as f32 {
+        let from = (area.x.from - left as i32) as usize;
+        let count = (area.x.to - area.x.from) as usize;
+        for y in area.y.from..area.y.to {
+            let row = &picture.row((y - top as i32) as usize)[from..from + count];
+            target.row_mut(y as usize)[area.x.from as usize..area.x.to as usize].copy_from_slice(row);
+        }
+        return;
+    }
+
+    let (step_x, step_y) = (width as f32 / across, height as f32 / down);
+    let is_smaller = step_x > 1.0 || step_y > 1.0;
+    let (last_x, last_y) = (width - 1, height - 1);
+    for y in area.y.from..area.y.to {
+        let v = ((y as f32 - top) + 0.5) * step_y;
+        let row = target.row_mut(y as usize);
+        let nearest_row = picture.row((v as usize).min(last_y));
+        for x in area.x.from..area.x.to {
+            let u = ((x as f32 - left) + 0.5) * step_x;
+            let packed = if is_smaller {
+                // Four places within what the pixel covers, so that thin lines don't vanish.
+                let (a, b) = ((u - step_x * 0.25).max(0.0) as usize, (u + step_x * 0.25) as usize);
+                let (c, d) = ((v - step_y * 0.25).max(0.0) as usize, (v + step_y * 0.25) as usize);
+                let (a, b, c, d) = (a.min(last_x), b.min(last_x), c.min(last_y), d.min(last_y));
+                average(picture, &[(a, c, 64), (b, c, 64), (a, d, 64), (b, d, 64)]).pack()
+            } else if smooth {
+                let (fx, fy) = ((u - 0.5).max(0.0), (v - 0.5).max(0.0));
+                let (a, c) = ((fx as usize).min(last_x), (fy as usize).min(last_y));
+                let (b, d) = ((a + 1).min(last_x), (c + 1).min(last_y));
+                let (p, q) = (((fx - a as f32) * 16.0) as u32, ((fy - c as f32) * 16.0) as u32);
+                let (p, q) = (p.min(16), q.min(16));
+                let samples = [(a, c, (16 - p) * (16 - q)), (b, c, p * (16 - q)), (a, d, (16 - p) * q), (b, d, p * q)];
+                average(picture, &samples).pack()
+            } else {
+                nearest_row[(u as usize).min(last_x)]
+            };
+            if is_plain {
+                row[x as usize] = packed;
+            } else {
+                mix_at(row, x, y as f32 + 0.5, Color::unpack(packed), opacity.max(0.0).min(1.0), &corners);
+            }
+        }
+    }
+}
+
 /// Mixing in sRGB makes dark text on a light ground look thin. This says how much to thicken its edges.
 pub fn text_contrast(color: Color) -> f32 {
     (0.75 - color.lightness()).max(0.0) * 0.6
@@ -343,6 +412,23 @@ pub fn text_contrast(color: Color) -> f32 {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn a_picture_is_copied_enlarged_and_made_smaller() {
+        let clip = Clip { bounds: Bounds::new(0, 0, 8, 8), round: None };
+        let mut picture = Pixmap::new(2, 2, Color::BLACK);
+        picture.row_mut(0)[1] = Color::WHITE.pack();
+        let mut target = Pixmap::new(8, 8, Color::BLACK);
+        draw_image(&mut target, &clip, &picture, Rect::new(3.0, 3.0, 2.0, 2.0), 1.0, true);
+        assert!(target.at(4, 3) == Color::WHITE && target.at(3, 3) == Color::BLACK && target.at(5, 3) == Color::BLACK);
+        draw_image(&mut target, &clip, &picture, Rect::new(0.0, 0.0, 8.0, 8.0), 1.0, false);
+        assert!(target.at(7, 0) == Color::WHITE && target.at(4, 3) == Color::WHITE && target.at(3, 3) == Color::BLACK);
+        draw_image(&mut target, &clip, &picture, Rect::new(0.0, 0.0, 1.0, 1.0), 1.0, true);
+        assert!(target.at(0, 0).r == 63);
+        // Outside, and with no size.
+        draw_image(&mut target, &clip, &picture, Rect::new(-50.0, 2.0, 9.0, 9.0), 0.5, true);
+        draw_image(&mut target, &clip, &picture, Rect::new(2.0, 2.0, 0.0, 0.0), 0.5, true);
+    }
+
     use super::super::color::rgb;
     use super::*;
 

@@ -4,6 +4,7 @@ use super::color::Color;
 use brille_kernel::blend::blend;
 use brille_kernel::pixels;
 use brille_kernel::span::Bounds;
+use std::rc::Rc;
 
 /// Each pixel is `0xffRRGGBB`, and rows follow each other with no gap.
 #[derive(Clone, PartialEq)]
@@ -18,6 +19,11 @@ impl Pixmap {
         Pixmap { width, height, data: vec![color.pack(); width * height] }
     }
 
+    /// `None` if there aren't as many pixels as the size says. Each has to have 0xff in its top byte.
+    pub fn from_pixels(width: usize, height: usize, data: Vec<u32>) -> Option<Pixmap> {
+        if width.checked_mul(height) == Some(data.len()) { Some(Pixmap { width, height, data }) } else { None }
+    }
+
     pub fn width(&self) -> usize {
         self.width
     }
@@ -28,6 +34,10 @@ impl Pixmap {
 
     pub fn data(&self) -> &[u32] {
         &self.data
+    }
+
+    pub fn data_mut(&mut self) -> &mut [u32] {
+        &mut self.data
     }
 
     pub fn bounds(&self) -> Bounds {
@@ -87,5 +97,36 @@ pub fn fill(row: &mut [u32], from: i32, to: i32, color: Color) {
         for pixel in &mut row[from..end] {
             *pixel = mix(*pixel, color, 255);
         }
+    }
+}
+
+/// A picture that many things can show. Two are equal only if they are the same one, so comparing them is quick.
+#[derive(Clone)]
+pub struct Picture(Rc<Pixmap>);
+
+impl Picture {
+    pub fn new(pixels: Pixmap) -> Picture {
+        Picture(Rc::new(pixels))
+    }
+
+    pub fn pixels(&self) -> &Pixmap {
+        &self.0
+    }
+
+    /// In pixels.
+    pub fn size(&self) -> (usize, usize) {
+        (self.0.width(), self.0.height())
+    }
+}
+
+impl PartialEq for Picture {
+    fn eq(&self, other: &Picture) -> bool {
+        Rc::ptr_eq(&self.0, &other.0)
+    }
+}
+
+impl std::fmt::Debug for Picture {
+    fn fmt(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
+        write!(f, "Picture({}x{})", self.0.width(), self.0.height())
     }
 }
