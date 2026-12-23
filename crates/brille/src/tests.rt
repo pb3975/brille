@@ -363,6 +363,27 @@ fn scrolling_stops_at_the_ends() {
     assert_eq!(rect(&mut r, "0").1, 0.0);
 }
 
+#[test]
+fn a_click_in_a_list_that_glides_is_no_miss() {
+    let mut r = show(0, long);
+    r.pointer_move(10.0, 10.0);
+    r.wheel(200.0);
+    r.frame(0.02);
+    // The row that is there now is another one when the button comes up.
+    let row = |r: &mut Runtime<u32>| (0..10).find(|i| (0.0..20.0).contains(&(25.0 - rect(r, &i.to_string()).1))).unwrap();
+    let pressed = row(&mut r);
+    r.pointer_down(10.0, 25.0);
+    r.frame(0.05);
+    assert!(row(&mut r) != pressed);
+    r.pointer_up(11.0, 25.0);
+    assert_eq!(r.state, pressed + 1);
+    // Whoever moves away means not to press.
+    r.finish_motion();
+    r.pointer_down(10.0, 25.0);
+    r.pointer_up(10.0, 48.0);
+    assert_eq!(r.state, pressed + 1);
+}
+
 fn log(count: &u32, _: &Cx) -> El<u32> {
     col().full().child(col().key("list").h(50.0).scroll_to_end().children((0..*count).map(|i| el().key(&format!("{i}")).h(20.0))))
 }

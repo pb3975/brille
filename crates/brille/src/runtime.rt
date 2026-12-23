@@ -677,11 +677,13 @@ impl<S> Runtime<S> {
         self.core.recolor();
         if let Some(i) = find(&self.core.nodes, press.id) {
             let is_over = self.core.hot.is_some_and(|hot| is_within(&self.core.nodes, i, hot));
+            // In a list that still glides, what was pressed can be gone from under a pointer that didn't move.
+            let is_left_behind = (x - press.x).abs() < 4.0 && (y - press.y).abs() < 4.0 && is_within(&self.core.nodes, self.core.ground(), i);
             if button == Button::Left {
                 self.drag(i, Phase::End, x, y, x - press.x, y - press.y);
             }
             self.tell(i, Act::Up, press, x, y);
-            if is_over && button == Button::Left {
+            if (is_over || is_left_behind) && button == Button::Left {
                 // The handler may have changed the view, so it can be elsewhere among the nodes now.
                 if let Some(i) = find(&self.core.nodes, press.id) {
                     self.activate(i);
