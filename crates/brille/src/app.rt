@@ -4,6 +4,7 @@ use super::el::El;
 use super::headless;
 use super::runtime::Cx;
 use super::input::Tx;
+use super::wake::Waker;
 use super::x11;
 use brille_paint::Fonts;
 use std::rc::Rc;
@@ -32,6 +33,7 @@ pub struct App<S> {
     pub(crate) is_dark: bool,
     pub(crate) fonts: Option<Rc<Fonts>>,
     pub(crate) on_frame: Option<fn(&mut S, f32) -> bool>,
+    pub(crate) on_wake: Option<(Waker, fn(&mut S, &mut Tx))>,
     pub(crate) on_close: Option<fn(&mut S, &mut Tx) -> bool>,
     pub(crate) on_open: Option<fn(&mut S, &str, &mut Tx)>,
     /// The title that `on_open` asked for. `title` stays the app's name.
@@ -52,6 +54,7 @@ impl<S> App<S> {
             is_dark: true,
             fonts: None,
             on_frame: None,
+            on_wake: None,
             on_close: None,
             on_open: None,
             opened: None,
@@ -93,6 +96,12 @@ impl<S> App<S> {
     /// anything still moves. Once it doesn't, the app sleeps, and the next event wakes it.
     pub fn on_frame(mut self, run: fn(&mut S, f32) -> bool) -> Self {
         self.on_frame = Some(run);
+        self
+    }
+
+    /// Runs this after another thread called `wake` on this waker or on a clone of it, to take what that has made.
+    pub fn on_wake(mut self, waker: &Waker, run: fn(&mut S, &mut Tx)) -> Self {
+        self.on_wake = Some((waker.clone(), run));
         self
     }
 

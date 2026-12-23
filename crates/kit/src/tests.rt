@@ -1,6 +1,6 @@
 use super::*;
 use std::os::unix::ffi::OsStringExt;
-use brille::{Cx, El, Env, Key, KeyPress, Mods, Runtime, TextEdit, Tx, col};
+use brille::{Cx, El, Env, Key, KeyPress, Mods, Runtime, TextEdit, Tx, col, row};
 
 struct State {
     is_on: bool,
@@ -51,10 +51,10 @@ fn view(s: &State, cx: &Cx) -> El<State> {
         .child(select(cx, "region", &["North", "East", "South"], s.region, s.is_region_open,
             |s: &mut State, is_open| s.is_region_open = is_open,
             |s: &mut State, i| s.region = Some(i)))
-        .child(menu(cx, "more", icon_button(cx, Icon::More, "More"), &[(Icon::Copy, "Copy"), (Icon::Trash, "Delete")],
+        .child(menu(cx, "more", icon_button(cx, Icon::More, "More"), &[MenuItem::new("Copy", "Ctrl+C").icon(Icon::Copy), MenuItem::new("Delete", "").icon(Icon::Trash)],
             s.is_menu_open,
             |s: &mut State, is_open| s.is_menu_open = is_open,
-            |s: &mut State, i| s.ran = Some(i)))
+            |s: &mut State, i, _: &mut Tx| s.ran = Some(i)))
         .child(progress(cx, "done", "Done", s.volume))
         .child(callout(cx, Tone::Warning, "Careful", "This text is long enough that it needs more than one line."))
         .child(sparkline("Load", &[0.1, 0.9, s.volume, 0.2], 1.0, cx.theme.accent).h(30.0))
@@ -393,4 +393,131 @@ fn a_long_path_shows_its_end() {
     r.finish_motion();
     assert!(r.find_text("\u{2026}/a folder with a long name/last").is_some(), "{}", r.tree());
     std::fs::remove_dir_all(&folder).unwrap();
+}
+
+// ---- Menus
+
+#[derive(Default)]
+struct Menus {
+    open: Option<usize>,
+    place: Option<(f32, f32)>,
+    ran: Vec<String>,
+    note: TextEdit,
+}
+
+fn with_menus(s: &Menus, cx: &Cx) -> El<Menus> {
+    let menus = [
+        ("File", vec![MenuItem::new("New", "Ctrl+N"), MenuItem::line(), MenuItem::new("Save", "").off(true), MenuItem::new("Quit", "Ctrl+Q")]),
+        ("Edit", vec![MenuItem::new("Undo", "Ctrl+Z").on(true)]),
+    ];
+    let bar = menu_bar(cx, "menu", &menus, s.open, |s: &mut Menus, open| s.open = open, |s: &mut Menus, m, i, _: &mut Tx| {
+        s.ran.push(format!("{m}/{i}"));
+    });
+    let items: Vec<MenuItem> = (0..12).map(|i| MenuItem::new(&format!("Line {i}"), "")).collect();
+    col().full().child(bar)
+        .child(input(cx, "note", &s.note, |s: &mut Menus| &mut s.note).autofocus())
+        .child(brille::spacer().on_menu(|s: &mut Menus, x, y| s.place = Some((x, y))))
+        .maybe(s.place.map(|at| {
+            context_menu(cx, "here", at, &items, |s: &mut Menus| s.place = None, |s: &mut Menus, i, _: &mut Tx| s.ran.push(format!("here/{i}")))
+        }))
+}
+
+fn start_menus(width: f32, height: f32) -> Runtime<Menus> {
+    Runtime::new(Menus::default(), with_menus, (width, height), Env { is_dark: true, scale: 1.0 })
+}
+
+#[test]
+fn a_menu_bar_by_pointer_and_by_keys() {
+    let mut r = start_menus(600.0, 400.0);
+    r.click("menu/0");
+    assert!(r.find_text("New").is_some());
+    // The pointer goes on to the next menu.
+    let (x, y) = r.find("menu/1").unwrap();
+    r.pointer_move(x, y);
+    r.frame(0.0);
+    assert_eq!(r.state.open, Some(1));
+    press(&mut r, Key::Left);
+    assert_eq!(r.state.open, Some(0));
+    // Past the line and what is off, and around.
+    press(&mut r, Key::Down);
+    assert_eq!(r.focused().as_deref(), Some("menu/0/3"));
+    press(&mut r, Key::Down);
+    assert_eq!(r.focused().as_deref(), Some("menu/0/0"));
+    press(&mut r, Key::Up);
+    press(&mut r, Key::Enter);
+    assert_eq!((r.state.open, r.state.ran.clone()), (None, vec!["0/3".to_string()]));
+    r.click("menu/1");
+    press(&mut r, Key::Escape);
+    assert_eq!(r.state.open, None);
+    r.click("menu/1");
+    r.pointer_down(300.0, 300.0);
+    r.pointer_up(300.0, 300.0);
+    assert_eq!(r.state.open, None);
+}
+
+#[test]
+fn a_menu_bar_gives_the_focus_back() {
+    let mut r = start_menus(600.0, 400.0);
+    r.type_text("a");
+    r.click("menu/0");
+    assert_eq!(r.focused().as_deref(), Some("menu/0/0"));
+    r.type_text("lost");
+    r.click("menu/0/3");
+    assert_eq!(r.focused().as_deref(), Some("note"));
+    r.click("menu/1");
+    press(&mut r, Key::Escape);
+    r.type_text("b");
+    assert_eq!(r.state.note.text(), "ab");
+}
+
+#[test]
+fn a_menu_where_the_pointer_is() {
+    for (width, height) in [(600.0, 400.0), (200.0, 90.0)] {
+        for (x, y) in [(1.0, 80.0), (width - 2.0, height - 2.0), (width / 2.0, height - 5.0)] {
+            let mut r = start_menus(width, height);
+            r.button_down(brille::Button::Right, x, y);
+            r.button_up(brille::Button::Right, x, y);
+            r.finish_motion();
+            let place = r.rect("here/list").unwrap();
+            assert!(place.x >= 0.0 && place.y >= 0.0 && place.right() <= width && place.bottom() <= height, "{place:?}");
+            press(&mut r, Key::Up);
+            r.finish_motion();
+            r.click("here/11");
+            assert_eq!((r.state.place, r.state.ran.clone()), (None, vec!["here/11".to_string()]));
+        }
+    }
+}
+
+// ---- Dialogs
+
+#[test]
+fn a_dialog_scrolls_in_a_low_window() {
+    fn view(_: &(), cx: &Cx) -> El<()> {
+        let body = col().gap(8.0).children((0..20).map(|i| button(cx, &format!("Button {i}")).key(&format!("b/{i}")).on_press(|_: &mut ()| {})));
+        col().full().child(wide_dialog(cx, "tall", "Many", 500.0, body, vec![primary(cx, "Done").key("done").on_press(|_: &mut ()| {})], |_: &mut ()| {}))
+    }
+    let mut r = Runtime::new((), view, (560.0, 300.0), Env { is_dark: true, scale: 1.0 });
+    r.finish_motion();
+    let (panel, done) = (r.rect("tall").unwrap(), r.rect("done").unwrap());
+    assert!(panel.w == 500.0 && panel.y >= 0.0 && panel.bottom() <= 300.0, "{panel:?}");
+    assert!(done.bottom() < panel.bottom());
+    for _ in 0..19 {
+        press(&mut r, Key::Tab);
+    }
+    r.finish_motion();
+    let key = r.focused().unwrap();
+    let last = r.rect(&key).unwrap();
+    assert!(last.y > panel.y && last.bottom() <= done.y, "{last:?}");
+}
+
+#[test]
+fn a_checkbox_lines_up_in_a_row_and_keeps_its_width_in_a_column() {
+    fn view(_: &(), cx: &Cx) -> El<()> {
+        let tick = |key: &str| checkbox(cx, key, "Yes", true, |_: &mut (), _| {});
+        col().full().child(row().h(60.0).items_center().child(tick("in row"))).child(tick("in column"))
+    }
+    let mut r = Runtime::new((), view, (300.0, 200.0), Env { is_dark: true, scale: 1.0 });
+    let (a, b) = (r.rect("in row").unwrap(), r.rect("in column").unwrap());
+    assert!((a.y + a.h / 2.0 - 30.0).abs() < 0.6, "{a:?}");
+    assert!(b.w < 100.0 && b.y == 60.0, "{b:?}");
 }

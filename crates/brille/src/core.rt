@@ -311,7 +311,7 @@ impl Core {
         let before = self.kept.get(&node.id).map_or(0.0, |kept| kept.field_shift);
         let room = (points(node.frame.w) - node.style.pad[0] - node.style.pad[2]).max(1.0);
         let shown = visible(field);
-        let font = node.style.font;
+        let font = node.font;
         let caret = self.fonts.x_at(font, &shown, visible_at(field, field.caret));
         let width = self.fonts.width(font, &shown);
         let most = (width + 2.0 - room).max(0.0);
@@ -778,15 +778,15 @@ impl Core {
         for line in &node.lines {
             let whole = &text[line.start..line.end];
             let is_long = style.truncate && line.width > inner.w + 0.05;
-            let short = if is_long { self.fonts.truncate(style.font, whole, inner.w) } else { String::new() };
+            let short = if is_long { self.fonts.truncate(node.font, whole, inner.w) } else { String::new() };
             let (shown, width) = if is_long { (short.as_str(), inner.w) } else { (whole, line.width) };
             let x = match style.text_align {
                 Align::Start | Align::Stretch => inner.x,
                 Align::Center => inner.x + (inner.w - width) / 2.0,
                 Align::End => inner.right() - width,
             };
-            self.push_glyphs(style.font, shown, x, top, color, clip, out);
-            top += style.font.line;
+            self.push_glyphs(node.font, shown, x, top, color, clip, out);
+            top += node.font.line;
         }
     }
 
@@ -802,7 +802,7 @@ impl Core {
         out: &mut Output,
     ) {
         let node = &self.nodes[i];
-        let font = node.style.font;
+        let font = node.font;
         let scale = self.scale;
         // A little more room, for the caret at either end.
         let area = intersect(around.clip, Rect::new(inner.x - 1.0, inner.y, inner.w + 2.0, inner.h));
@@ -911,6 +911,6 @@ impl Core {
         };
         let shift = self.kept.get(&node.id).map_or(0.0, |kept| kept.field_shift);
         let within = x - shown.rect.x - node.style.pad[0] + shift;
-        hidden_at(field, self.fonts.index_at(node.style.font, &visible(field), within))
+        hidden_at(field, self.fonts.index_at(node.font, &visible(field), within))
     }
 }

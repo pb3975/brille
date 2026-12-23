@@ -2,7 +2,9 @@
 //! of it depends on the app's type.
 
 use super::el::{El, Handlers};
-use super::style::{Kind, Position, Style};
+use super::style::{Align, Kind, Position, Style};
+use super::tok::type_;
+use brille_paint::Font;
 use brille_paint::text::Line;
 
 /// Lengths in the layout are whole numbers of 64ths of a point, so that sums are exact.
@@ -50,6 +52,8 @@ pub struct Node {
     /// The first node after it that isn't in it.
     pub end: usize,
     pub style: Style,
+    /// Its own, or that of the nearest around it.
+    pub font: Font,
     /// Whether it or something around it is disabled.
     pub is_off: bool,
     /// Which handlers it has, since the handlers themselves aren't here.
@@ -101,6 +105,14 @@ impl Node {
             || self.has_menu
     }
 
+    /// Where it goes across a parent that puts its children there.
+    pub fn align_in(&self, parent: Align) -> Align {
+        match self.style.align_self.unwrap_or(parent) {
+            Align::Stretch if self.style.fits => Align::Start,
+            own => own,
+        }
+    }
+
     pub fn can_focus(&self) -> bool {
         self.style.focusable && !self.is_off
     }
@@ -125,7 +137,7 @@ pub fn key_id(key: &str) -> u64 {
 pub(crate) fn flatten<S>(root: El<S>) -> (Vec<Node>, Vec<Handlers<S>>) {
     let mut nodes = Vec::new();
     let mut handlers = Vec::new();
-    add(root, None, START, false, &mut nodes, &mut handlers);
+    add(root, None, START, (false, type_::BODY), &mut nodes, &mut handlers);
     (nodes, handlers)
 }
 
@@ -133,7 +145,7 @@ fn add<S>(
     el: El<S>,
     parent: Option<usize>,
     unnamed: u64,
-    is_off: bool,
+    (is_off, font): (bool, Font),
     nodes: &mut Vec<Node>,
     handlers: &mut Vec<Handlers<S>>,
 ) -> usize {
@@ -143,6 +155,7 @@ fn add<S>(
         None => unnamed,
     };
     let is_off = is_off || style.disabled;
+    let font = style.font.unwrap_or(font);
     let at = nodes.len();
     nodes.push(Node {
         id,
@@ -150,6 +163,7 @@ fn add<S>(
         children: Vec::with_capacity(children.len()),
         end: at + 1,
         style,
+        font,
         is_off,
         can_press: on.press.is_some() && !is_off,
         can_drag: on.drag.is_some() && !is_off,
@@ -167,7 +181,7 @@ fn add<S>(
 
     let mut place: u32 = 0;
     for child in children {
-        let index = add(child, Some(at), hash(id, &place.to_le_bytes()), is_off, nodes, handlers);
+        let index = add(child, Some(at), hash(id, &place.to_le_bytes()), (is_off, font), nodes, handlers);
         nodes[at].children.push(index);
         place += 1;
     }

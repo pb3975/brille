@@ -1,0 +1,60 @@
+//! How another thread says that it has something new to show.
+
+use std::io::{PipeReader, PipeWriter, Read, Write, pipe};
+use std::os::fd::AsRawFd;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
+
+/// Wakes the app from any thread, as when a file has come from the network. Give a clone to the thread, and the waker
+/// itself to `App::on_wake`.
+///
+/// It carries no message: put that where both sides find it, such as a channel, before you wake the app. Being woken
+/// often before it looks counts as once.
+#[derive(Clone)]
+pub struct Waker {
+    shared: Arc<Shared>,
+}
+
+struct Shared {
+    is_awake: AtomicBool,
+    /// Holds one byte for each time that `is_awake` became true. A window can sleep on this and on its socket at once.
+    ends: Option<(PipeReader, PipeWriter)>,
+}
+
+impl Waker {
+    pub fn new() -> Waker {
+        Waker { shared: Arc::new(Shared { is_awake: AtomicBool::new(false), ends: pipe().ok() }) }
+    }
+
+    pub fn wake(&self) {
+        if self.shared.is_awake.swap(true, Ordering::AcqRel) {
+            return;
+        }
+        if let Some((_, writer)) = &self.shared.ends {
+            let mut writer = writer;
+            // The pipe is all but empty, and its other end lives as long as this one.
+            let _ = writer.write_all(&[1]);
+        }
+    }
+
+    pub(crate) fn is_awake(&self) -> bool {
+        self.shared.is_awake.load(Ordering::Acquire)
+    }
+
+    /// Whether it was woken since the last time that this was asked.
+    pub(crate) fn take(&self) -> bool {
+        if !self.shared.is_awake.swap(false, Ordering::AcqRel) {
+            return false;
+        }
+        if let Some((reader, _)) = &self.shared.ends {
+            let mut reader = reader;
+            let _ = reader.read_exact(&mut [0]);
+        }
+        true
+    }
+
+    /// What to sleep on. Without it, as when too many files are open, a window has to look again and again.
+    pub(crate) fn descriptor(&self) -> Option<i32> {
+        self.shared.ends.as_ref().map(|(reader, _)| reader.as_raw_fd())
+    }
+}

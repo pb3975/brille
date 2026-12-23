@@ -84,7 +84,7 @@ pub fn stepper<S: 'static, F: Fn(&mut S, i64) + 'static>(cx: &Cx, key: &str, lab
     let less = side("less", Icon::Minus, -1, value <= from);
     let more = side("more", Icon::Plus, 1, value >= to);
     row().key(key).role("spinbutton").label(label).h(32.0).px(2.0).items_center().radius(radius::CONTROL).fill(t.control)
-        .align_self(brille::Align::Start)
+        .fit()
         .on_key(move |s: &mut S, press: KeyPress, _: &mut Tx| {
             let by = match press.key {
                 Key::Up | Key::Right => 1,

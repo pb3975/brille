@@ -49,8 +49,11 @@ Give a `key` to every element that a test, a script or a person's focus has to f
 
 - An `on_change` that corrects what was typed, as `*` to `×`, does it with `TextEdit::amend`, so that undo still works.
 - `on_change` and `on_submit` may be on the field or on anything around it, so one `on_submit` serves a whole form.
+- A press on a button takes the focus from a field. Tools that change what is written there say `.leaves_focus()`, and the field keeps it.
+- An `on_key` around a field hears only the keys that the field doesn't use. `cx.is_typing()` says whether a field has the focus, for single letters that do something elsewhere.
 - `on_dismiss_tx` is for a list that gives the focus back when it closes. In the handler that opens it, leave the focus alone: `tx.focus` is stronger than `.autofocus()`.
 - Ctrl+C with nothing selected isn't used by a field, so the root's `on_key` can copy what the window is about.
+- A right click gives its place to `.on_menu`. Keep that place in the state, and show the kit's `context_menu` there.
 - `.scroll_to_end()` is for a log or a chat: it stays at the end as more comes, unless a person has scrolled away.
 - The fonts have the Latin, Greek and Cyrillic letters and a few signs. `Fonts::has` says whether a character is there, and a test can check a whole window with it, as [Adder's](../apps/adder/src/tests.rt) does.
 
@@ -60,6 +63,12 @@ For an interface, use `.motion(spring)` and `.enter(..)`, and nothing else. For 
 
 For keys that are held, note them in `on_key` and forget them in `on_key_up`. A held key repeats, so `on_key` comes several times.
 
+## Threads
+
+Work that takes longer than a frame goes to a thread, with `std::thread::spawn` and a channel. A window with nothing to do sleeps, so the thread wakes it when it has something: make a `Waker`, give a clone to the thread, and the waker to `App::on_wake(&waker, |s, tx| ..)`, which takes what came. The state stays in the window's own thread, so it needs no lock.
+
+In a script, `wake SECONDS` waits for this in real time.
+
 ## Files
 
 `App::on_open` gets the files that the command line names, and can set the title. `FilePicker` and `file_picker` in the kit are the dialogs to open and to save. `App::on_close` can ask about unsaved work first. `Tx::title` changes the window's title.
@@ -68,7 +77,7 @@ Read files as if they were made to do harm. A bad one gives an error that the pe
 
 ## Seeing and testing it without a window
 
-Every app has `--snap`, `--tree`, `--script`, `--scene` and `--bench`: see `--help`. A script can use canvases with `point KEY X Y` and then `press`, `double`, `menu`, `down` and `up`. `expect TEXT` finds text on a canvas too.
+Every app has `--snap`, `--tree`, `--script`, `--scene` and `--bench`: see `--help`. A script can use canvases with `point KEY X Y` and then `press`, `double`, `menu`, `down` and `up`. `expect TEXT` finds text on a canvas too, and wants all of it; `includes TEXT` is happy with a part.
 
 - Give an app a few `scene`s, so that a picture of each state is one command away. **Look at the pictures**, at `--scale 1` and `2`, dark and light, and in a small window.
 - `--snap` waits until nothing moves. For a game, say how long with `--wait 2`.
@@ -78,6 +87,8 @@ Every app has `--snap`, `--tree`, `--script`, `--scene` and `--bench`: see `--he
 ## Looks
 
 - Colors come from `cx.theme`, so that dark and light both work. What has its own colors, as a page or a game does, is the exception.
+- `.color(..)` and `.font(..)` hold for all that is inside, unless that has its own.
+- A column makes its children as wide as itself. `.fit()` keeps one as wide as what is in it.
 - Use the type styles in `tok::type_`, the radii in `tok::radius`, and gaps that are multiples of 4.
 - One main button in a window, and one accent color. Lines and shadows are faint. Text that matters less is `muted`, and not smaller and smaller.
 - Everything that the pointer can do has a key or a visible button, and everything that takes the pointer says so with a cursor or with how it looks under it.

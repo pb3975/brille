@@ -1,6 +1,6 @@
 //! Runs an app without a window: events go in, and pixels come out. A window, a script and a test all drive this.
 
-use super::canvas::Paint;
+use super::canvas::{self, Paint};
 use super::core::{Core, Pulse, visible};
 use super::dump;
 use super::edit::{Step, TextEdit};
@@ -9,6 +9,7 @@ use super::input::{Act, Button, Cursor, Drag, Key, KeyPress, Mods, Phase, Pointe
 use super::style::Kind;
 use super::tok::Theme;
 use super::tree::{find, flatten, is_within, key_id, points};
+use super::wake::Waker;
 use brille_kernel::span::Bounds;
 use brille_paint::{Font, Fonts, Pixmap, Rect};
 use std::cell::{Cell, RefCell};
@@ -34,6 +35,7 @@ pub struct Cx {
 #[derive(Clone, Copy, PartialEq, Default)]
 struct Focus {
     id: Option<u64>,
+    is_field: bool,
     is_asked: bool,
 }
 
@@ -67,6 +69,12 @@ impl Cx {
     pub fn has_focus(&self, key: &str) -> bool {
         self.focus.set(Focus { is_asked: true, ..self.focus.get() });
         self.focus.get().id == Some(key_id(key))
+    }
+
+    /// Whether a text field has the focus, so that single letters are not for an `on_key` around it.
+    pub fn is_typing(&self) -> bool {
+        self.focus.set(Focus { is_asked: true, ..self.focus.get() });
+        self.focus.get().is_field
     }
 }
 
@@ -122,6 +130,7 @@ pub struct Runtime<S> {
     mods: Mods,
     sizes: Rc<RefCell<Sizes>>,
     focus: Rc<Cell<Focus>>,
+    on_wake: Option<(Waker, fn(&mut S, &mut Tx))>,
     on_frame: Option<fn(&mut S, f32) -> bool>,
     /// Whether `on_frame` runs in the next frame.
     ticks: bool,
@@ -163,6 +172,7 @@ impl<S> Runtime<S> {
             sizes: Rc::new(RefCell::new(Vec::new())),
             focus: Rc::new(Cell::new(Focus::default())),
             on_frame: None,
+            on_wake: None,
             ticks: false,
             held: Vec::new(),
             quits: false,
@@ -207,7 +217,7 @@ impl<S> Runtime<S> {
                 sizes: self.sizes.clone(),
                 focus: self.focus.clone(),
             };
-            self.focus.set(Focus { id: self.core.focus, is_asked: false });
+            self.focus.set(Focus { is_asked: false, ..self.focus_now() });
             let (nodes, handlers) = flatten((self.view)(&self.state, &cx));
             self.handlers = handlers;
             self.core.update(nodes);
@@ -220,7 +230,11 @@ impl<S> Runtime<S> {
 
     fn has_focus_moved(&self) -> bool {
         let known = self.focus.get();
-        known.is_asked && known.id != self.core.focus
+        known.is_asked && known != Focus { is_asked: true, ..self.focus_now() }
+    }
+
+    fn focus_now(&self) -> Focus {
+        Focus { id: self.core.focus, is_field: self.core.focused_field().is_some(), is_asked: false }
     }
 
     /// Notes the sizes that the view asked for, and whether any isn't what it was told.
@@ -244,6 +258,29 @@ impl<S> Runtime<S> {
         self.ticks = true;
     }
 
+    /// Runs this after another thread called `wake` on this waker. See `App::on_wake`.
+    pub fn on_wake(&mut self, waker: &Waker, run: fn(&mut S, &mut Tx)) {
+        self.on_wake = Some((waker.clone(), run));
+    }
+
+    /// Lets the state take what another thread has made.
+    fn hear_waker(&mut self) {
+        let Some((waker, run)) = &self.on_wake else {
+            return;
+        };
+        if waker.take() {
+            let run = *run;
+            self.settle();
+            let mut tx = Tx::new();
+            run(&mut self.state, &mut tx);
+            self.absorb(tx);
+        }
+    }
+
+    pub(crate) fn waker(&self) -> Option<&Waker> {
+        self.on_wake.as_ref().map(|w| &w.0)
+    }
+
     fn show(&mut self) {
         self.core.show();
         self.core.point();
@@ -263,6 +300,7 @@ impl<S> Runtime<S> {
     /// The same for a window, which wakes more often than it draws: `on_frame` runs only if `tick` has the seconds
     /// since it last did.
     pub(crate) fn advance(&mut self, dt: f32, tick: Option<f32>) -> Pulse {
+        self.hear_waker();
         // A state that an event changed gets its frame before the view runs, so that the view runs only once.
         let ticks = self.ticks || self.is_stale;
         if let (Some(run), true, Some(tick)) = (self.on_frame, ticks, tick) {
@@ -402,6 +440,19 @@ impl<S> Runtime<S> {
             }
         }
         None
+    }
+
+    /// Whether anything shows this text, or has it in its label, be it only a part of that.
+    pub fn shows(&mut self, part: &str) -> bool {
+        self.settle();
+        (0..self.core.nodes.len()).any(|i| {
+            let node = &self.core.nodes[i];
+            let on_canvas = |mark: &canvas::Mark| matches!(&mark.paint, Paint::Text { text, .. } if text.contains(part));
+            self.core.shown[i].is_some()
+                && (node.text().contains(part)
+                    || node.style.label.as_deref().is_some_and(|label| label.contains(part))
+                    || matches!(&node.style.kind, Kind::Canvas(marks) if marks.iter().any(on_canvas)))
+        })
     }
 
     /// The key of the element with the focus, if it has one.
@@ -548,6 +599,7 @@ impl<S> Runtime<S> {
         let hot = self.core.hot;
         let focus = self.core.above(hot, |n| n.can_focus());
         match focus {
+            Some(i) if self.core.nodes[i].style.leaves_focus => {}
             Some(i) => self.core.focus = Some(self.core.nodes[i].id),
             None if !self.core.is_modal() => self.core.focus = None,
             None => {}

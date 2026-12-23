@@ -6,7 +6,7 @@ pub(crate) const HEIGHT: f32 = 32.0;
 
 fn face<S>(label: &str) -> El<S> {
     row().role("button").label(label).h(HEIGHT).px(13.0).gap(7.0).center().radius(radius::CONTROL).font(type_::LABEL)
-        .child(text(label).font(type_::LABEL))
+        .child(text(label))
 }
 
 /// A button for what can be done here, but isn't the main thing.

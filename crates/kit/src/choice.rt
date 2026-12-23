@@ -31,7 +31,7 @@ pub fn checkbox<S: 'static, F: Fn(&mut S, bool) + 'static>(cx: &Cx, key: &str, l
         .color(t.on_accent)
         .child(mark);
     row().key(key).role("checkbox").label(label).checked(is_on).items_center().gap(9.0).radius(radius::SMALL)
-        .align_self(brille::Align::Start)
+        .fit()
         .on_press(move |s: &mut S| set(s, !is_on))
         .child(square)
         .child(text(label))
@@ -111,7 +111,7 @@ pub fn segmented<S: 'static, F: Fn(&mut S, usize) + 'static>(cx: &Cx, key: &str,
     }
 
     let mut group = row().key(key).role("radiogroup").h(32.0).p(3.0).radius(radius::CONTROL).fill(t.control)
-        .align_self(brille::Align::Start).child(layer);
+        .fit().child(layer);
     for (i, label) in options.iter().enumerate() {
         let is_on = i == selected;
         let choose = set.clone();

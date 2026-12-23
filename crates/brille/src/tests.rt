@@ -920,3 +920,98 @@ fn the_fonts_have_the_letters_of_many_languages() {
         }
     }
 }
+
+#[test]
+fn a_font_goes_to_all_that_is_inside() {
+    fn view(_: &(), _: &Cx) -> El<()> {
+        row().items_start().font(type_::TITLE)
+            .child(text("Aa").key("large"))
+            .child(col().font(type_::CAPTION).child(text("Aa").key("small")))
+            .child(text("Aa").key("own").font(type_::MONO))
+    }
+    let mut r = Runtime::new((), view, (300.0, 100.0), Env { is_dark: true, scale: 1.0 });
+    let mut height = |key: &str| r.rect(key).unwrap().h;
+    assert_eq!((height("large"), height("small"), height("own")), (type_::TITLE.line, type_::CAPTION.line, type_::MONO.line));
+}
+
+#[test]
+fn a_tool_leaves_the_focus_in_the_field() {
+    struct State {
+        note: TextEdit,
+        uses: usize,
+        was_typing: bool,
+    }
+    fn view(s: &State, cx: &Cx) -> El<State> {
+        let is_typing = cx.is_typing();
+        col().full()
+            .child(text_input(&s.note).key("note").on_edit(|s: &mut State| &mut s.note))
+            .child(el().key("tool").size(20.0, 20.0).leaves_focus().on_press(move |s: &mut State| {
+                s.uses += 1;
+                s.was_typing = is_typing;
+            }))
+            .child(el().key("other").size(20.0, 20.0).on_press(move |s: &mut State| s.was_typing = is_typing))
+    }
+    let mut r = Runtime::new(State { note: TextEdit::new(""), uses: 0, was_typing: false }, view, (300.0, 100.0), Env { is_dark: true, scale: 1.0 });
+    r.click("tool");
+    assert_eq!((r.focused(), r.state.was_typing), (None, false));
+    r.click("note");
+    r.click("tool");
+    assert_eq!((r.focused().as_deref(), r.state.uses, r.state.was_typing), (Some("note"), 2, true));
+    r.click("other");
+    r.click("other");
+    assert_eq!((r.focused().as_deref(), r.state.was_typing), (Some("other"), false));
+}
+
+#[test]
+fn what_fits_keeps_its_width() {
+    fn view(_: &(), _: &Cx) -> El<()> {
+        col()
+            .child(row().key("wide").child(el().size(30.0, 10.0)))
+            .child(row().key("own").fit().child(el().size(30.0, 10.0)))
+            .child(row().h(50.0).items_center().child(row().key("in row").fit().child(el().size(30.0, 10.0))))
+    }
+    let mut r = Runtime::new((), view, (300.0, 100.0), Env { is_dark: true, scale: 1.0 });
+    assert_eq!((r.rect("wide").unwrap().w, r.rect("own").unwrap().w, r.rect("in row").unwrap().y), (300.0, 30.0, 40.0));
+}
+
+#[test]
+fn another_thread_wakes_the_app() {
+    struct State {
+        news: std::sync::mpsc::Receiver<u32>,
+        sum: u32,
+        times: u32,
+    }
+    fn hear(s: &mut State, tx: &mut Tx) {
+        s.sum += s.news.try_iter().sum::<u32>();
+        s.times += 1;
+        tx.focus("sum");
+    }
+    fn view(s: &State, _: &Cx) -> El<State> {
+        text(&s.sum.to_string()).key("sum").focusable(true)
+    }
+    let (send, news) = std::sync::mpsc::channel();
+    let waker = Waker::new();
+    let mut r = Runtime::new(State { news, sum: 0, times: 0 }, view, (100.0, 50.0), ENV);
+    r.on_wake(&waker, hear);
+    r.frame(0.1);
+    assert_eq!((r.state.times, r.focused()), (0, None));
+    for round in 1..=50 {
+        let threads: Vec<_> = (0..4)
+            .map(|_| {
+                let (send, waker) = (send.clone(), waker.clone());
+                std::thread::spawn(move || {
+                    send.send(1).unwrap();
+                    waker.wake();
+                })
+            })
+            .collect();
+        for thread in threads {
+            thread.join().unwrap();
+        }
+        r.frame(0.0);
+        assert_eq!(r.state.sum, round * 4);
+        assert!(r.find_text(&(round * 4).to_string()).is_some());
+    }
+    assert_eq!((r.state.times, r.focused().as_deref()), (50, Some("sum")));
+    assert!(!waker.is_awake());
+}

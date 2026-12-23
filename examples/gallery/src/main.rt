@@ -10,8 +10,6 @@ const PAGES: [&str; 3] = ["Controls", "Fields", "Surfaces"];
 const REGIONS: [&str; 5] = ["Frankfurt", "Mumbai", "Oregon", "S\u{e3}o Paulo", "Sydney"];
 const DENSITY: [&str; 3] = ["Compact", "Regular", "Roomy"];
 const BACKUPS: [&str; 3] = ["Every hour", "Every day", "Never"];
-const MORE: [(Icon, &str); 2] = [(Icon::Copy, "Copy address"), (Icon::Trash, "Delete project\u{2026}")];
-
 struct State {
     page: usize,
     wifi: bool,
@@ -88,9 +86,10 @@ fn view(s: &State, cx: &Cx) -> El<State> {
 
 fn header(s: &State, cx: &Cx) -> El<State> {
     let is_dark = cx.theme.is_dark;
-    let more = menu(cx, "more", icon_button(cx, Icon::More, "More"), &MORE, s.is_menu_open,
+    let items = [MenuItem::new("Copy address", "").icon(Icon::Copy), MenuItem::new("Delete project\u{2026}", "").icon(Icon::Trash)];
+    let more = menu(cx, "more", icon_button(cx, Icon::More, "More"), &items, s.is_menu_open,
         |s: &mut State, is_open| s.is_menu_open = is_open,
-        |s: &mut State, i| match i {
+        |s: &mut State, i, _: &mut Tx| match i {
             0 => s.note = Some("Address copied".to_string()),
             _ => s.is_asking = true,
         });

@@ -500,6 +500,11 @@ impl Window {
             _ => {}
         }
         // At once, since the next event may be a paste.
+        self.follow(runtime)
+    }
+
+    /// Does what handlers asked of the window.
+    fn follow<S>(&mut self, runtime: &mut Runtime<S>) -> Result<(), String> {
         if let Some(text) = runtime.take_copied() {
             self.copy(text);
         }
@@ -520,7 +525,7 @@ fn until_due(drawn: Option<Instant>) -> f32 {
 }
 
 pub fn run<S>(app: App<S>) -> Result<(), String> {
-    let App { title, size, least, state, view, timer, is_dark, fonts, on_frame, on_close, opened, .. } = app;
+    let App { title, size, least, state, view, timer, is_dark, fonts, on_frame, on_wake, on_close, opened, .. } = app;
     let ground = super::super::tok::theme(is_dark).bg.pack() & 0xffffff;
     let mut window = Window::open(&title, size, least, ground)
         .map_err(|e| format!("can't open a window: {e}\nto run without one, use --snap FILE, --tree or --script FILE"))?;
@@ -532,6 +537,10 @@ pub fn run<S>(app: App<S>) -> Result<(), String> {
     if let Some(run) = on_frame {
         runtime.on_frame(run);
     }
+    let waker = on_wake.as_ref().map(|w| w.0.clone());
+    if let Some((waker, run)) = &on_wake {
+        runtime.on_wake(waker, *run);
+    }
 
     let mut last = Instant::now();
     let mut until_timer = timer.as_ref().map(|t| t.every);
@@ -540,7 +549,7 @@ pub fn run<S>(app: App<S>) -> Result<(), String> {
     let mut drawn: Option<Instant> = None;
     let mut ticked: Option<Instant> = None;
     loop {
-        window.connection.wait(wait)?;
+        window.connection.wait(wait, waker.as_ref())?;
 
         // What was already moving gets to where it should be by now, and only then do events send it elsewhere.
         let now = Instant::now();
@@ -586,9 +595,8 @@ pub fn run<S>(app: App<S>) -> Result<(), String> {
         if window.is_closed || runtime.quits() {
             return Ok(());
         }
-        if let Some(text) = runtime.take_copied() {
-            window.copy(text);
-        }
+        // A timer, another thread or `on_close` may have asked for something too.
+        window.follow(&mut runtime)?;
         let (width, height) = (window.width as f32 / window.scale, window.height as f32 / window.scale);
         runtime.resize(width, height, window.scale);
 

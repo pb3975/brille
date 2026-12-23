@@ -1,5 +1,6 @@
 //! The socket: how to find and open it, and how requests, replies and events are cut out of its bytes.
 
+use super::super::wake::Waker;
 use std::collections::VecDeque;
 use std::env;
 use std::fs;
@@ -263,19 +264,28 @@ impl Connection {
         Some(Packet { bytes })
     }
 
-    /// Waits until bytes come, for at most this long, and takes them. `None` waits as long as it takes.
-    fn fill(&mut self, seconds: Option<f32>) -> Result<bool, String> {
+    /// Waits until bytes come, for at most this long, and takes them. `None` waits as long as it takes. With a waker, it
+    /// also ends when that is woken.
+    fn fill(&mut self, seconds: Option<f32>, waker: Option<&Waker>) -> Result<bool, String> {
         const READABLE: u8 = 1;
-        let descriptor = (self.stream.descriptor() as u32).to_le_bytes();
-        let mut entry = [descriptor[0], descriptor[1], descriptor[2], descriptor[3], READABLE, 0, 0, 0];
+        /// How long to sleep with a waker that has nothing to sleep on.
+        const NAP: f32 = 0.05;
+        let nap = waker.is_some_and(|w| w.descriptor().is_none());
+        let seconds = if nap { Some(seconds.unwrap_or(NAP).min(NAP)) } else { seconds };
+        let mut entries = Vec::new();
+        for descriptor in [Some(self.stream.descriptor()), waker.and_then(|w| w.descriptor())].into_iter().flatten() {
+            entries.extend_from_slice(&(descriptor as u32).to_le_bytes());
+            entries.extend_from_slice(&[READABLE, 0, 0, 0]);
+        }
         let wait = match seconds {
             // Rounded up, so that a short wait isn't a busy loop.
             Some(s) => (s.max(0.0) * 1000.0).ceil().min(1_000_000.0) as u32,
             None => u32::MAX,
         };
-        let count = linux::poll(&mut entry, 1, wait);
-        if count <= 0 {
-            // Nothing came, or a signal did.
+        let length = entries.len() as u32 / 8;
+        let count = linux::poll(&mut entries, length, wait);
+        if count <= 0 || entries[6] == 0 {
+            // Nothing came, or a signal or the waker did.
             return Ok(false);
         }
         let mut buffer = [0; 16384];
@@ -306,7 +316,7 @@ impl Connection {
                     _ => self.waiting.push_back(packet),
                 }
             }
-            self.fill(None)?;
+            self.fill(None, None)?;
         }
     }
 
@@ -324,7 +334,7 @@ impl Connection {
                 self.sort(packet);
             }
             if self.fences > 0 {
-                self.fill(None)?;
+                self.fill(None, None)?;
             }
         }
         Ok(())
@@ -339,11 +349,11 @@ impl Connection {
         }
     }
 
-    /// Takes in what has come, after waiting up to this long if nothing has.
-    pub fn wait(&mut self, seconds: Option<f32>) -> Result<(), String> {
+    /// Takes in what has come, after waiting up to this long if nothing has and nobody wakes the app.
+    pub fn wait(&mut self, seconds: Option<f32>, waker: Option<&Waker>) -> Result<(), String> {
         self.flush()?;
         let limit = if self.waiting.is_empty() { seconds } else { Some(0.0) };
-        self.fill(limit)?;
+        self.fill(limit, waker)?;
         while let Some(packet) = self.cut() {
             self.sort(packet);
         }
@@ -370,7 +380,7 @@ impl Connection {
             if left <= 0.0 {
                 return Ok(None);
             }
-            self.fill(Some(left))?;
+            self.fill(Some(left), None)?;
         }
     }
 }

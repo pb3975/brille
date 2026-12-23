@@ -20,6 +20,7 @@ pub mod style;
 mod tests;
 pub mod tok;
 pub mod tree;
+mod wake;
 mod x11;
 
 pub use app::App;
@@ -32,3 +33,4 @@ pub use input::{Act, Button, Cursor, Drag, Key, KeyPress, Mods, Phase, Pointer, 
 pub use motion::Spring;
 pub use runtime::{Cx, Env, Runtime};
 pub use style::{Align, Justify, Side};
+pub use wake::Waker;

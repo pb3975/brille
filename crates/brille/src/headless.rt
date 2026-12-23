@@ -8,7 +8,7 @@ use super::runtime::{Env, Runtime};
 use brille_paint::{Fonts, png};
 use std::fs;
 use std::rc::Rc;
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 pub struct Options {
     pub is_headless: bool,
@@ -55,9 +55,11 @@ steps of a script:
   type TEXT         type this into the field with the focus
   paste TEXT        put this there at once, as from the clipboard
   wait SECONDS      let time pass; settle waits until nothing moves
+  wake SECONDS      wait until another thread wakes the app, for at most this much real time
   snap FILE         save a picture
   tree              print every element
   expect TEXT       fail unless some element shows exactly this
+  includes TEXT     the same if it shows more than this
   absent TEXT       fail if one does
   focus KEY         fail unless this element has the focus";
 
@@ -273,6 +275,9 @@ fn drive<S>(app: App<S>, options: Options) -> Result<(), String> {
     if let Some(run) = app.on_frame {
         runtime.on_frame(run);
     }
+    if let Some((waker, run)) = &app.on_wake {
+        runtime.on_wake(waker, *run);
+    }
     let mut session = Session { runtime, timer: app.timer, left: 0.0, clipboard: String::new(), on_close: app.on_close, is_closed: false };
     if let Some(timer) = &session.timer {
         session.left = timer.every;
@@ -425,10 +430,26 @@ fn step<S>(session: &mut Session<S>, line: &str) -> Result<(), String> {
         "paste" => session.runtime.paste(rest),
         "wait" => session.wait(numeric(0)?),
         "settle" => session.runtime.finish_motion(),
+        "wake" => {
+            let seconds: f32 = rest.parse().map_err(|_| "wake needs a number of seconds".to_string())?;
+            let start = Instant::now();
+            while !session.runtime.waker().is_some_and(|w| w.is_awake()) {
+                if start.elapsed().as_secs_f32() > seconds {
+                    return Err("nothing woke the app".to_string());
+                }
+                std::thread::sleep(Duration::from_millis(1));
+            }
+            session.runtime.frame(0.0);
+        }
         "snap" => session.snap(rest)?,
         "tree" => print!("{}", session.runtime.tree()),
         "expect" => {
             session.runtime.find_text(rest).ok_or("nothing shows this".to_string())?;
+        }
+        "includes" => {
+            if !session.runtime.shows(rest) {
+                return Err("nothing shows this, not even as a part".to_string());
+            }
         }
         "absent" => {
             if session.runtime.find_text(rest).is_some() {

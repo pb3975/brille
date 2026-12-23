@@ -1,8 +1,8 @@
-//! Lists that open below what they belong to.
+//! Lists that open below what they belong to, or where the pointer is.
 
 use super::icon::{Icon, icon};
 use brille::tok::{motion, radius, type_};
-use brille::{Align, Cx, El, Key, KeyPress, Side, Tx, col, el, row, text};
+use brille::{Align, Cx, El, Key, KeyPress, Side, Tx, col, el, row, spacer, text};
 use std::rc::Rc;
 
 /// The open list, whose rows the arrow keys go through. `first` has the focus when it opens.
@@ -94,42 +94,206 @@ pub fn select<S: 'static, O: Fn(&mut S, bool) + 'static, F: Fn(&mut S, usize) + 
     col().child(face).child(list)
 }
 
+/// One line of a menu.
+#[derive(Clone)]
+pub struct MenuItem {
+    pub label: String,
+    /// The keys that do the same, as in `Ctrl+S`. A menu only shows them.
+    pub keys: &'static str,
+    pub icon: Option<Icon>,
+    pub is_on: bool,
+    pub is_off: bool,
+}
+
+impl MenuItem {
+    pub fn new(label: &str, keys: &'static str) -> MenuItem {
+        MenuItem { label: label.to_string(), keys, icon: None, is_on: false, is_off: false }
+    }
+
+    /// Not a line to pick, but one drawn between two groups.
+    pub fn line() -> MenuItem {
+        MenuItem::new("", "")
+    }
+
+    pub fn icon(mut self, icon: Icon) -> MenuItem {
+        self.icon = Some(icon);
+        self
+    }
+
+    /// With a tick in front.
+    pub fn on(mut self, is_on: bool) -> MenuItem {
+        self.is_on = is_on;
+        self
+    }
+
+    pub fn off(mut self, is_off: bool) -> MenuItem {
+        self.is_off = is_off;
+        self
+    }
+
+    fn is_line(&self) -> bool {
+        self.label.is_empty()
+    }
+}
+
+/// What the lines of a menu do.
+struct Acts<S> {
+    /// Left and Right, which is `true`, go to the menu beside this one.
+    go: Option<Rc<dyn Fn(&mut S, bool)>>,
+    close: Rc<dyn Fn(&mut S)>,
+    run: Rc<dyn Fn(&mut S, usize, &mut Tx)>,
+}
+
+/// The list of a menu. Its lines' keys are `KEY/0` and so on, counting the lines between groups too.
+fn lines<S: 'static>(cx: &Cx, key: &str, items: &[MenuItem], acts: Acts<S>) -> El<S> {
+    let t = cx.theme;
+    let usable: Vec<usize> = (0..items.len()).filter(|i| !items[*i].is_line() && !items[*i].is_off).collect();
+    let mut list = col().key(&format!("{key}/list")).role("menu").p(5.0).min_w(180.0).max_h((cx.height - 12.0).max(44.0)).scroll()
+        .radius(radius::CARD - 2.0).fill(t.raised).border(1.0, t.border).shadow(8.0, 28.0, t.shadow);
+    for (i, item) in items.iter().enumerate() {
+        if item.is_line() {
+            list = list.child(row().py(4.0).px(4.0).child(el().h(1.0).grow(1.0).fill(t.border)));
+            continue;
+        }
+        let (run, close) = (acts.run.clone(), acts.close.clone());
+        let sign = item.icon.or(item.is_on.then_some(Icon::Check));
+        let mut line = row().key(&format!("{key}/{i}")).role("menuitem").label(&item.label).h(28.0).pl(8.0).pr(10.0).gap(8.0)
+            .items_center().radius(radius::SMALL).fill(t.control.fade(0.0)).hover_fill(t.control).press_fill(t.control_press)
+            .disabled(item.is_off)
+            .child(row().size(14.0, 14.0).color(if item.is_on { t.accent } else { t.muted }).maybe(sign.map(|sign| icon(sign, 14.0))))
+            .child(text(&item.label).font(type_::SMALL))
+            .child(spacer().min_w(24.0))
+            .child(text(item.keys).font(type_::CAPTION).color(t.faint))
+            .on_press_tx(move |s: &mut S, tx: &mut Tx| {
+                close(s);
+                run(s, i, tx);
+            });
+        if item.is_on {
+            line = line.checked(true);
+        }
+        if let Some(at) = usable.iter().position(|u| *u == i) {
+            let (all, name, go) = (usable.clone(), key.to_string(), acts.go.clone());
+            line = line.on_key(move |s: &mut S, press: KeyPress, tx: &mut Tx| {
+                let count = all.len();
+                let to = match (press.key, &go) {
+                    (Key::Down, _) => (at + 1) % count,
+                    (Key::Up, _) => (at + count - 1) % count,
+                    (Key::Home, _) => 0,
+                    (Key::End, _) => count - 1,
+                    (Key::Left | Key::Right, Some(go)) => {
+                        go(s, press.key == Key::Right);
+                        return true;
+                    }
+                    _ => return false,
+                };
+                tx.focus(&format!("{name}/{}", all[to]));
+                true
+            });
+            if at == 0 {
+                line = line.autofocus();
+            }
+        }
+        list = list.child(line);
+    }
+    list
+}
+
 /// Things to do, listed below `face` when it is open. `run` gets the place of the one that was picked.
 ///
 /// `face` is any element, such as an `icon_button`. It gets this key, and opens the menu when it is pressed.
-pub fn menu<S: 'static, O: Fn(&mut S, bool) + 'static, F: Fn(&mut S, usize) + 'static>(
+pub fn menu<S: 'static, O: Fn(&mut S, bool) + 'static, F: Fn(&mut S, usize, &mut Tx) + 'static>(
     cx: &Cx,
     key: &str,
     face: El<S>,
-    items: &[(Icon, &str)],
+    items: &[MenuItem],
     is_open: bool,
     open: O,
     run: F,
 ) -> El<S> {
-    let t = cx.theme;
     let open: Rc<dyn Fn(&mut S, bool)> = Rc::new(open);
-    let run: Rc<dyn Fn(&mut S, usize)> = Rc::new(run);
     let toggle = open.clone();
     let face = face.key(key).expanded(is_open).on_press(move |s: &mut S| toggle(s, !is_open));
     if !is_open {
         return face;
     }
-
-    let mut rows = Vec::new();
-    for (i, (picture, name)) in items.iter().enumerate() {
-        let (run, open) = (run.clone(), open.clone());
-        let back = key.to_string();
-        rows.push(
-            row().role("menuitem").label(name)
-                .on_press_tx(move |s: &mut S, tx: &mut Tx| {
-                    open(s, false);
-                    tx.focus(&back);
-                    run(s, i);
-                })
-                .child(el().color(t.muted).child(icon(*picture, 15.0)))
-                .child(text(name).font(type_::BODY)),
-        );
-    }
-    let list = popup(cx, key, "menu", rows, 0, Align::End, Rc::new(move |s: &mut S| open(s, false)));
+    let close: Rc<dyn Fn(&mut S)> = Rc::new(move |s: &mut S| open(s, false));
+    let list = lines(cx, key, items, Acts { go: None, close: close.clone(), run: Rc::new(run) })
+        .anchored(key, Side::Below, Align::End, 6.0)
+        .enter(0.0, -6.0, motion::QUICK)
+        .modal()
+        .on_dismiss(move |s: &mut S| close(s));
     col().child(face).child(list)
+}
+
+/// The height of a `menu_bar`.
+pub const MENU_BAR: f32 = 32.0;
+
+/// The menus at the top of a window. `open` is the one that is open, `set_open` changes that, and `run` gets the menu
+/// and the line that was picked. With one open, the pointer opens another by going there, and so do Left and Right.
+///
+/// The names' keys are `KEY/0` and so on, and the lines' are `KEY/0/3` and so on. What had the focus has it again when
+/// the menu closes.
+pub fn menu_bar<S: 'static, O, F>(cx: &Cx, key: &str, menus: &[(&str, Vec<MenuItem>)], open: Option<usize>, set_open: O, run: F) -> El<S>
+where
+    O: Fn(&mut S, Option<usize>) + 'static,
+    F: Fn(&mut S, usize, usize, &mut Tx) + 'static,
+{
+    let t = cx.theme;
+    let count = menus.len();
+    let set_open: Rc<dyn Fn(&mut S, Option<usize>)> = Rc::new(set_open);
+    let run: Rc<dyn Fn(&mut S, usize, usize, &mut Tx)> = Rc::new(run);
+    let mut bar = row().key(key).role("menubar").h(MENU_BAR).px(6.0).gap(1.0).items_center();
+    for (m, (name, items)) in menus.iter().enumerate() {
+        let is_open = open == Some(m);
+        let own = format!("{key}/{m}");
+        let press = set_open.clone();
+        let mut face = row().key(&own).role("menuitem").label(name).expanded(is_open).h(24.0).px(9.0).center().leaves_focus()
+            .radius(radius::SMALL).fill(if is_open { t.control } else { t.control.fade(0.0) }).hover_fill(t.control)
+            .on_press(move |s: &mut S| press(s, if is_open { None } else { Some(m) }))
+            .child(text(name).font(type_::SMALL));
+        if open.is_some() && !is_open {
+            let over = set_open.clone();
+            face = face.on_hover(move |s: &mut S, is_over: bool| {
+                if is_over {
+                    over(s, Some(m));
+                }
+            });
+        }
+        bar = bar.child(face);
+        if is_open {
+            let (side, shut, pick) = (set_open.clone(), set_open.clone(), run.clone());
+            let acts = Acts {
+                go: Some(Rc::new(move |s: &mut S, is_right: bool| {
+                    side(s, Some(if is_right { (m + 1) % count } else { (m + count - 1) % count }))
+                })),
+                close: Rc::new(move |s: &mut S| shut(s, None)),
+                run: Rc::new(move |s: &mut S, i: usize, tx: &mut Tx| pick(s, m, i, tx)),
+            };
+            bar = bar.child(lines(cx, &own, items, acts).anchored(&own, Side::Below, Align::Start, 4.0));
+        }
+    }
+    if open.is_some() {
+        // All of the bar is modal, and not only the list, so that the pointer can go on to the next menu.
+        bar = bar.modal().on_dismiss(move |s: &mut S| set_open(s, None));
+    }
+    bar
+}
+
+/// A menu at a place in the window, for a click with the right button: keep what `on_menu` gives, and show this while
+/// there is such a place. Its lines' keys are `KEY/0` and so on. Add it to the root, after everything else.
+pub fn context_menu<S: 'static, C, F>(cx: &Cx, key: &str, at: (f32, f32), items: &[MenuItem], close: C, run: F) -> El<S>
+where
+    C: Fn(&mut S) + 'static,
+    F: Fn(&mut S, usize, &mut Tx) + 'static,
+{
+    let close: Rc<dyn Fn(&mut S)> = Rc::new(close);
+    let dismiss = close.clone();
+    let place = format!("{key}/place");
+    let list = lines(cx, key, items, Acts { go: None, close, run: Rc::new(run) })
+        .anchored(&place, Side::Below, Align::Start, 0.0)
+        .enter(0.0, -4.0, motion::QUICK)
+        .modal()
+        .on_dismiss(move |s: &mut S| dismiss(s));
+    // The list hangs from the place itself, and so it goes to the other side of it at the window's edges.
+    el().absolute(at.0, at.1).child(el().key(&place).size(1.0, 1.0)).child(list)
 }

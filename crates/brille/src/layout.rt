@@ -103,27 +103,27 @@ impl<'a> Layout<'a> {
     }
 
     fn measure_anew(&mut self, i: usize, w: Option<Unit>, h: Option<Unit>, room: Option<Unit>) -> (Unit, Unit) {
-        let style = &self.nodes[i].style;
+        let (style, font) = (&self.nodes[i].style, self.nodes[i].font);
         let [left, top, right, bottom] = style.pad;
         let (across, down) = (units(left) + units(right), units(top) + units(bottom));
         match &style.kind {
             Kind::Box => self.flex(i, w, h, room, false),
             Kind::Drawing { width, height, .. } => (units(*width) + across, units(*height) + down),
             Kind::Canvas(_) => (across, down),
-            Kind::Field(_) => (units(FIELD_WIDTH) + across, units(style.font.line) + down),
+            Kind::Field(_) => (units(FIELD_WIDTH) + across, units(font.line) + down),
             Kind::Text(text) => {
-                let natural = units_up(self.fonts.width(style.font, text));
+                let natural = units_up(self.fonts.width(font, text));
                 let limit = w.or(room).map(|limit| at_least_zero(limit - across));
-                let line = units_up(style.font.line);
+                let line = units_up(font.line);
                 match limit {
                     Some(limit) if style.wrap => {
-                        let lines = self.fonts.wrap(style.font, text, points(limit));
+                        let lines = self.fonts.wrap(font, text, points(limit));
                         let widest = lines.iter().fold(0, |most: Unit, line| most.max(units_up(line.width)));
                         (widest + across, line * lines.len() as i32 + down)
                     }
                     // A newline breaks even text that doesn't wrap.
                     _ if text.contains('\n') => {
-                        let lines = self.fonts.wrap(style.font, text, f32::MAX);
+                        let lines = self.fonts.wrap(font, text, f32::MAX);
                         let widest = lines.iter().fold(0, |most: Unit, line| most.max(units_up(line.width)));
                         (widest + across, line * lines.len() as i32 + down)
                     }
@@ -141,7 +141,7 @@ impl<'a> Layout<'a> {
         let style = &node.style;
         if let Kind::Text(text) = &style.kind {
             let room = if style.wrap { points(w - units(style.pad[0]) - units(style.pad[2])) } else { f32::MAX };
-            node.lines = self.fonts.wrap(style.font, text, room);
+            node.lines = self.fonts.wrap(node.font, text, room);
         } else if let Kind::Box | Kind::Canvas(_) = &style.kind {
             self.flex(i, Some(w), Some(h), None, true);
             self.place_absolute(i, w, h);
@@ -179,7 +179,7 @@ impl<'a> Layout<'a> {
         for c in &children {
             let style = &self.nodes[*c].style;
             let (asked_w, asked_h) = (asked_width(style, inner_w), asked_height(style, inner_h));
-            let stretches = style.align_self.unwrap_or(align) == Align::Stretch;
+            let stretches = self.nodes[*c].align_in(align) == Align::Stretch;
             let (along, own) = if is_row { (asked_w, asked_h) } else { (asked_h, asked_w) };
             let known = own.or(match cross {
                 Some(cross) if stretches => {
@@ -261,7 +261,7 @@ impl<'a> Layout<'a> {
         for n in 0..count {
             let c = children[n];
             let style = &self.nodes[c].style;
-            let own = style.align_self.unwrap_or(align);
+            let own = self.nodes[c].align_in(align);
             let mut width = widths[n].unwrap_or(0);
             // A box that fits its children learns how wide it is only from them, and then those that stretch grow.
             let has_size = if is_row { style.height != Size::Fit } else { style.width != Size::Fit };
