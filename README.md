@@ -142,8 +142,10 @@ On a 32-core desktop, using one core:
 
 | | Optimized | Dev build |
 |---|---|---|
-| Redrawing all of 3200x2000 pixels | 2.8 ms | 5.6 ms |
-| The monitor, live, refreshing each second | 6% of a core | 10% of a core |
+| Drawing all of 3200x2000 pixels, by page of the gallery | 2 to 5 ms | 5 to 11 ms |
+| The same with a dialog over the dimmed page | 8 ms | 30 ms |
+| The monitor, live, where rows glide to new places each second | 12% of a core | 19% of a core |
+| The same at 2x | 20% of a core | 43% of a core |
 
 Usually far less is redrawn, since only the areas that changed are. An app where nothing moves waits for events, and uses no CPU.
 
