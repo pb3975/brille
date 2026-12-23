@@ -178,6 +178,6 @@ Brille is under the [Apache License 2.0](LICENSE). As with MIT, you may use it, 
 
 [Inter](fonts/OFL-Inter.txt) and [JetBrains Mono](fonts/OFL-JetBrainsMono.txt) are embedded, both under the SIL Open Font License, which must go along with them too. Folio also embeds [Literata](fonts/OFL-Literata.txt), under the same license. [fonts/build.py](fonts/build.py) makes the embedded versions, and [a script of its own](apps/tally/fonts.py) those of Tally.
 
-An app also contains Rattle's standard library, which is under the Apache License too. So [its license](https://github.com/anthropics/rattle/blob/main/rattle/LICENSE) and [its NOTICE](https://github.com/anthropics/rattle/blob/main/rattle/NOTICE) go along with an app as well.
+An app also contains Rattle's standard library, which is under the Apache License too. So Rattle's [license](https://github.com/anthropics/rattle/blob/main/LICENSE) and [NOTICE](https://github.com/anthropics/rattle/blob/main/NOTICE) go along with an app as well. Some parts of that library are from other projects, under licenses such as MIT that ask for the same. [This list](https://github.com/anthropics/rattle/blob/main/rattle/NOTICE) says which, and where their licenses are.
 
 The `hello` example and the benchmark adapt code from Rune, which is under the [MIT License](bench/LICENSE-Rune.txt). Neither is a part of the library or of the apps.
