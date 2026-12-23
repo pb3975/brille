@@ -27,7 +27,7 @@ The view is a function from the state to elements. It runs again after each even
 
 A handler has to own what it captures, so give it an index or an id rather than a reference. Large data that many places share goes in an `Rc`.
 
-Give a `key` to every element that a test, a script or a person's focus has to find again. A key is used once in a window. If two elements have the same one, the second is drawn in the first one's place and can't be pressed. `--tree` says which that is. An element without a key is known by its place among the others. So a button that something comes and goes above needs one too, as below an error that shows when a field is left. Without it, a click on it can get lost.
+Give a `key` to every element that a test, a script or a person's focus has to find again. A key is used once in a window. If two elements have the same one, the second is drawn in the first one's place and can't be pressed. `--tree` says which that is. An element without a key is known by its place among the others. So a button that something comes and goes above needs one too, as below an error that shows when a field is left. Without it, a click on it can get lost. So does a button in each row of a list that can change its order, or a click can go to the row that is in that place by then.
 
 ## A canvas
 

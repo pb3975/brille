@@ -104,6 +104,14 @@ struct Press {
     counts_away: bool,
 }
 
+/// What tells an element without a key from another that comes to its place.
+#[derive(Default)]
+struct Signs {
+    name: String,
+    /// For each box around it, up to one with a key: how many elements are in that, and all the words up to this one's end.
+    boxes: Vec<(usize, String)>,
+}
+
 /// The last click, to tell whether the next is a double one.
 #[derive(Clone, Copy)]
 struct Click {
@@ -124,6 +132,8 @@ pub struct Runtime<S> {
     /// Something was shown differently since `render`.
     is_dirty: bool,
     press: Option<Press>,
+    /// Of what was last pressed.
+    signs: Signs,
     last_click: Option<Click>,
     hovered: Vec<u64>,
     /// What last got the pointer with no button down.
@@ -167,6 +177,7 @@ impl<S> Runtime<S> {
             is_stale: true,
             is_dirty: true,
             press: None,
+            signs: Signs::default(),
             last_click: None,
             hovered: Vec::new(),
             pointed: None,
@@ -633,19 +644,15 @@ impl<S> Runtime<S> {
         let taker = self.core.above(hot, |n| {
             n.takes_pointer || (is_left && (n.can_press || n.can_drag || (n.is_field() && !n.is_off)))
                 || (button == Button::Right && n.has_menu)
-        }).map(|i| (self.core.nodes[i].id, dump::name(&self.core, i)));
+        });
+        if let Some(i) = taker {
+            self.signs = self.signs_of(i);
+        }
+        let taker = taker.map(|i| self.core.nodes[i].id);
         // An `on_blur` may change the state, and the handlers of the old view don't fit the new one.
         self.settle();
-        let mut found = None;
-        if let Some((id, name)) = taker {
-            // An error that it shows above two buttons without keys puts Save in the place of Cancel. Then neither is
-            // pressed.
-            found = find(&self.core.nodes, id).filter(|i| !self.is_another(*i, &name));
-            if found.is_none() && self.core.focus == Some(id) {
-                self.core.focus = None;
-            }
-        }
-        if let Some(i) = found {
+        if let Some(i) = taker.and_then(|id| self.find_pressed(id)) {
+            self.signs = self.signs_of(i);
             let id = self.core.nodes[i].id;
             let press = Press { id, x, y, button, clicks, counts_away: true };
             self.press = Some(press);
@@ -680,12 +687,46 @@ impl<S> Runtime<S> {
         self.show();
     }
 
-    /// Whether this isn't the element that had this name before the view ran, but one that came to its place.
-    fn is_another(&self, i: usize, name: &str) -> bool {
+    fn signs_of(&self, i: usize) -> Signs {
         let nodes = &self.core.nodes;
-        nodes[i].style.key.is_none()
-            && dump::name(&self.core, i) != name
-            && (0..nodes.len()).any(|n| nodes[n].is_button && dump::name(&self.core, n) == name)
+        let words = |n: &Node| n.style.label.clone().unwrap_or(n.text().to_string());
+        let mut boxes = Vec::new();
+        let mut at = i;
+        while let (None, Some(parent)) = (&nodes[at].style.key, nodes[at].parent) {
+            let before: Vec<String> = nodes[parent + 1..nodes[at].end].iter().map(words).collect();
+            boxes.push((nodes[parent].children.len(), before.join("\n")));
+            at = parent;
+        }
+        Signs { name: dump::name(&self.core, i), boxes }
+    }
+
+    /// Finds what was pressed after the view may have run. An error that comes up above two buttons without keys puts Save
+    /// in the place of Cancel. Then neither is pressed, and Save doesn't get the focus either.
+    fn find_pressed(&mut self, id: u64) -> Option<usize> {
+        let i = find(&self.core.nodes, id)?;
+        if !self.is_another(i) {
+            return Some(i);
+        }
+        if self.core.focus == Some(id) {
+            self.core.focus = None;
+            // It never had it, so there is no `on_blur` to run.
+            self.had_focus = None;
+        }
+        None
+    }
+
+    /// Whether this isn't what was pressed, but another element that came to its place.
+    fn is_another(&self, i: usize) -> bool {
+        let nodes = &self.core.nodes;
+        if nodes[i].style.key.is_some() {
+            return false;
+        }
+        let now = self.signs_of(i);
+        // Something came or went, and not after it. In rows that all have a button to delete them, only this tells.
+        let is_moved = now.boxes.iter().zip(&self.signs.boxes).any(|(now, before)| now.0 != before.0 && now.1 != before.1);
+        // Or they changed places. If no other has its name, only its text has changed.
+        let has_name = |n: usize| nodes[n].is_button && dump::name(&self.core, n) == self.signs.name;
+        is_moved || (now.name != self.signs.name && (0..nodes.len()).any(has_name))
     }
 
     pub fn button_up(&mut self, button: Button, x: f32, y: f32) {
@@ -712,7 +753,7 @@ impl<S> Runtime<S> {
             self.tell(i, Act::Up, press, x, y);
             if (is_over || is_left_behind) && button == Button::Left {
                 // The handler may have changed the view, so it can be elsewhere among the nodes now.
-                if let Some(i) = find(&self.core.nodes, press.id) {
+                if let Some(i) = self.find_pressed(press.id) {
                     self.activate(i);
                 }
             }

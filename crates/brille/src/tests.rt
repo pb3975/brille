@@ -452,6 +452,85 @@ fn an_error_that_a_press_brings_up_presses_no_other_button() {
     assert_eq!(r.state.pressed, vec!["Cancel"]);
 }
 
+/// Rows without keys that all have the same button, below what can come up.
+struct Rows {
+    name: TextEdit,
+    other: TextEdit,
+    error: Option<f32>,
+    note: bool,
+    deleted: Vec<char>,
+    left: u32,
+}
+
+fn rows(s: &Rows, _: &Cx) -> El<Rows> {
+    let name = text_input(&s.name).key("name").h(20.0).on_edit(|s: &mut Rows| &mut s.name).on_blur(|s: &mut Rows| s.error = s.error.or(Some(20.0)));
+    let line = |c: char| {
+        let delete = el().grow(1.0).child(text("Delete")).on_press(move |s: &mut Rows| s.deleted.push(c));
+        row().h(20.0).child(text(&c.to_string())).child(delete)
+    };
+    col().full()
+        .child(name)
+        .maybe(s.error.filter(|high| *high > 0.0).map(|high| text("A name is needed").h(high)))
+        .children("abc".chars().map(line))
+        .maybe(s.note.then(|| line('d')))
+}
+
+fn new_rows(error: Option<f32>) -> Runtime<Rows> {
+    show(Rows { name: TextEdit::new(""), other: TextEdit::new(""), error, note: false, deleted: Vec::new(), left: 0 }, rows)
+}
+
+#[test]
+fn no_other_row_is_deleted_because_an_error_comes_or_goes() {
+    // The press itself brings it up.
+    let mut r = new_rows(None);
+    r.click("name");
+    r.pointer_down(150.0, 50.0);
+    assert_eq!(r.state.error, Some(20.0));
+    r.pointer_up(150.0, 50.0);
+    assert_eq!(r.state.deleted, Vec::<char>::new());
+    // Now nothing moves.
+    r.pointer_down(150.0, 70.0);
+    r.pointer_up(150.0, 70.0);
+    assert_eq!(r.state.deleted, vec!['b']);
+    // Something else does it while the button is down.
+    for (before, after) in [(0.0, 4.0), (0.0, 20.0), (0.0, 45.0), (20.0, 0.0), (4.0, 0.0)] {
+        let mut r = new_rows(Some(before));
+        r.pointer_down(150.0, 50.0);
+        r.state.error = Some(after);
+        r.touch();
+        r.frame(0.01);
+        r.pointer_up(150.0, 50.0);
+        assert_eq!(r.state.deleted, Vec::<char>::new(), "{before} {after}");
+    }
+}
+
+#[test]
+fn a_row_is_deleted_though_another_comes_below() {
+    let mut r = new_rows(Some(0.0));
+    r.pointer_down(150.0, 50.0);
+    r.state.note = true;
+    r.touch();
+    r.frame(0.01);
+    r.pointer_up(150.0, 50.0);
+    assert_eq!(r.state.deleted, vec!['b']);
+}
+
+#[test]
+fn what_comes_to_the_place_of_a_button_does_not_lose_the_focus() {
+    let mut r = show(Rows { name: TextEdit::new(""), other: TextEdit::new(""), error: None, note: false, deleted: Vec::new(), left: 0 }, |s: &Rows, _: &Cx| {
+        col().full()
+            .child(text_input(&s.name).key("name").h(20.0).on_edit(|s: &mut Rows| &mut s.name).on_blur(|s: &mut Rows| s.error = Some(20.0)))
+            .maybe(s.error.map(|high| text("A name is needed").h(high)))
+            .child(text_input(&s.other).h(20.0).on_edit(|s: &mut Rows| &mut s.other).on_blur(|s: &mut Rows| s.left += 1))
+            .child(el().h(20.0).child(text("Save")).on_press(|_: &mut Rows| {}))
+    });
+    r.click("name");
+    r.pointer_down(150.0, 50.0);
+    r.pointer_up(150.0, 50.0);
+    r.finish_motion();
+    assert_eq!((r.state.error, r.state.left), (Some(20.0), 0));
+}
+
 #[test]
 fn a_button_is_pressed_though_the_press_itself_changes_its_text() {
     let mut r = show((TextEdit::new("7"), String::new(), 0), |s: &(TextEdit, String, u32), _: &Cx| {
