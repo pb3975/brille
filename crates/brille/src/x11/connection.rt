@@ -272,18 +272,19 @@ impl Connection {
         const NAP: f32 = 0.05;
         let nap = waker.is_some_and(|w| w.descriptor().is_none());
         let seconds = if nap { Some(seconds.unwrap_or(NAP).min(NAP)) } else { seconds };
-        let mut entries = Vec::new();
-        for descriptor in [Some(self.stream.descriptor()), waker.and_then(|w| w.descriptor())].into_iter().flatten() {
-            entries.extend_from_slice(&(descriptor as u32).to_le_bytes());
-            entries.extend_from_slice(&[READABLE, 0, 0, 0]);
-        }
+        // An entry whose descriptor is -1 is skipped.
+        let own = self.stream.descriptor().to_le_bytes();
+        let other = waker.and_then(|w| w.descriptor()).unwrap_or(-1).to_le_bytes();
+        let mut entries = [
+            own[0], own[1], own[2], own[3], READABLE, 0, 0, 0,
+            other[0], other[1], other[2], other[3], READABLE, 0, 0, 0,
+        ];
         let wait = match seconds {
             // Rounded up, so that a short wait isn't a busy loop.
             Some(s) => (s.max(0.0) * 1000.0).ceil().min(1_000_000.0) as u32,
             None => u32::MAX,
         };
-        let length = entries.len() as u32 / 8;
-        let count = linux::poll(&mut entries, length, wait);
+        let count = linux::poll(&mut entries, 2, wait);
         if count <= 0 || entries[6] == 0 {
             // Nothing came, or a signal or the waker did.
             return Ok(false);
