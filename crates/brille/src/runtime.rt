@@ -727,8 +727,7 @@ impl<S> Runtime<S> {
         }
         if let Some(key) = tx.focus {
             self.settle();
-            self.core.focus = Some(key_id(&key));
-            self.core.touched = self.core.time;
+            self.core.focus_on(key_id(&key));
             self.is_stale = true;
         }
         if let Some(key) = tx.reveal {

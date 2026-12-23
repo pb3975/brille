@@ -375,6 +375,32 @@ fn a_log_stays_at_its_end() {
 }
 
 #[test]
+fn what_gets_the_focus_is_scrolled_to() {
+    let mut r = show(7, |s: &u32, _: &Cx| {
+        let first = *s;
+        col().full().child(col().key("list").h(50.0).scroll().children((0..10).map(|i| {
+            let line = el().key(&format!("{i}")).h(20.0).on_press(|_: &mut u32| {}).on_key(move |_: &mut u32, press: KeyPress, tx: &mut Tx| {
+                let to = if press.key == Key::Down { i + 1 } else { 0 };
+                tx.focus(&format!("{to}"));
+                true
+            });
+            if i == first { line.autofocus() } else { line }
+        })))
+    });
+    r.finish_motion();
+    // The eighth, 140 down, with a little room below it.
+    assert_eq!(rect(&mut r, "7").1, 22.0);
+    // Two keys at once go just as far as one after the other.
+    press(&mut r, Key::Down);
+    press(&mut r, Key::Down);
+    r.finish_motion();
+    assert_eq!(rect(&mut r, "9").1, 30.0);
+    press(&mut r, Key::Home);
+    r.finish_motion();
+    assert_eq!(rect(&mut r, "0").1, 0.0);
+}
+
+#[test]
 fn what_is_scrolled_away_cannot_be_pressed() {
     let mut r = show(0, long);
     r.pointer_down(10.0, 70.0);

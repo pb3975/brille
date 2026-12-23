@@ -82,6 +82,8 @@ pub struct Core {
     pub touched: f32,
     /// The elements with `autofocus` in the last view, which have had their turn.
     seen: Vec<u64>,
+    /// What just got the focus, and is to be scrolled to once it is known where it is.
+    reveals: Option<u64>,
 
     pub shown: Vec<Option<Shown>>,
     hits: Vec<Bounds>,
@@ -155,6 +157,7 @@ impl Core {
             modal: None,
             touched: 0.0,
             seen: Vec::new(),
+            reveals: None,
             shown: Vec::new(),
             hits: Vec::new(),
             hit_nodes: Vec::new(),
@@ -332,6 +335,7 @@ impl Core {
             let is_new = !self.shown_before(node.id);
             if node.style.autofocus && node.can_focus() && is_new {
                 self.focus = Some(node.id);
+                self.reveals = self.focus;
                 self.touched = self.time;
             }
         }
@@ -484,8 +488,10 @@ impl Core {
         let mut from = self.nodes[i].parent;
         while let Some(outer) = self.above(from, |n| n.style.scroll) {
             if let Some(view) = self.shown[outer] {
-                let above = view.rect.y + 8.0 - shown.rect.y;
-                let below = shown.rect.bottom() - view.rect.bottom() + 8.0;
+                // It may be on its way already.
+                let ahead = self.kept.get(&self.nodes[outer].id).map_or(0.0, |k| k.scroll.target - k.scroll.value);
+                let above = view.rect.y + 8.0 - shown.rect.y + ahead;
+                let below = shown.rect.bottom() - view.rect.bottom() + 8.0 - ahead;
                 if above > 0.0 {
                     self.scroll_by(outer, -above);
                 } else if below > 0.0 {
@@ -497,6 +503,13 @@ impl Core {
     }
 
     // ---- The focus
+
+    /// Gives a node the focus, and scrolls to it.
+    pub fn focus_on(&mut self, id: u64) {
+        self.focus = Some(id);
+        self.reveals = Some(id);
+        self.touched = self.time;
+    }
 
     pub fn focused(&self) -> Option<usize> {
         find(&self.nodes, self.focus?)
@@ -569,6 +582,9 @@ impl Core {
         self.shown = out.shown;
         self.hits = out.hits;
         self.hit_nodes = out.hit_nodes;
+        if let Some(i) = self.reveals.take().and_then(|id| find(&self.nodes, id)) {
+            self.reveal(i);
+        }
     }
 
     /// Where a floating node goes: on the side that it asks for, unless only the other has room.
