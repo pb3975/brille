@@ -789,6 +789,30 @@ fn the_focus_has_a_ring_unless_the_element_shows_it() {
 }
 
 #[test]
+fn a_ring_shows_where_a_key_took_the_focus() {
+    let mut r = show((), |_, _| {
+        let to = |key: &'static str| move |_: &mut (), press: KeyPress, tx: &mut Tx| {
+            tx.focus(key);
+            press.key == Key::Right
+        };
+        row().p(20.0).gap(20.0).child(el().key("a").size(20.0, 20.0).focusable(true).on_key(to("b")))
+            .child(el().key("b").size(20.0, 20.0).focusable(true).on_press_tx(|_: &mut (), tx: &mut Tx| tx.focus("a")))
+    });
+    r.click("a");
+    r.pointer_move(150.0, 90.0);
+    r.render();
+    let plain = r.pixels().clone();
+    press(&mut r, Key::Right);
+    r.render();
+    assert!(r.focused().as_deref() == Some("b") && !same_pixels(&plain, r.pixels()));
+    // The pointer shows by itself where it is.
+    r.click("b");
+    r.pointer_move(150.0, 90.0);
+    r.render();
+    assert!(r.focused().as_deref() == Some("a") && same_pixels(&plain, r.pixels()));
+}
+
+#[test]
 fn a_view_knows_what_has_the_focus() {
     let mut r = show((), |_: &(), cx: &Cx| {
         let on = if cx.has_focus("a") { "first" } else if cx.has_focus("b") { "second" } else { "none" };

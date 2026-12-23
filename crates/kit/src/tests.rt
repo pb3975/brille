@@ -554,6 +554,54 @@ fn a_menu_bar_by_pointer_and_by_keys() {
 }
 
 #[test]
+fn keys_leave_a_menu_where_the_pointer_rests() {
+    let mut r = start_menus(600.0, 400.0);
+    r.click("menu/0");
+    r.frame(0.1);
+    press(&mut r, Key::Right);
+    r.frame(0.1);
+    assert_eq!(r.state.open, Some(1));
+    press(&mut r, Key::Left);
+    r.frame(0.1);
+    press(&mut r, Key::Escape);
+    r.frame(0.1);
+    // Nor does it matter to a menu that keys open while the pointer is on another name.
+    r.key(KeyPress { key: Key::Tab, mods: Mods { shift: true, ..Mods::NONE } });
+    assert_eq!(r.focused().as_deref(), Some("menu/1"));
+    press(&mut r, Key::Enter);
+    r.frame(0.1);
+    assert_eq!(r.state.open, Some(1));
+    // It still counts once it moves to another name.
+    let (x, y) = r.find("menu/1").unwrap();
+    r.pointer_move(x, y);
+    r.frame(0.0);
+    let (x, y) = r.find("menu/0").unwrap();
+    r.pointer_move(x, y);
+    r.frame(0.0);
+    assert_eq!(r.state.open, Some(0));
+}
+
+#[test]
+fn a_long_menu_leaves_the_bar_free() {
+    fn view(s: &Menus, cx: &Cx) -> El<Menus> {
+        let menus = [("Long", (0..20).map(|i| MenuItem::new(&format!("Line {i}"), "")).collect::<Vec<MenuItem>>())];
+        let bar = menu_bar(cx, "menu", &menus, s.open, |s: &mut Menus, open| s.open = open, |s: &mut Menus, m, i, _: &mut Tx| s.ran.push(format!("{m}/{i}")));
+        col().full().child(bar)
+    }
+    for height in [300.0, 90.0] {
+        let mut r = Runtime::new(Menus::default(), view, (400.0, height), Env { is_dark: true, scale: 1.0 });
+        r.click("menu/0");
+        r.finish_motion();
+        let (list, name) = (r.rect("menu/0/list").unwrap(), r.rect("menu/0").unwrap());
+        assert!(list.y >= name.bottom() && list.bottom() <= height, "{list:?}");
+        press(&mut r, Key::Up);
+        r.finish_motion();
+        r.click("menu/0/19");
+        assert_eq!(r.state.ran, ["0/19"]);
+    }
+}
+
+#[test]
 fn a_menu_bar_gives_the_focus_back() {
     let mut r = start_menus(600.0, 400.0);
     r.type_text("a");

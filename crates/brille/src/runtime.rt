@@ -1093,6 +1093,8 @@ impl<S> Runtime<S> {
             if let Some(run) = find(&self.core.nodes, id).and_then(|i| self.handlers[i].key.clone()) {
                 let mut tx = Tx::new();
                 let is_used = run(&mut self.state, press, &mut tx);
+                // Whoever moves the focus with a key wants to see where it went.
+                self.core.shows_focus |= tx.focus.is_some();
                 self.absorb(tx);
                 if is_used {
                     return true;

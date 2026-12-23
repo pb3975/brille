@@ -250,14 +250,14 @@ where
             .radius(radius::SMALL).fill(if is_open { t.control } else { t.control.fade(0.0) }).hover_fill(t.control)
             .on_press(move |s: &mut S| press(s, if is_open { None } else { Some(m) }))
             .child(text(name).font(type_::SMALL));
-        if open.is_some() && !is_open {
-            let over = set_open.clone();
-            face = face.on_hover(move |s: &mut S, is_over: bool| {
-                if is_over {
-                    over(s, Some(m));
-                }
-            });
-        }
+        // Always there, since what starts to listen hears at once of a pointer that rests on it. Keys couldn't leave
+        // the menu below it then.
+        let (over, follows) = (set_open.clone(), open.is_some() && !is_open);
+        face = face.on_hover(move |s: &mut S, is_over: bool| {
+            if is_over && follows {
+                over(s, Some(m));
+            }
+        });
         bar = bar.child(face);
         if is_open {
             let (side, shut, pick) = (set_open.clone(), set_open.clone(), run.clone());
@@ -268,7 +268,9 @@ where
                 close: Rc::new(move |s: &mut S| shut(s, None)),
                 run: Rc::new(move |s: &mut S, i: usize, tx: &mut Tx| pick(s, m, i, tx)),
             };
-            bar = bar.child(lines(cx, &own, items, acts).anchored(&own, Side::Below, Align::Start, 4.0));
+            // No higher than what is below the bar. Over it, a second click on the name would run a line.
+            let list = lines(cx, &own, items, acts).max_h((cx.height - MENU_BAR - 6.0).max(44.0));
+            bar = bar.child(list.anchored(&own, Side::Below, Align::Start, 4.0));
         }
     }
     if open.is_some() {
