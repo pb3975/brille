@@ -78,13 +78,11 @@ pub fn select<S: 'static, O: Fn(&mut S, bool) + 'static, F: Fn(&mut S, usize) + 
     for (i, option) in options.iter().enumerate() {
         let is_on = selected == Some(i);
         let (set, open) = (set.clone(), open.clone());
-        let name = key.to_string();
         rows.push(
             row().role("option").label(option).checked(is_on)
-                .on_press_tx(move |s: &mut S, tx: &mut Tx| {
+                .on_press(move |s: &mut S| {
                     set(s, i);
                     open(s, false);
-                    tx.focus(&name);
                 })
                 .child(text(option).grow(1.0))
                 .child(row().size(14.0, 14.0).color(t.accent).maybe(is_on.then(|| icon(Icon::Check, 14.0)))),
@@ -198,7 +196,8 @@ fn lines<S: 'static>(cx: &Cx, key: &str, items: &[MenuItem], acts: Acts<S>) -> E
     list
 }
 
-/// Things to do, listed below `face` when it is open. `run` gets the place of the one that was picked.
+/// Things to do, listed below `face` when it is open. `run` gets the place of the one that was picked, and a `Tx` to
+/// copy, to quit or to move the focus. Otherwise the focus goes back to where it was, unless what `run` shows takes it.
 ///
 /// `face` is any element, such as an `icon_button`. It gets this key, and opens the menu when it is pressed.
 pub fn menu<S: 'static, O: Fn(&mut S, bool) + 'static, F: Fn(&mut S, usize, &mut Tx) + 'static>(

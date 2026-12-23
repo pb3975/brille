@@ -103,7 +103,7 @@ impl Keyboard {
             }
         }
         let mods = Mods { shift: shift || symbol == LEFT_TAB, ctrl: has(CONTROL), alt: has(ALT) };
-        Some(KeyPress { key, mods })
+        Some(KeyPress::of(key, mods))
     }
 }
 
@@ -233,7 +233,15 @@ mod tests {
         assert_eq!(k.read(8, SHIFT).unwrap().key, Key::Char('A'));
         assert_eq!(k.read(8, CAPS_LOCK).unwrap().key, Key::Char('A'));
         assert_eq!(k.read(8, CAPS_LOCK | SHIFT).unwrap().key, Key::Char('a'));
-        assert!(k.read(8, CONTROL).unwrap().mods.ctrl);
+    }
+
+    #[test]
+    fn a_shortcut_is_the_same_letter_with_shift_and_caps_lock() {
+        let k = keyboard();
+        for state in [CONTROL, CONTROL | SHIFT, CONTROL | CAPS_LOCK, CONTROL | CAPS_LOCK | SHIFT, ALT | SHIFT, ALT | CAPS_LOCK] {
+            let press = k.read(8, state).unwrap();
+            assert_eq!((press.key, press.mods), (Key::Char('a'), Keyboard::mods(state)), "{state}");
+        }
     }
 
     #[test]

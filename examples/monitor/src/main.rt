@@ -242,7 +242,7 @@ fn processes(s: &State, cx: &Cx) -> El<State> {
                 .child(text("Processes").font(type_::HEADING))
                 .child(badge(cx, Tone::Neutral, &count.to_string()))
                 .child(spacer())
-                .child(segmented(cx, "order", &ORDERS, s.order, |s: &mut State, i| s.order = i).align_self(brille::Align::Center))
+                .child(segmented(cx, "order", &ORDERS, s.order, |s: &mut State, i| s.order = i))
                 .child(search(cx, "filter", &s.filter, |s: &mut State| &mut s.filter).w(180.0)),
         )
         .child(

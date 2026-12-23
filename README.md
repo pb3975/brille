@@ -84,7 +84,7 @@ If your system's coreutils aren't GNU's, as on recent Ubuntu, put links to GNU's
 | `tools/build.sh examples/gallery` | Builds `build/dev/gallery` in well under a second, **with no proofs** |
 | `tools/build.sh --o3 examples/gallery` | The same, optimized, in `build/o3` |
 | `tools/test.sh` | Runs the tests, with no proofs |
-| `tools/window_test.py` | Uses the gallery in a real X11 window, and compares every pixel with a headless run. Needs Xvfb and xdotool |
+| `tools/window_test.py` | Uses `build/dev/gallery` in a real X11 window, and compares every pixel with a headless run. Build that first. Needs Xvfb and xdotool |
 | `tools/bazel.sh test //...` | Proves everything, then builds it and runs the tests |
 
 Use the first while you work, and the last for what you ship. A proved program is at `bazel-bin/examples/gallery/gallery`. Give your own app's rule `o3 = True`, as the examples have, since painting takes twice as long without it.
@@ -100,7 +100,7 @@ build/dev/gallery --scene dialog --snap dialog.png       # a state that the app 
 build/dev/gallery --script steps.txt                     # click, type, drag, wait, expect
 ```
 
-The clock is simulated, so the same script gives the same pixels each time. `--help` lists every option and step. In a test, [`Runtime`](crates/brille/src/runtime.rt) does the same from code, as in [the kit's tests](crates/kit/src/tests.rt).
+The clock is simulated, so the same script gives the same pixels each time. `--help` lists every option and step. `--size`, `--scale`, `--scene`, `--light` and `--dark` work for a window too. Without `--scale`, a window goes by the variable `BRILLE_SCALE`, or else by the desktop's `Xft.dpi`. In a test, [`Runtime`](crates/brille/src/runtime.rt) does the same from code, as in [the kit's tests](crates/kit/src/tests.rt).
 
 ## What is proved
 

@@ -42,14 +42,15 @@ pub fn wide_dialog<S: 'static, F: Fn(&mut S) + 'static>(
     row().key(&format!("{key}/scrim")).cover().center().modal().fill(t.scrim).enter(0.0, 0.0, motion::QUICK).child(panel)
 }
 
-/// Says briefly that something happened, at the bottom of the window. Add it to the root, after everything else.
+/// Says briefly that something happened, at the bottom of the window. A message that is too long for one line has more.
+/// Add it to the root, after everything else.
 pub fn toast<S>(cx: &Cx, key: &str, tone: Tone, message: &str, action: Option<El<S>>) -> El<S> {
     let t = cx.theme;
     let note = row().key(key).role("status").label(message).items_center().gap(10.0).pl(14.0).pr(if action.is_some() { 6.0 } else { 14.0 })
-        .py(5.0).min_h(42.0).max_w(cx.width - 16.0).radius(radius::CARD).fill(t.raised).border(1.0, t.border).shadow(8.0, 28.0, t.shadow)
-        .enter(0.0, 16.0, motion::SNAPPY)
+        .min_h(42.0).radius(radius::CARD).fill(t.raised).border(1.0, t.border).shadow(8.0, 28.0, t.shadow)
+        .enter(0.0, 16.0, motion::SNAPPY).shrink()
         .child(el().size(8.0, 8.0).radius(radius::FULL).fill(tone.color(&t)))
-        .child(text(message).font(type_::LABEL).wrap().shrink())
+        .child(text(message).font(type_::LABEL).py(12.0).wrap().shrink())
         .maybe(action);
-    row().inset(Some(0.0), None, Some(0.0), Some(20.0)).justify(brille::Justify::Center).child(note)
+    row().inset(Some(16.0), None, Some(16.0), Some(20.0)).justify(brille::Justify::Center).child(note)
 }

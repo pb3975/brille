@@ -74,6 +74,8 @@ impl Mods {
     pub const CTRL: Mods = Mods { shift: false, ctrl: true, alt: false };
 }
 
+/// With Ctrl or Alt a letter is always the small one, whatever Shift and Caps Lock do. So Ctrl+Shift+Z is
+/// `Key::Char('z')`, and `mods.shift` tells it from Ctrl+Z.
 #[derive(Clone, Copy, PartialEq, Debug)]
 pub struct KeyPress {
     pub key: Key,
@@ -81,6 +83,15 @@ pub struct KeyPress {
 }
 
 impl KeyPress {
+    /// What a keyboard or a script makes, by the rule above.
+    pub(crate) fn of(key: Key, mods: Mods) -> KeyPress {
+        let key = match key {
+            Key::Char(c) if mods.ctrl || mods.alt => Key::Char(c.to_lowercase().next().unwrap_or(c)),
+            _ => key,
+        };
+        KeyPress { key, mods }
+    }
+
     /// Whether this is a character with neither Control nor Alt.
     pub fn is_plain(&self, c: char) -> bool {
         self.key == Key::Char(c) && !self.mods.ctrl && !self.mods.alt
@@ -188,7 +199,8 @@ impl Tx {
         Tx::default()
     }
 
-    /// Closes the window.
+    /// Closes the window at once, without `App::on_close`. A key or a button that quits has to ask about unsaved work
+    /// itself.
     pub fn quit(&mut self) {
         self.quit = true;
     }
@@ -198,8 +210,8 @@ impl Tx {
         self.copied = Some(text.to_string());
     }
 
-    /// Moves the keyboard's focus to the element with this key. If a dialog is in front of it, that keeps the focus
-    /// until it closes.
+    /// Moves the keyboard's focus to the element with this key. If that is behind a dialog, it gets the focus once the
+    /// dialog closes.
     pub fn focus(&mut self, key: &str) {
         self.focus = Some(key.to_string());
     }

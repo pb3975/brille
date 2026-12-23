@@ -36,7 +36,7 @@ It also writes what it drew to `build/cards.png`, if there is a `build` folder. 
 ```sh
 cargo build --profile perf -p cards
 CARDS=all taskset -c 2 target/perf/cards list                # preparing; CARDS=one for one card
-RUNE_CPU_FIRST=only python3 rune_frames.py target/perf/cards 1000   # finished pixels
+RUNE_CPU_FIRST=only python3 PATH/TO/brille/bench/rune_frames.py target/perf/cards 1000   # finished pixels
 ```
 
 **GPUI:** apply [gpui.patch](gpui.patch) to Zed's repository at that commit, then:

@@ -113,6 +113,21 @@ fn a_menu_opens_where_there_is_room() {
     assert_eq!(rect(&mut low, "menu").1, 40.0);
 }
 
+#[test]
+fn what_fits_is_not_stretched_and_goes_where_the_others_do() {
+    let mut r = show((), |_, _| {
+        let small = |key: &str| row().key(key).fit().child(el().size(20.0, 10.0));
+        col().full()
+            .child(col().w(100.0).child(small("in a column")))
+            .child(row().h(40.0).child(small("in a row")))
+            .child(row().h(40.0).items_center().child(small("centered")).child(small("on its own").align_self(Align::End)))
+    });
+    assert_eq!(rect(&mut r, "in a column"), (0.0, 0.0, 20.0, 10.0));
+    assert_eq!(rect(&mut r, "in a row"), (0.0, 10.0, 20.0, 10.0));
+    assert_eq!(rect(&mut r, "centered"), (0.0, 65.0, 20.0, 10.0));
+    assert_eq!(rect(&mut r, "on its own"), (20.0, 80.0, 20.0, 10.0));
+}
+
 // ---- The pointer
 
 #[derive(Default)]
@@ -507,8 +522,7 @@ fn a_canvas_hears_every_button_and_goes_on_outside() {
     r.button_up(Button::Left, 20.0, 10.0);
     r.button_up(Button::Middle, 20.0, 10.0);
     assert_eq!(heard(&mut r), vec![
-        "Down Middle 30,10 by 0,0 x1", "Move Middle 20,-30 by -10,-40 x1", "Move Middle 20,-30 by -10,-40 x1",
-        "Move Middle 20,-30 by -10,-40 x1", "Up Middle 20,-30 by -10,-40 x1",
+        "Down Middle 30,10 by 0,0 x1", "Move Middle 20,-30 by -10,-40 x1", "Up Middle 20,-30 by -10,-40 x1",
     ]);
     r.pointer_down(30.0, 50.0);
     r.pointer_up(30.0, 50.0);
@@ -518,6 +532,18 @@ fn a_canvas_hears_every_button_and_goes_on_outside() {
     assert_eq!(clicks, vec!["Down Left 30,10 by 0,0 x1", "Down Left 31,10 by 0,0 x2"]);
     r.button_down(Button::Right, 5.0, 6.0);
     assert_eq!(heard(&mut r), vec!["menu 5,6"]);
+}
+
+#[test]
+fn a_click_without_a_move_is_no_drag() {
+    let mut r = show(Pad::default(), pad);
+    r.pointer_down(30.0, 50.0);
+    r.pointer_up(30.0, 50.0);
+    assert_eq!(heard(&mut r), vec!["Down Left 30,10 by 0,0 x1", "Up Left 30,10 by 0,0 x1"]);
+    // A button that comes up elsewhere has moved, even if nothing said so before.
+    r.pointer_down(80.0, 50.0);
+    r.pointer_up(90.0, 50.0);
+    assert_eq!(heard(&mut r), vec!["Down Left 80,10 by 0,0 x1", "Move Left 90,10 by 10,0 x1", "Up Left 90,10 by 10,0 x1"]);
 }
 
 #[test]
@@ -878,6 +904,102 @@ fn escape_closes_what_is_on_top_and_the_focus_goes_back() {
     assert_eq!((r.state.closed, r.state.behind), (1, 0));
     press(&mut r, Key::Escape);
     assert_eq!(r.state.behind, 1);
+}
+
+#[test]
+fn what_is_behind_a_dialog_gets_the_focus_once_that_closes() {
+    /// How many of a dialog and the menu in it are open.
+    fn layered(open: &u32, _: &Cx) -> El<u32> {
+        let menu = (*open > 1).then(|| col().key("menu").modal().child(el().key("item").size(9.0, 9.0).focusable(true)));
+        let dialog = (*open > 0).then(|| {
+            col().key("dialog").modal().child(el().key("yes").size(9.0, 9.0).focusable(true)).child(el().key("no").size(9.0, 9.0).focusable(true))
+                .maybe(menu)
+        });
+        col().full().child(el().key("page").size(9.0, 9.0).focusable(true)).maybe(dialog)
+    }
+    let mut r = show(1, layered);
+    assert_eq!(r.focused().as_deref(), Some("yes"));
+    r.state = 2;
+    r.touch();
+    assert_eq!(r.focused().as_deref(), Some("item"));
+    // Neither takes the focus from the menu, and each gets it when it is on top.
+    r.core.focus_on(super::tree::key_id("page"));
+    r.core.focus_on(super::tree::key_id("no"));
+    for wanted in ["item", "no", "page"] {
+        r.touch();
+        assert_eq!(r.focused().as_deref(), Some(wanted));
+        r.state = r.state.saturating_sub(1);
+    }
+}
+
+#[test]
+fn a_box_with_autofocus_gives_the_focus_to_its_field() {
+    let mut r = show(false, |has_note: &bool, _| {
+        col().full().maybe(has_note.then(|| el().size(9.0, 9.0)))
+            .child(row().autofocus().child(text("Find")).child(text_input(&TextEdit::new("")).key("field")))
+            .child(el().key("other").size(9.0, 9.0).focusable(true))
+    });
+    assert_eq!(r.focused().as_deref(), Some("field"));
+    // The box has no key, so another place makes it another one. The field is the same, and has had its turn.
+    r.click("other");
+    r.state = true;
+    r.touch();
+    assert_eq!(r.focused().as_deref(), Some("other"));
+}
+
+#[test]
+fn help_stays_away_from_an_open_menu() {
+    let view: fn(&bool, &Cx) -> El<bool> = |is_open, _| {
+        let menu = is_open.then(|| col().key("menu").size(80.0, 30.0).anchored("button", Side::Below, Align::Start, 5.0).modal());
+        col().full().child(el().key("button").size(20.0, 20.0).help("More")).maybe(menu)
+    };
+    for is_open in [false, true] {
+        let mut r = show(is_open, view);
+        r.pointer_move(10.0, 10.0);
+        r.render();
+        let before = r.pixels().clone();
+        r.frame(1.0);
+        r.render();
+        assert_eq!(same_pixels(&before, r.pixels()), is_open);
+    }
+}
+
+#[test]
+fn help_shows_though_the_view_runs_again() {
+    let mut r = show((), |_: &(), _| col().full().child(el().key("button").size(20.0, 20.0).help("More")));
+    r.pointer_move(10.0, 10.0);
+    r.render();
+    let before = r.pixels().clone();
+    for _ in 0..10 {
+        r.touch();
+        r.frame(0.1);
+    }
+    r.render();
+    assert!(!same_pixels(&before, r.pixels()));
+}
+
+#[test]
+fn what_a_field_shows_is_found_after_all_else() {
+    let mut r = show((), |_, _| {
+        let field = |key: &str, text: &str| text_input(&TextEdit::new(text)).key(key).placeholder("Name");
+        col().full().child(field("typed", "Add")).child(field("empty", "")).child(field("secret", "ab").secret())
+            .child(row().key("button").on_press(|_: &mut ()| {}).child(text("Add").key("add")))
+            .child(field("other", "Milk"))
+    });
+    for (text, key) in [("Milk", "other"), ("Name", "empty"), ("••", "secret"), ("Add", "add")] {
+        assert_eq!(r.find_text(text), r.find(key), "{text}");
+    }
+    assert!(r.find_text("ab").is_none());
+}
+
+#[test]
+fn the_tree_names_what_is_disabled_and_what_has_the_same_key() {
+    let mut r = show((), |_, _| {
+        let button = |key: &str, name: &str| row().key(key).h(20.0).on_press(|_: &mut ()| {}).child(text(name));
+        col().full().child(button("off", "Off").disabled(true)).child(button("same", "A")).child(button("same", "B"))
+    });
+    assert_eq!(r.tree(), "box 0,0 200x100\n  button \"Off\" #off 0,0 200x20 disabled\n  button \"A\" #same 0,20 200x20\n  \
+        button \"B\" #same (another element has this key) 0,20 200x20\n");
 }
 
 #[test]

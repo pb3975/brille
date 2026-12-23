@@ -1,6 +1,6 @@
 //! The window and its loop.
 
-use super::super::app::App;
+use super::super::app::{App, Timers};
 use super::super::input::{Button, Cursor, Key};
 use super::super::runtime::{Env, Runtime};
 use super::connection::{Connection, Packet, Request};
@@ -102,7 +102,7 @@ fn atom(connection: &mut Connection, name: &str) -> Result<u32, String> {
     Ok(connection.ask(request)?.long(8))
 }
 
-/// How many pixels a point has: from `BRILLE_SCALE`, or else the desktop's text resolution.
+/// How many pixels a point has if `--scale` doesn't say: from `BRILLE_SCALE`, or else the desktop's text resolution.
 fn read_scale(connection: &mut Connection) -> f32 {
     if let Some(scale) = env::var("BRILLE_SCALE").ok().and_then(|s| s.parse::<f32>().ok()) {
         if scale >= 0.5 && scale <= 8.0 {
@@ -198,9 +198,9 @@ fn make_cursors(connection: &mut Connection) -> [u32; SHAPES.len()] {
 }
 
 impl Window {
-    fn open(title: &str, size: (f32, f32), least: (f32, f32), ground: u32) -> Result<Window, String> {
+    fn open(title: &str, size: (f32, f32), least: (f32, f32), scale: Option<f32>, ground: u32) -> Result<Window, String> {
         let mut connection = Connection::open()?;
-        let scale = read_scale(&mut connection);
+        let scale = scale.unwrap_or_else(|| read_scale(&mut connection));
         let atoms = Atoms {
             protocols: atom(&mut connection, "WM_PROTOCOLS")?,
             delete: atom(&mut connection, "WM_DELETE_WINDOW")?,
@@ -434,8 +434,7 @@ impl Window {
                     if !self.held.iter().any(|held| held.0 == event.byte(1)) {
                         self.held.push((event.byte(1), press.key));
                     }
-                    let is_paste = press.mods.ctrl && (press.key == Key::Char('v') || press.key == Key::Char('V'));
-                    if is_paste {
+                    if press.mods.ctrl && press.key == Key::Char('v') {
                         self.paste(runtime)?;
                     } else {
                         runtime.key(press);
@@ -525,9 +524,9 @@ fn until_due(drawn: Option<Instant>) -> f32 {
 }
 
 pub fn run<S>(app: App<S>) -> Result<(), String> {
-    let App { title, size, least, state, view, timer, is_dark, fonts, on_frame, on_wake, on_close, opened, .. } = app;
+    let App { title, size, least, state, view, timers, is_dark, scale, fonts, on_frame, on_wake, on_close, opened, .. } = app;
     let ground = super::super::tok::theme(is_dark).bg.pack() & 0xffffff;
-    let mut window = Window::open(&title, size, least, ground)
+    let mut window = Window::open(&title, size, least, scale, ground)
         .map_err(|e| format!("can't open a window: {e}\nto run without one, use --snap FILE, --tree or --script FILE"))?;
     if let Some(title) = opened {
         window.set_title(&title);
@@ -543,7 +542,7 @@ pub fn run<S>(app: App<S>) -> Result<(), String> {
     }
 
     let mut last = Instant::now();
-    let mut until_timer = timer.as_ref().map(|t| t.every);
+    let mut timers = Timers::new(timers);
     let mut wait: Option<f32> = Some(0.0);
     let mut is_mapped = false;
     let mut drawn: Option<Instant> = None;
@@ -563,14 +562,8 @@ pub fn run<S>(app: App<S>) -> Result<(), String> {
             None
         };
         runtime.advance(dt, tick);
-        if let (Some(left), Some(timer)) = (until_timer, &timer) {
-            let left = left - dt;
-            until_timer = Some(left);
-            if left <= 0.0 {
-                (timer.run)(&mut runtime.state);
-                runtime.touch();
-                until_timer = Some(timer.every.max(FRAME));
-            }
+        if timers.pass(dt, &mut runtime.state) {
+            runtime.touch();
         }
 
         let mut exposed = Vec::new();
@@ -625,12 +618,7 @@ pub fn run<S>(app: App<S>) -> Result<(), String> {
             // If the server is what this waits for, its answer ends the wait sooner.
             Some(if window.connection.fences > 0 { FRAME } else { until_due(drawn).max(until_due(ticked)).max(0.001) })
         } else {
-            match (pulse.wake_in, until_timer) {
-                (Some(a), Some(b)) => Some(a.min(b.max(0.0))),
-                (Some(a), None) => Some(a),
-                (None, Some(b)) => Some(b.max(0.0)),
-                (None, None) => None,
-            }
+            pulse.wake_in.into_iter().chain(timers.next()).reduce(f32::min)
         };
     }
 }

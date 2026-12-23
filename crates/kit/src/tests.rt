@@ -169,6 +169,74 @@ fn a_menu_runs_what_was_picked() {
     assert_eq!((r.state.ran, r.state.is_menu_open), (Some(1), false));
 }
 
+#[derive(Default)]
+struct Page {
+    is_open: bool,
+    name: Option<TextEdit>,
+    spare: TextEdit,
+    is_asking: bool,
+}
+
+fn page(s: &Page, cx: &Cx) -> El<Page> {
+    let more = menu(cx, "more", icon_button(cx, Icon::More, "More"), &[MenuItem::new("Rename", "").icon(Icon::Plus), MenuItem::new("Delete", "").icon(Icon::Trash), MenuItem::new("Copy", "").icon(Icon::Copy)],
+        s.is_open, |s: &mut Page, is_open| s.is_open = is_open, |s: &mut Page, i, tx: &mut Tx| match i {
+            0 => s.name = Some(TextEdit::default()),
+            1 => s.is_asking = true,
+            _ => tx.copy("address"),
+        });
+    let name = s.name.as_ref().map(|name| {
+        input(cx, "name", name, |s: &mut Page| s.name.as_mut().unwrap_or(&mut s.spare)).autofocus()
+    });
+    let ask = s.is_asking.then(|| dialog(cx, "sure", "Sure?", brille::text("It can't be undone."), vec![
+        primary(cx, "Yes").key("yes").autofocus().on_press(|s: &mut Page| s.is_asking = false),
+    ], |s: &mut Page| s.is_asking = false));
+    col().full().child(more).maybe(name).maybe(ask)
+}
+
+#[test]
+fn what_a_menu_shows_can_take_the_focus() {
+    let mut r = Runtime::new(Page::default(), page, (240.0, 640.0), Env { is_dark: true, scale: 1.0 });
+    r.click("more");
+    r.click("more/2");
+    assert_eq!((r.take_copied().as_deref(), r.focused().as_deref()), (Some("address"), Some("more")));
+    r.click("more");
+    r.click("more/1");
+    assert_eq!(r.focused().as_deref(), Some("yes"));
+    press(&mut r, Key::Enter);
+    assert_eq!((r.state.is_asking, r.state.is_open, r.focused().as_deref()), (false, false, Some("more")));
+    press(&mut r, Key::Enter);
+    press(&mut r, Key::Enter);
+    r.type_text("new");
+    assert_eq!(r.state.name.as_ref().map(|n| n.text()), Some("new"));
+}
+
+#[test]
+fn a_long_toast_stays_in_the_window() {
+    const LONG: &str = "Saved /home/someone/a-folder-with-a-long-name-and-no-space/another-one-that-is-just-as-long/drawing seven.board";
+    let view: fn(&String, &Cx) -> El<String> = |message, cx| {
+        col().full().child(toast(cx, "note", Tone::Success, message, Some(icon_button(cx, Icon::Close, "Dismiss").key("close"))))
+    };
+    for (message, height) in [("Saved", 42.0), (LONG, 96.0)] {
+        let mut r = Runtime::new(message.to_string(), view, (320.0, 200.0), Env { is_dark: true, scale: 1.0 });
+        let (note, close) = (r.rect("note").unwrap(), r.rect("close").unwrap());
+        assert!(note.x >= 16.0 && close.right() < note.right() && note.right() <= 304.0, "{note:?} {close:?}");
+        assert_eq!((note.h, note.bottom()), (height, 180.0));
+    }
+}
+
+#[test]
+fn controls_are_in_the_middle_of_a_row() {
+    let mut r = Runtime::new((), |_, cx| {
+        col().child(row().key("all").h(60.0).items_center()
+            .child(checkbox(cx, "box", "Agree", true, |_: &mut (), _| {}))
+            .child(segmented(cx, "size", &["S", "M"], 0, |_: &mut (), _| {}))
+            .child(stepper(cx, "count", "Count", 2, 1..=3, |_: &mut (), _| {})))
+    }, (400.0, 100.0), Env { is_dark: true, scale: 1.0 });
+    for key in ["box", "size", "count"] {
+        assert_eq!(r.rect(key).unwrap().center().y, 30.0, "{key}");
+    }
+}
+
 #[test]
 fn a_dialog_holds_the_focus_until_it_closes() {
     let mut r = start();

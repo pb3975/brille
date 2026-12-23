@@ -135,7 +135,7 @@ impl<S> El<S> {
         self
     }
 
-    /// Changes the element with a function, as in `.with(card)`.
+    /// Changes the element with a function, as in `.with(padded)` for a `fn padded(e: El<State>) -> El<State>`.
     pub fn with<F: FnOnce(El<S>) -> El<S>>(self, change: F) -> Self {
         change(self)
     }
@@ -331,7 +331,8 @@ impl<S> El<S> {
         self
     }
 
-    /// Lets the content be taller than the box, and scroll. It hides what is outside.
+    /// Lets the content be taller than the box, and scroll. It hides what is outside. The children go from top to
+    /// bottom, even in a `row`.
     pub fn scroll(mut self) -> Self {
         self.style.scroll = true;
         self.style.clip = true;
@@ -404,7 +405,8 @@ impl<S> El<S> {
         self
     }
 
-    /// Breaks text into as many lines as it needs.
+    /// Breaks text into as many lines as it needs. In a row it needs `.grow(1.0)` or `.shrink()` too, since nothing
+    /// becomes smaller than its content unless it asks to.
     pub fn wrap(mut self) -> Self {
         self.style.wrap = true;
         self
@@ -497,7 +499,7 @@ impl<S> El<S> {
         self
     }
 
-    /// Takes the focus when it first appears.
+    /// Takes the focus when it first appears. If it can't have it, the first element in it that can takes it.
     pub fn autofocus(mut self) -> Self {
         self.style.autofocus = true;
         self
@@ -580,6 +582,9 @@ impl<S> El<S> {
 
     /// Runs for a key while it or something in it has the focus, or for the root if nothing has. It gives whether it
     /// used the key. If not, the key goes on to the parent.
+    ///
+    /// This comes before what a key usually does. If it uses Enter or Space, a button inside it can't be pressed with
+    /// them. `Cx::has_focus` says whether the element itself has the focus.
     pub fn on_key<F: Fn(&mut S, KeyPress, &mut Tx) -> bool + 'static>(mut self, run: F) -> Self {
         self.on.key = Some(Rc::new(run));
         self

@@ -72,6 +72,8 @@ pub struct Core {
     pub pointer: Option<(f32, f32)>,
     /// The node under the pointer.
     pub hot: Option<usize>,
+    /// The element whose `help` the pointer rests on, and since when.
+    helped: Option<u64>,
     rested: f64,
     pub pressed: Option<u64>,
     pub focus: Option<u64>,
@@ -81,7 +83,7 @@ pub struct Core {
     modals: Vec<(u64, Option<u64>)>,
     /// When the caret last moved. It doesn't blink right after.
     pub touched: f64,
-    /// The elements with `autofocus` in the last view, which have had their turn.
+    /// The elements with `autofocus` in the last view, which have had their turn, and what took the focus for them.
     seen: Vec<u64>,
     /// What just got the focus, and is to be scrolled to once it is known where it is.
     reveals: Option<u64>,
@@ -156,6 +158,7 @@ impl Core {
             stamp: 0,
             pointer: None,
             hot: None,
+            helped: None,
             rested: 0.0,
             pressed: None,
             focus: None,
@@ -336,23 +339,27 @@ impl Core {
                 self.focus = first.map(|n| self.nodes[n].id);
             }
         }
+        let mut seen = Vec::new();
         for i in 0..self.nodes.len() {
             let node = &self.nodes[i];
-            let is_new = !self.shown_before(node.id);
-            if node.style.autofocus && node.can_focus() && is_new {
-                self.focus_on(node.id);
+            if !node.style.autofocus {
+                continue;
+            }
+            // A component may have put its field in a box. The key is then the field's, so the field is looked for too.
+            let taker = (i..node.end).find(|n| self.nodes[*n].can_focus()).map(|n| self.nodes[n].id);
+            let is_new = !self.seen.contains(&node.id) && !taker.is_some_and(|id| self.seen.contains(&id));
+            seen.push(node.id);
+            seen.extend(taker);
+            if let (true, Some(id)) = (is_new, taker) {
+                self.focus_on(id);
             }
         }
+        self.seen = seen;
         if let Some(id) = self.focus {
             if !find(&self.nodes, id).is_some_and(|i| self.nodes[i].can_focus()) {
                 self.focus = None;
             }
         }
-        self.seen = self.nodes.iter().filter(|n| n.style.autofocus).map(|n| n.id).collect();
-    }
-
-    fn shown_before(&self, id: u64) -> bool {
-        self.seen.contains(&id)
     }
 
     // ---- Time
@@ -421,9 +428,11 @@ impl Core {
         if hot == self.hot {
             return false;
         }
-        let old = self.help();
         self.hot = hot;
-        if self.help() != old {
+        // By its id, since every view makes new nodes, and one that runs each second would keep the help from showing.
+        let helped = self.help().map(|i| self.nodes[i].id);
+        if helped != self.helped {
+            self.helped = helped;
             self.rested = self.time;
         }
         self.recolor();
@@ -455,8 +464,9 @@ impl Core {
         None
     }
 
+    /// What is behind a menu or a dialog gives none, since that would cover the menu that its own click has opened.
     fn help(&self) -> Option<usize> {
-        self.above(self.hot, |n| n.style.help.is_some())
+        self.above(self.hot, |n| n.style.help.is_some()).filter(|i| is_within(&self.nodes, self.ground(), *i))
     }
 
     pub fn cursor(&self) -> Cursor {
@@ -520,12 +530,13 @@ impl Core {
 
     // ---- The focus
 
-    /// Gives a node the focus, and scrolls to it. What is behind a dialog gets it once that closes.
+    /// Gives a node the focus, and scrolls to it. If it is behind a dialog, it gets the focus once that closes.
     pub fn focus_on(&mut self, id: u64) {
         if let Some(i) = find(&self.nodes, id) {
-            let holds = |modal: u64| find(&self.nodes, modal).is_some_and(|m| is_within(&self.nodes, m, i));
-            let behind = self.modals.iter().rposition(|m| holds(m.0)).map_or(0, |n| n + 1);
-            if let Some(modal) = self.modals.get_mut(behind) {
+            // A menu can be open in a dialog, so this looks for the first of them that the node is behind.
+            let holds = |modal: &(u64, Option<u64>)| find(&self.nodes, modal.0).is_some_and(|m| is_within(&self.nodes, m, i));
+            let first = self.modals.iter().rposition(holds).map_or(0, |n| n + 1);
+            if let Some(modal) = self.modals.get_mut(first) {
                 modal.1 = Some(id);
                 return;
             }

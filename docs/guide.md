@@ -4,7 +4,7 @@ This is for whoever writes an app, a person or an agent. The [README](../README.
 
 ## A crate
 
-An app is a folder with a `BUILD.bazel` and a `src/main.rt`, like [the gallery](../examples/gallery). Its rule's name is the crate's name, and so an identifier. Every dependency in `deps` is on a line of its own, since `tools/build.sh` reads them too. More modules are more files in `src/`, with `mod name;` in `main.rt`. Give the rule `const_eval = True` if a `const` calls a function of another crate, as `const BIG: Font = Font::new(..)` does. Builds without proofs don't need it, and `tools/bazel.sh test //...` fails without it.
+An app is a folder with a `BUILD.bazel` and a `src/main.rt`, like [the monitor](../examples/monitor). Its rule's name is the crate's name, and so an identifier. Every dependency in `deps` is on a line of its own, since `tools/build.sh` reads them too. More modules are more files in `src/`, with `mod name;` in `main.rt`. If it has tests, it needs the rule `rattle_test` too, as the monitor has, or `tools/bazel.sh test //...` leaves them out. Give the first rule `const_eval = True` if a `const` calls a function of another crate, as `const BIG: Font = Font::new(..)` does. Builds without proofs don't need it, and `tools/bazel.sh test //...` fails without it.
 
 | | |
 |---|---|
@@ -14,7 +14,7 @@ An app is a folder with a `BUILD.bazel` and a `src/main.rt`, like [the gallery](
 
 ## The language
 
-A file that starts with `#![dialect(Rust)]` is Rust to read and to write, with most of `std`: collections, strings, files, threads, `Rc`, `RefCell`, iterators and closures. There are no outside crates. Rattle's [reference](https://github.com/anthropics/rattle/blob/main/rattle/docs/REFERENCE.md) has a list of what is missing. If the compiler refuses something that Rust takes, its message says what, and writing it more plainly is nearly always enough.
+A crate whose `main.rt` or `lib.rt` starts with `#![dialect(Rust)]` is Rust to read and to write. Its other files don't need the line. If it is missing, the compiler doesn't say so, but gives errors such as `` `State` doesn't implement `Drop` ``. You have most of `std`: collections, strings, files, threads, `Rc`, `RefCell`, iterators and closures. There are no outside crates. Rattle's [reference](https://github.com/anthropics/rattle/blob/main/rattle/docs/REFERENCE.md) has a list of what is missing. If the compiler refuses something that Rust takes, its message says what, and writing it more plainly is nearly always enough.
 
 - **No `unsafe`.** Rattle proves that code without it has no undefined behavior, with nothing for you to write.
 - A panic ends the program, as an index out of range does, or an integer that overflows. Use `get`, `checked_add`, `saturating_sub` or `wrapping_mul` where a value comes from outside.
@@ -23,11 +23,11 @@ A file that starts with `#![dialect(Rust)]` is Rust to read and to write, with m
 
 ## State, view, handlers
 
-The view is a function from the state to elements. It runs again after each event, so it has to be quick, and it can't change the state. Handlers change the state. What a view would compute again each time belongs in the state, worked out when what it depends on changes. Where only the view knows enough, as for a picture at the window's scale, a `RefCell` in the state can keep it.
+The view is a function from the state to elements. It runs again after each event, so it has to be quick, and it can't change the state. All of it is built and laid out each time. A few hundred rows are fine, but a thousand with a few parts each take about 8 ms. Of a longer list show only a part, as the monitor does with its 40, or draw it on a canvas. Handlers change the state. What a view would compute again each time belongs in the state, worked out when what it depends on changes. Where only the view knows enough, as for a picture at the window's scale, a `RefCell` in the state can keep it.
 
 A handler has to own what it captures, so give it an index or an id rather than a reference. Large data that many places share goes in an `Rc`.
 
-Give a `key` to every element that a test, a script or a person's focus has to find again. A key is used once in a window.
+Give a `key` to every element that a test, a script or a person's focus has to find again. A key is used once in a window. If two elements have the same one, the second is drawn in the first one's place and can't be pressed. `--tree` says which that is.
 
 ## A canvas
 
@@ -35,7 +35,7 @@ Give a `key` to every element that a test, a script or a person's focus has to f
 
 - Draw only what can be seen. A sheet of a million rows draws the forty that show.
 - `rect`, `round` and `border` are put on whole pixels, so that lines are sharp. `circle`, `ring`, `line`, `stroke` and `polygon` aren't, so that they move smoothly. Set `p.snaps = false` for boxes that move.
-- What never changes can be drawn once, with `canvas::picture(cx.fonts(), w, h, cx.scale, ground, |p| ..)`, kept as a `Picture`, and shown with `p.image`. That is a copy, and so much quicker than drawing it again.
+- What never changes can be drawn once, with `canvas::picture(cx.fonts(), w, h, cx.scale, ground, |p| ..)`, kept as `Picture::new(..)` of that, and shown with `p.image(&picture, rect)`. That is a copy, and so much quicker than drawing it again.
 - For pixels that you compute, make a `Pixmap::from_pixels(w, h, data)`, each pixel being `0xffRRGGBB`, and show it the same way. Threads can compute the `Vec<u32>`.
 - Children of a canvas go on top of it. That is how to put a text field over a cell, with `.absolute(x, y)`.
 - `.on_pointer` gets every button, with positions from the canvas's corner, the number of clicks and the keys that are held. `.on_wheel` gets the wheel both ways, and Ctrl with it means zoom.
@@ -71,7 +71,7 @@ In a script, `wake SECONDS` waits for this in real time.
 
 ## Files
 
-`App::on_open` gets the files that the command line names, and can set the title. `FilePicker` and `file_picker` in the kit are the dialogs to open and to save. `App::on_close` can ask about unsaved work first. `Tx::title` changes the window's title.
+`App::on_open` gets the files that the command line names, and can set the title. `FilePicker` and `file_picker` in the kit are the dialogs to open and to save. `App::on_close` can ask about unsaved work first. `Tx::quit` doesn't run it, so a Ctrl+Q has to ask by itself. `Tx::title` changes the window's title.
 
 Read files as if they were made to do harm. A bad one gives an error that the person sees, never a panic.
 
@@ -80,7 +80,7 @@ Read files as if they were made to do harm. A bad one gives an error that the pe
 Every app has `--snap`, `--tree`, `--script`, `--scene` and `--bench`: see `--help`. A script can use canvases with `point KEY X Y` and then `press`, `double`, `menu`, `down` and `up`. `expect TEXT` finds text on a canvas too, and wants all of it; `includes TEXT` is happy with a part.
 
 - Give an app a few `scene`s, so that a picture of each state is one command away. **Look at the pictures**, at `--scale 1` and `2`, dark and light, and in a small window.
-- `--snap` waits until nothing moves. For a game, say how long with `--wait 2`.
+- `--snap` waits until nothing moves. For a game, say how long with `--wait 2`. The step `snap` of a script doesn't wait, so put `settle` before it.
 - `build/o3/NAME --bench 5` prints how long each frame takes. A frame has 8 ms at 120 a second. Aim for 4 in all.
 - Tests with `#[test]` can test a module by itself, or the whole app with `Runtime`, as in [the kit's tests](../crates/kit/src/tests.rt).
 

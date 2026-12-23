@@ -418,9 +418,11 @@ impl<S> Runtime<S> {
         self.core.shown[i].map(|shown| shown.rect)
     }
 
-    /// The middle of the first thing that shows this text, or has it as its label.
+    /// The middle of the first thing that shows this text, or has it as its label. A field that shows it comes last, so
+    /// that a button is found even after someone has typed its name.
     pub fn find_text(&mut self, wanted: &str) -> Option<(f32, f32)> {
         self.settle();
+        let mut in_field = None;
         for i in 0..self.core.nodes.len() {
             let node = &self.core.nodes[i];
             let Some(shown) = self.core.shown[i] else {
@@ -429,17 +431,24 @@ impl<S> Runtime<S> {
             if node.text() == wanted || node.style.label.as_deref() == Some(wanted) {
                 return Some((shown.rect.center().x, shown.rect.center().y));
             }
-            if let Kind::Canvas(marks) = &node.style.kind {
-                for mark in marks {
-                    if let Paint::Text { font, text, width, x, top, .. } = &mark.paint {
-                        if text == wanted {
-                            return Some((shown.rect.x + x + width / 2.0, shown.rect.y + top + font.line / 2.0));
+            match &node.style.kind {
+                Kind::Canvas(marks) => {
+                    for mark in marks {
+                        if let Paint::Text { font, text, width, x, top, .. } = &mark.paint {
+                            if text == wanted {
+                                return Some((shown.rect.x + x + width / 2.0, shown.rect.y + top + font.line / 2.0));
+                            }
                         }
                     }
                 }
+                Kind::Field(field) if in_field.is_none() => {
+                    let is_shown = if field.text.is_empty() { field.placeholder == wanted } else { visible(field) == wanted };
+                    in_field = is_shown.then(|| (shown.rect.center().x, shown.rect.center().y));
+                }
+                _ => {}
             }
         }
-        None
+        in_field
     }
 
     /// Whether anything shows this text, or has it in its label, be it only a part of that.
@@ -491,6 +500,7 @@ impl<S> Runtime<S> {
 
     pub fn pointer_move(&mut self, x: f32, y: f32) {
         self.settle();
+        let is_still = self.core.pointer == Some((x, y));
         self.core.pointer = Some((x, y));
         if self.core.point() {
             self.show();
@@ -500,6 +510,10 @@ impl<S> Runtime<S> {
             self.tell_pointed(x, y);
             return;
         };
+        // A button that comes up tells its place in this way too, and a click isn't a drag.
+        if is_still {
+            return;
+        }
         let Some(i) = find(&self.core.nodes, press.id) else {
             return;
         };

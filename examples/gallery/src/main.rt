@@ -89,8 +89,11 @@ fn header(s: &State, cx: &Cx) -> El<State> {
     let items = [MenuItem::new("Copy address", "").icon(Icon::Copy), MenuItem::new("Delete project\u{2026}", "").icon(Icon::Trash)];
     let more = menu(cx, "more", icon_button(cx, Icon::More, "More"), &items, s.is_menu_open,
         |s: &mut State, is_open| s.is_menu_open = is_open,
-        |s: &mut State, i, _: &mut Tx| match i {
-            0 => s.note = Some("Address copied".to_string()),
+        |s: &mut State, i, tx: &mut Tx| match i {
+            0 => {
+                tx.copy(&format!("https://example.com/{}", s.name.text()));
+                s.note = Some("Address copied".to_string());
+            }
             _ => s.is_asking = true,
         });
     row().px(24.0).pt(18.0).pb(6.0).items_center().gap(6.0)

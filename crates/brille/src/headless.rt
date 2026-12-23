@@ -2,7 +2,7 @@
 //!
 //! The same script gives the same pixels each time, on any machine.
 
-use super::app::App;
+use super::app::{App, Timers};
 use super::input::{Button, Key, KeyPress, Mods, Tx};
 use super::runtime::{Env, Runtime};
 use brille_paint::{Fonts, png};
@@ -19,7 +19,7 @@ pub struct Options {
     list_scenes: bool,
     help: bool,
     size: Option<(f32, f32)>,
-    scale: f32,
+    scale: Option<f32>,
     is_dark: Option<bool>,
     wait: Option<f32>,
     bench: Option<f32>,
@@ -33,7 +33,7 @@ const USAGE: &str = "options:
   --scene NAME      start in this scene
   --scenes          list the scenes
   --size WxH        the window's size in points
-  --scale N         pixels for each point, 1 by default
+  --scale N         pixels for each point. It is 1 without this, and in a window what BRILLE_SCALE or the desktop says
   --light, --dark   the colors
   --wait SECONDS    let this much time pass before --snap or --tree, and not until all is still
   --bench SECONDS   draw each frame of this much time, and print how long they took
@@ -56,7 +56,7 @@ steps of a script:
   paste TEXT        put this there at once, as from the clipboard
   wait SECONDS      let time pass; settle waits until nothing moves
   wake SECONDS      wait until another thread wakes the app, for at most this much real time
-  snap FILE         save a picture
+  snap FILE         save a picture as things are now; settle first if something moves
   tree              print every element
   expect TEXT       fail unless some element shows exactly this
   includes TEXT     the same if it shows more than this
@@ -74,7 +74,7 @@ impl Options {
             list_scenes: false,
             help: false,
             size: None,
-            scale: 1.0,
+            scale: None,
             is_dark: None,
             wait: None,
             bench: None,
@@ -100,7 +100,8 @@ impl Options {
                 }
                 "--scale" => {
                     let text = value()?;
-                    options.scale = number(&text).filter(|s| *s >= 0.5 && *s <= 8.0).ok_or("--scale goes from 0.5 to 8")?;
+                    let scale = number(&text).filter(|s| *s >= 0.5 && *s <= 8.0);
+                    options.scale = Some(scale.ok_or("--scale goes from 0.5 to 8")?);
                 }
                 "--bench" => {
                     let text = value()?;
@@ -141,6 +142,7 @@ pub fn prepare<S>(mut app: App<S>, options: &Options) -> Result<App<S>, String> 
     if let Some(is_dark) = options.is_dark {
         app.is_dark = is_dark;
     }
+    app.scale = options.scale;
     if let Some(name) = &options.scene {
         let set = match app.scenes.iter().find(|s| s.name == name.as_str()) {
             Some(scene) => scene.set,
@@ -180,9 +182,7 @@ pub fn run<S>(app: App<S>, options: Options) -> u8 {
 
 struct Session<S> {
     runtime: Runtime<S>,
-    timer: Option<super::app::Timer<S>>,
-    /// Until the timer runs again.
-    left: f32,
+    timers: Timers<S>,
     clipboard: String,
     on_close: Option<fn(&mut S, &mut Tx) -> bool>,
     is_closed: bool,
@@ -195,13 +195,8 @@ impl<S> Session<S> {
         let mut rest = seconds;
         while rest > 0.0 {
             let dt = rest.min(FRAME);
-            if let Some(timer) = &self.timer {
-                self.left -= dt;
-                if self.left <= 0.0 {
-                    (timer.run)(&mut self.runtime.state);
-                    self.runtime.touch();
-                    self.left += timer.every.max(FRAME);
-                }
+            if self.timers.pass(dt, &mut self.runtime.state) {
+                self.runtime.touch();
             }
             self.runtime.frame(dt);
             rest -= dt;
@@ -269,7 +264,7 @@ impl<S> Session<S> {
 
 fn drive<S>(app: App<S>, options: Options) -> Result<(), String> {
     let app = prepare(app, &options)?;
-    let env = Env { is_dark: app.is_dark, scale: options.scale };
+    let env = Env { is_dark: app.is_dark, scale: app.scale.unwrap_or(1.0) };
     let fonts = app.fonts.unwrap_or_else(|| Rc::new(Fonts::new()));
     let mut runtime = Runtime::with_fonts(app.state, app.view, app.size, env, fonts);
     if let Some(run) = app.on_frame {
@@ -278,10 +273,8 @@ fn drive<S>(app: App<S>, options: Options) -> Result<(), String> {
     if let Some((waker, run)) = &app.on_wake {
         runtime.on_wake(waker, *run);
     }
-    let mut session = Session { runtime, timer: app.timer, left: 0.0, clipboard: String::new(), on_close: app.on_close, is_closed: false };
-    if let Some(timer) = &session.timer {
-        session.left = timer.every;
-    }
+    let timers = Timers::new(app.timers);
+    let mut session = Session { runtime, timers, clipboard: String::new(), on_close: app.on_close, is_closed: false };
     session.runtime.frame(0.0);
 
     if let Some(path) = &options.script {
@@ -339,7 +332,7 @@ fn key_press(name: &str) -> Option<KeyPress> {
         }
         rest = after;
     }
-    Some(KeyPress { key: Key::named(rest)?, mods })
+    Some(KeyPress::of(Key::named(rest)?, mods))
 }
 
 fn step<S>(session: &mut Session<S>, line: &str) -> Result<(), String> {
@@ -493,5 +486,35 @@ mod tests {
         assert_eq!((ready.state, ready.is_dark), (vec!["a.txt".to_string(), "b.txt".to_string()], false));
         assert!(prepare(app(), &options).is_err());
         assert!(read(&["--lihgt"]).is_err());
+    }
+
+    #[test]
+    fn a_window_hears_of_the_scale_only_if_it_was_given() {
+        let scale = |arguments: &[&str]| prepare(app(), &read(arguments).unwrap()).unwrap().scale;
+        assert_eq!((scale(&["--scale", "2"]), scale(&["--light"])), (Some(2.0), None));
+        assert!(read(&["--scale", "9"]).is_err());
+    }
+
+    #[test]
+    fn a_script_gives_the_keys_that_a_window_gives() {
+        for name in ["ctrl+shift+z", "ctrl+shift+Z"] {
+            assert_eq!(key_press(name), Some(KeyPress { key: Key::Char('z'), mods: Mods { shift: true, ctrl: true, alt: false } }));
+        }
+        assert_eq!(key_press("Z"), Some(KeyPress { key: Key::Char('Z'), mods: Mods::NONE }));
+    }
+
+    #[test]
+    fn an_app_can_have_several_timers() {
+        let app = App::new("Clocks", (100.0, 100.0), (0, 0), |_, _| el()).every(1.0, |s| s.0 += 1).every(0.25, |s| s.1 += 1);
+        let (mut state, mut timers) = (app.state, Timers::new(app.timers));
+        assert_eq!(timers.next(), Some(0.25));
+        for _ in 0..16 {
+            timers.pass(0.125, &mut state);
+        }
+        assert_eq!(state, (2, 8));
+        // What was missed while the computer slept isn't made up for, and the next is on time.
+        assert!(timers.pass(100.125, &mut state));
+        assert_eq!((state, timers.next()), ((3, 9), Some(0.125)));
+        assert_eq!(Timers::<()>::new(Vec::new()).next(), None);
     }
 }

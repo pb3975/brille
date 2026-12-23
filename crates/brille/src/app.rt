@@ -22,6 +22,42 @@ pub struct Timer<S> {
     pub run: fn(&mut S),
 }
 
+/// Each timer of an app, with the seconds until it runs.
+pub(crate) struct Timers<S>(Vec<(Timer<S>, f32)>);
+
+/// The least time between two runs of a timer, in seconds.
+const LEAST: f32 = 1.0 / 120.0;
+
+impl<S> Timers<S> {
+    pub fn new(timers: Vec<Timer<S>>) -> Timers<S> {
+        let start = |timer: Timer<S>| {
+            let every = timer.every.max(LEAST);
+            (Timer { every, ..timer }, every)
+        };
+        Timers(timers.into_iter().map(start).collect())
+    }
+
+    /// Lets this many seconds pass, and gives whether a timer ran.
+    pub fn pass(&mut self, seconds: f32, state: &mut S) -> bool {
+        let mut has_run = false;
+        for (timer, left) in self.0.iter_mut() {
+            *left -= seconds;
+            if *left <= 0.0 {
+                (timer.run)(state);
+                has_run = true;
+                // Once is enough for all that it missed, as while the computer slept.
+                *left = timer.every + *left % timer.every;
+            }
+        }
+        has_run
+    }
+
+    /// The seconds until the next one runs.
+    pub fn next(&self) -> Option<f32> {
+        self.0.iter().map(|t| t.1.max(0.0)).reduce(f32::min)
+    }
+}
+
 pub struct App<S> {
     pub(crate) title: String,
     pub(crate) size: (f32, f32),
@@ -29,8 +65,10 @@ pub struct App<S> {
     pub(crate) state: S,
     pub(crate) view: fn(&S, &Cx) -> El<S>,
     pub(crate) scenes: Vec<Scene<S>>,
-    pub(crate) timer: Option<Timer<S>>,
+    pub(crate) timers: Vec<Timer<S>>,
     pub(crate) is_dark: bool,
+    /// Pixels for each point, if the command line says so.
+    pub(crate) scale: Option<f32>,
     pub(crate) fonts: Option<Rc<Fonts>>,
     pub(crate) on_frame: Option<fn(&mut S, f32) -> bool>,
     pub(crate) on_wake: Option<(Waker, fn(&mut S, &mut Tx))>,
@@ -50,8 +88,9 @@ impl<S> App<S> {
             state,
             view,
             scenes: Vec::new(),
-            timer: None,
+            timers: Vec::new(),
             is_dark: true,
+            scale: None,
             fonts: None,
             on_frame: None,
             on_wake: None,
@@ -79,9 +118,9 @@ impl<S> App<S> {
         self
     }
 
-    /// Runs this every so many seconds, and then the view.
+    /// Runs this every so many seconds, and then the view. An app can have several of these.
     pub fn every(mut self, seconds: f32, run: fn(&mut S)) -> Self {
-        self.timer = Some(Timer { every: seconds, run });
+        self.timers.push(Timer { every: seconds, run });
         self
     }
 

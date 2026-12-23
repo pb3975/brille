@@ -161,6 +161,8 @@ def serve(folder, size):
 
 def main():
     program = str(HOME / (sys.argv[1] if len(sys.argv) > 1 else "build/dev/gallery"))
+    if not os.path.exists(program):
+        sys.exit(f"{program} isn't there. tools/build.sh examples/gallery makes build/dev/gallery")
     folder = pathlib.Path(tempfile.mkdtemp(prefix="brille-window-"))
     server = serve(folder, "1000x700")
     window = None

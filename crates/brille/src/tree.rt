@@ -56,6 +56,8 @@ pub struct Node {
     pub font: Font,
     /// Whether it or something around it is disabled.
     pub is_off: bool,
+    /// Whether it has something to do when pressed, even if it is disabled now.
+    pub is_button: bool,
     /// Which handlers it has, since the handlers themselves aren't here.
     pub can_press: bool,
     pub can_drag: bool,
@@ -165,6 +167,7 @@ fn add<S>(
         style,
         font,
         is_off,
+        is_button: on.press.is_some(),
         can_press: on.press.is_some() && !is_off,
         can_drag: on.drag.is_some() && !is_off,
         can_dismiss: on.dismiss.is_some(),
