@@ -163,8 +163,10 @@ impl Painter {
 
     /// The smooth curve that starts toward `b` and arrives from `c`.
     pub fn curve(&mut self, a: Point, b: Point, c: Point, d: Point, width: f32, color: Color) {
-        let reach = (a.x - b.x).abs() + (a.y - b.y).abs() + (c.x - d.x).abs() + (c.y - d.y).abs() + (b.x - c.x).abs() + (b.y - c.y).abs();
-        let steps = (reach / 8.0).max(6.0).min(60.0) as usize;
+        // As many straight pieces as it takes for none to be more than a seventh of a pixel off the curve. How far off one
+        // is goes with how sharply the curve bends, and with the square of the piece's length.
+        let bend = |p: Point, q: Point, r: Point| (p.x - 2.0 * q.x + r.x).abs() + (p.y - 2.0 * q.y + r.y).abs();
+        let steps = (bend(a, b, c).max(bend(b, c, d)) * self.scale * 5.0).sqrt().ceil().max(2.0).min(500.0) as usize;
         let mut points = Vec::with_capacity(steps + 1);
         for i in 0..steps + 1 {
             let t = i as f32 / steps as f32;
