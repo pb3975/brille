@@ -115,7 +115,7 @@ def save(path, rows):
     path.write_bytes(b"\x89PNG\r\n\x1a\n" + chunk(b"IHDR", head) + chunk(b"IDAT", body) + chunk(b"IEND", b""))
 
 
-def close():
+def close(title="Gallery"):
     """Asks every window with a title to close, as a window manager would."""
     link = socket.socket(socket.AF_UNIX)
     link.connect(f"/tmp/.X11-unix/X{DISPLAY[1:]}")
@@ -134,7 +134,7 @@ def close():
     link.sendall(struct.pack("<BxHHHHxx", 0x6C, 11, 0, 0, 0))
     read(struct.unpack("<6xH", read(8))[0] * 4)
     protocols, delete = atom(b"WM_PROTOCOLS"), atom(b"WM_DELETE_WINDOW")
-    for window in run("xdotool", "search", "--name", "Gallery").split():
+    for window in run("xdotool", "search", "--name", title).split():
         event = struct.pack("<BBHII5I", 33, 32, 0, int(window), protocols, delete, 0, 0, 0, 0)
         link.sendall(struct.pack("<BBHII", 25, 0, 11, int(window), 0) + event)
     # An answer to a last question shows that the server has read all of it.
