@@ -533,7 +533,7 @@ mod tests {
     fn it_reads_the_fonts_that_it_ships() {
         for data in [faces::INTER_REGULAR, faces::INTER_MEDIUM, faces::INTER_SEMIBOLD, faces::JETBRAINS_MONO] {
             let face = face(data);
-            for c in ['A', 'g', '0', '~', 'é', '…', '→'] {
+            for c in ['A', 'g', '0', '~', 'é', '…', '→', 'π', '√', '≈'] {
                 assert!(face.glyph(c) != 0, "{c:?}");
                 assert!(face.advance(face.glyph(c), 16.0) > 0.0, "{c:?}");
                 assert!(face.draw(face.glyph(c), 16.0, 0.0).is_some(), "{c:?}");

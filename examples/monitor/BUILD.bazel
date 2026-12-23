@@ -10,17 +10,6 @@ rattle_binary(
     ],
 )
 
-# The release build. It is proved too.
-rattle_binary(
-    name = "monitor.o3",
-    o3 = True,
-    deps = [
-        "//crates/brille",
-        "//crates/kit:brille_kit",
-        "@rattle//library/std",
-    ],
-)
-
 rattle_test(
     name = "test",
     crate = ":monitor",
