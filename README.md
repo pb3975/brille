@@ -4,7 +4,7 @@ A native UI library for [Rattle](https://github.com/anthropics/rattle), in the s
 
 ![A system monitor made with Brille](docs/images/monitor.png)
 
-Brille is written in Rattle from the pixels up. It draws the shapes and the text itself, and talks to the X11 display over a socket, so there is no C library, no browser and no GPU code under it. A finished app is one static file of about 1 MB.
+Brille is written in Rattle from the pixels up. It draws the shapes and the text itself, and talks to the X11 display over a socket, so there is no C library, no browser and no GPU code under it. A finished app is one static file, of 1.4 MB for the gallery.
 
 Rattle's prover checks every crate, for memory safety at least. See [what is proved](#what-is-proved), and what isn't.
 
@@ -55,7 +55,17 @@ There is more in [the guide](docs/guide.md).
 
 `brille_kit` has buttons, icon buttons, switches, checkboxes, radio groups, segmented controls, tabs, sliders, steppers, fields, search, selects, menus, menu bars, context menus, dialogs, toasts, file dialogs, cards, lists, callouts, badges, progress bars and sparklines. All of them work from the keyboard. Each is a function that gives an element, so `primary(cx, "Save").key("save").w(120.0)` works as you'd expect. None holds hidden state: you say whether a menu is open.
 
-The [gallery](examples/gallery/src/main.rt) shows them all.
+The [gallery](examples/gallery/src/main.rt) shows all but the file dialogs.
+
+## Apps
+
+These were made to find out what Brille can't do, and most of what they lacked is in it now. Each is a program of its own that you can use, and an example of how a larger app is built.
+
+| | |
+|---|---|
+| [![Folio](apps/folio/folio.png)](apps/folio) **[Folio](apps/folio)** is a word processor. It lays out pages as you type, and opens and saves `.docx` | [![Tally](apps/tally/tally.png)](apps/tally) **[Tally](apps/tally)** is a spreadsheet with formulas, charts and filters. It opens and saves `.xlsx` |
+| [![Iris](apps/iris/iris.png)](apps/iris) **[Iris](apps/iris)** makes pictures from nodes and wires, and shows each change at once | [![Helix](apps/helix/helix.png)](apps/helix) **[Helix](apps/helix)** turns molecules around in 3D, drawn on the CPU |
+| [![Sidewinder](apps/sidewinder/sidewinder.png)](apps/sidewinder) **[Sidewinder](apps/sidewinder)** is a pinball table with missions, multiball and a little rattlesnake called Pip | [![Adder](apps/adder/adder.png)](apps/adder) **[Adder](apps/adder)** is a calculator that keeps fractions exact and draws graphs |
 
 ## Setting up
 
