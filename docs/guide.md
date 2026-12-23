@@ -4,7 +4,7 @@ This is for whoever writes an app, a person or an agent. The [README](../README.
 
 ## A crate
 
-An app is a folder with a `BUILD.bazel` and a `src/main.rt`, like [the gallery](../examples/gallery). Its rule's name is the crate's name, and so an identifier. Every dependency in `deps` is on a line of its own, since `tools/build.sh` reads them too. More modules are more files in `src/`, with `mod name;` in `main.rt`.
+An app is a folder with a `BUILD.bazel` and a `src/main.rt`, like [the gallery](../examples/gallery). Its rule's name is the crate's name, and so an identifier. Every dependency in `deps` is on a line of its own, since `tools/build.sh` reads them too. More modules are more files in `src/`, with `mod name;` in `main.rt`. Give the rule `const_eval = True` if a `const` calls a function of another crate, as `const BIG: Font = Font::new(..)` does. Builds without proofs don't need it, and `tools/bazel.sh test //...` fails without it.
 
 | | |
 |---|---|
