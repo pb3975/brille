@@ -225,6 +225,36 @@ fn a_long_toast_stays_in_the_window() {
 }
 
 #[test]
+fn a_button_looks_different_under_the_pointer_and_pressed() {
+    for is_dark in [true, false] {
+        let mut r = Runtime::new((), |_, cx| {
+            let all = [
+                button(cx, "Go").key("button"), primary(cx, "Go").key("primary"), danger(cx, "Go").key("danger"), quiet(cx, "Go").key("quiet"),
+                icon_button(cx, Icon::More, "Go").key("icon"),
+            ];
+            col().full().fill(cx.theme.bg).items_start().children(all.map(|one| one.on_press(|_: &mut ()| {})))
+        }, (100.0, 200.0), Env { is_dark, scale: 1.0 });
+        for key in ["button", "primary", "danger", "quiet", "icon"] {
+            let place = r.rect(key).unwrap();
+            let (x, y) = (place.x + 5.0, place.center().y);
+            let mut face = |r: &mut Runtime<()>| {
+                r.finish_motion();
+                r.render();
+                r.pixels().at(x as usize, y as usize)
+            };
+            let still = face(&mut r);
+            r.pointer_move(x, y);
+            let under = face(&mut r);
+            r.pointer_down(x, y);
+            let pressed = face(&mut r);
+            r.pointer_up(x, y);
+            r.pointer_leave();
+            assert!(still != under && under != pressed && pressed != still, "{key}: {still:?} {under:?} {pressed:?}");
+        }
+    }
+}
+
+#[test]
 fn controls_are_in_the_middle_of_a_row() {
     let mut r = Runtime::new((), |_, cx| {
         col().child(row().key("all").h(60.0).items_center()

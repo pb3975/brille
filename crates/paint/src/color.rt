@@ -63,9 +63,9 @@ impl Color {
     pub const WHITE: Color = Color { r: 255, g: 255, b: 255, a: 255 };
     pub const BLACK: Color = Color { r: 0, g: 0, b: 0, a: 255 };
 
-    /// The same color with its opacity multiplied by `alpha`.
+    /// The same color with its opacity multiplied by `alpha`. More than 1 makes a faint color stronger.
     pub const fn fade(self, alpha: f32) -> Color {
-        let a = self.a as f32 * alpha.max(0.0).min(1.0);
+        let a = (self.a as f32 * alpha.max(0.0)).min(255.0);
         Color { a: (a + 0.5) as u8, ..self }
     }
 
@@ -136,6 +136,13 @@ mod tests {
             assert!((c.g as i32 - back.g as i32).abs() <= 1, "{c:?} {back:?}");
             assert!((c.b as i32 - back.b as i32).abs() <= 1, "{c:?} {back:?}");
         }
+    }
+
+    #[test]
+    fn a_fade_goes_both_ways_and_stops_at_the_ends() {
+        let c = Color { a: 40, ..rgb(0xff0000) };
+        assert_eq!([0.5, 1.0, 1.5, 9.0, -1.0].map(|by| c.fade(by).a), [20, 40, 60, 255, 0]);
+        assert_eq!(rgba(0xff0000, 2.0), rgb(0xff0000));
     }
 
     #[test]
