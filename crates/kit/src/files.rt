@@ -47,6 +47,7 @@ impl FilePicker {
             asks: false,
         };
         picker.enter(parent(&full).to_string());
+        picker.name.select_all();
         picker
     }
 
@@ -194,6 +195,7 @@ where
                 None => panic!("the file picker is gone"),
             })
             .label("File name").placeholder("File name").on_submit(accept)
+            .when(picker.saves, |e| e.autofocus())
             .on_change(move |s: &mut S| {
                 if let Some(p) = find(s) {
                     p.asks = false;

@@ -281,12 +281,12 @@ fn files_are_chosen_and_replaced_only_on_purpose() {
     assert!(r.find_text("Replace").is_some() && r.state.chosen.len() == 1);
     r.click("files/accept");
     assert_eq!(r.state.chosen.len(), 2);
+    r.finish_motion();
 
     r.state.picker = Some(FilePicker::save(&format!("{folder}/b.csv"), &[".csv"]));
     r.touch();
     r.finish_motion();
-    r.click("files/name");
-    r.key(KeyPress { key: Key::Char('a'), mods: Mods::CTRL });
+    // What is typed takes the place of the name at once.
     r.type_text("new");
     press(&mut r, Key::Enter);
     assert_eq!(r.state.chosen.last(), Some(&format!("{folder}/new.csv")));
