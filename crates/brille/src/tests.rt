@@ -534,6 +534,23 @@ fn frames_run_until_nothing_moves_and_an_event_wakes_them() {
 }
 
 #[test]
+fn a_view_knows_what_has_the_focus() {
+    let mut r = show((), |_: &(), cx: &Cx| {
+        let on = if cx.has_focus("a") { "first" } else if cx.has_focus("b") { "second" } else { "none" };
+        col().child(el().key("a").size(20.0, 20.0).focusable(true).autofocus()).child(el().key("b").size(20.0, 20.0).focusable(true))
+            .child(el().key("c").size(20.0, 20.0)).child(text(on))
+    });
+    assert!(r.find_text("first").is_some());
+    press(&mut r, Key::Tab);
+    assert!(r.find_text("second").is_some());
+    r.click("a");
+    assert!(r.find_text("first").is_some());
+    r.pointer_down(150.0, 90.0);
+    r.pointer_up(150.0, 90.0);
+    assert!(r.find_text("none").is_some());
+}
+
+#[test]
 fn a_picture_is_the_same_as_the_canvas() {
     let fonts = Rc::new(Fonts::new());
     let draw = |p: &mut Painter| {

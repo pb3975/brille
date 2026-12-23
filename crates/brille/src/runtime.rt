@@ -11,7 +11,7 @@ use super::tok::Theme;
 use super::tree::{find, flatten, is_within, key_id, points};
 use brille_kernel::span::Bounds;
 use brille_paint::{Font, Fonts, Pixmap, Rect};
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 
 /// What a view can ask about the window.
@@ -27,6 +27,14 @@ pub struct Cx {
     pub time: f32,
     fonts: Rc<Fonts>,
     sizes: Rc<RefCell<Sizes>>,
+    focus: Rc<Cell<Focus>>,
+}
+
+/// The element with the focus when the view ran, and whether the view asked.
+#[derive(Clone, Copy, PartialEq, Default)]
+struct Focus {
+    id: Option<u64>,
+    is_asked: bool,
 }
 
 /// The elements whose sizes a view asked for, and what it was told.
@@ -52,6 +60,13 @@ impl Cx {
         }
         sizes.push((id, (0.0, 0.0)));
         (0.0, 0.0)
+    }
+
+    /// Whether the element with this key has the keyboard's focus, as for a canvas that draws a caret. The view runs
+    /// again when the focus moves.
+    pub fn has_focus(&self, key: &str) -> bool {
+        self.focus.set(Focus { is_asked: true, ..self.focus.get() });
+        self.focus.get().id == Some(key_id(key))
     }
 }
 
@@ -104,6 +119,7 @@ pub struct Runtime<S> {
     pointed: Option<u64>,
     mods: Mods,
     sizes: Rc<RefCell<Sizes>>,
+    focus: Rc<Cell<Focus>>,
     on_frame: Option<fn(&mut S, f32) -> bool>,
     /// Whether `on_frame` runs in the next frame.
     ticks: bool,
@@ -142,6 +158,7 @@ impl<S> Runtime<S> {
             pointed: None,
             mods: Mods::NONE,
             sizes: Rc::new(RefCell::new(Vec::new())),
+            focus: Rc::new(Cell::new(Focus::default())),
             on_frame: None,
             ticks: false,
             held: Vec::new(),
@@ -156,7 +173,7 @@ impl<S> Runtime<S> {
 
     /// Runs the view if the state may have changed. Each event does this first, so that it sees what is shown.
     fn settle(&mut self) {
-        if !self.is_stale {
+        if !self.is_stale && !self.has_focus_moved() {
             return;
         }
         self.is_stale = false;
@@ -171,15 +188,22 @@ impl<S> Runtime<S> {
                 time: self.core.time,
                 fonts: self.core.fonts.clone(),
                 sizes: self.sizes.clone(),
+                focus: self.focus.clone(),
             };
+            self.focus.set(Focus { id: self.core.focus, is_asked: false });
             let (nodes, handlers) = flatten((self.view)(&self.state, &cx));
             self.handlers = handlers;
             self.core.update(nodes);
-            if !self.sizes_changed() {
+            if !self.sizes_changed() && !self.has_focus_moved() {
                 break;
             }
         }
         self.show();
+    }
+
+    fn has_focus_moved(&self) -> bool {
+        let known = self.focus.get();
+        known.is_asked && known.id != self.core.focus
     }
 
     /// Notes the sizes that the view asked for, and whether any isn't what it was told.
