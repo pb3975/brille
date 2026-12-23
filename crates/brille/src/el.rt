@@ -636,7 +636,7 @@ impl<S> El<S> {
     }
 
     /// Runs for the wheel, also sideways, and with the keys that are down, so that it can scroll or zoom. It gives
-    /// whether it used it. If not, what is around it scrolls.
+    /// whether it used it. If not, what is around it scrolls, but not the page behind a dialog or an open list.
     pub fn on_wheel<F: Fn(&mut S, Wheel) -> bool + 'static>(mut self, run: F) -> Self {
         self.on.wheel = Some(Rc::new(run));
         self
@@ -649,7 +649,7 @@ impl<S> El<S> {
     }
 
     /// Runs when a key comes up that went down while it, or something in it, had the focus. For the root it runs for
-    /// every key. If the window loses the focus, all keys come up.
+    /// every key, unless a `modal` keeps it. If the window loses the focus, all keys come up.
     pub fn on_key_up<F: Fn(&mut S, Key) + 'static>(mut self, run: F) -> Self {
         self.on.key_up = Some(Rc::new(run));
         self

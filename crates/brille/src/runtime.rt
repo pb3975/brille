@@ -8,7 +8,7 @@ use super::el::{El, Handlers};
 use super::input::{Act, Button, Cursor, Drag, Key, KeyPress, Mods, Phase, Pointer, Tx, Wheel};
 use super::style::Kind;
 use super::tok::Theme;
-use super::tree::{find, flatten, is_within, key_id, points};
+use super::tree::{Node, find, flatten, is_within, key_id, points};
 use super::wake::Waker;
 use brille_kernel::span::Bounds;
 use brille_paint::{Font, Fonts, Pixmap, Rect};
@@ -600,20 +600,22 @@ impl<S> Runtime<S> {
         let focus = self.core.above(hot, |n| n.can_focus());
         match focus {
             Some(i) if self.core.nodes[i].style.leaves_focus => {}
-            Some(i) => self.core.focus = Some(self.core.nodes[i].id),
+            Some(i) if is_within(&self.core.nodes, self.core.ground(), i) => self.core.focus = Some(self.core.nodes[i].id),
             None if !self.core.is_modal() => self.core.focus = None,
-            None => {}
+            // A click beside a dialog leaves the focus in it.
+            _ => {}
         }
         self.core.shows_focus = false;
         self.core.touched = self.core.time;
-        self.tell_blur();
 
         let is_left = button == Button::Left;
         let taker = self.core.above(hot, |n| {
             n.takes_pointer || (is_left && (n.can_press || n.can_drag || (n.is_field() && !n.is_off)))
                 || (button == Button::Right && n.has_menu)
-        });
-        if let Some(i) = taker {
+        }).map(|i| self.core.nodes[i].id);
+        // An `on_blur` may change the state, and the handlers of the old view don't fit the new one.
+        self.settle();
+        if let Some(i) = taker.and_then(|id| find(&self.core.nodes, id)) {
             let id = self.core.nodes[i].id;
             let press = Press { id, x, y, button, clicks };
             self.press = Some(press);
@@ -697,7 +699,9 @@ impl<S> Runtime<S> {
             if self.core.nodes[i].style.scroll && dy != 0.0 && self.core.scroll_by(i, dy) {
                 break;
             }
-            at = self.core.nodes[i].parent;
+            // A dialog or a list is in front of the page, though it is a part of it here.
+            let node = &self.core.nodes[i];
+            at = if node.style.modal || node.is_floating() { None } else { node.parent };
         }
         self.settle();
         self.show();
@@ -812,7 +816,7 @@ impl<S> Runtime<S> {
             if let Some(found) = pick(&self.handlers[i]) {
                 return Some(found);
             }
-            at = self.core.nodes[i].parent;
+            at = if self.core.nodes[i].style.modal { None } else { self.core.nodes[i].parent };
         }
         None
     }
@@ -939,7 +943,7 @@ impl<S> Runtime<S> {
             if self.handlers[i].key_up.is_some() {
                 hearers.push(self.core.nodes[i].id);
             }
-            at = self.core.nodes[i].parent;
+            at = if self.core.nodes[i].style.modal { None } else { self.core.nodes[i].parent };
         }
         if !hearers.is_empty() {
             self.held.push((key, hearers));
@@ -1007,9 +1011,14 @@ impl<S> Runtime<S> {
         top.is_some()
     }
 
-    /// What is shown on top of the rest and can be dismissed.
+    /// What is shown on top of the rest and can be dismissed. What is behind a dialog isn't, even if the dialog itself
+    /// can't be dismissed.
     fn top(&self) -> Option<usize> {
-        (0..self.core.nodes.len()).rev().find(|i| self.core.nodes[*i].can_dismiss)
+        // What floats is drawn after all that doesn't.
+        let place = |i: usize| (self.core.above(Some(i), |n| n.is_floating()).is_some(), i);
+        let ground = self.core.ground();
+        let all = (ground..self.core.nodes.len()).filter(|i| self.core.nodes[*i].can_dismiss);
+        all.map(place).filter(|p| *p >= place(ground)).max().map(|p| p.1)
     }
 
     fn usual_key(&mut self, press: KeyPress) {
@@ -1017,7 +1026,7 @@ impl<S> Runtime<S> {
         self.settle();
         match press.key {
             Key::Tab => self.core.move_focus(press.mods.shift),
-            Key::Escape => self.core.focus = None,
+            Key::Escape if !self.core.is_modal() => self.core.focus = None,
             Key::Enter | Key::Char(' ') => {
                 if let Some(i) = self.core.focused() {
                     self.core.shows_focus = true;
@@ -1028,10 +1037,14 @@ impl<S> Runtime<S> {
                 let page = if press.key == Key::PageDown || press.key == Key::PageUp { 0.9 } else { 0.0 };
                 let is_back = press.key == Key::PageUp || press.key == Key::Up;
                 let from = self.core.focused().or(self.core.hot);
+                // Not what is behind a dialog, and not what fits, as most dialogs do.
+                let ground = self.core.ground();
+                let scrolls = |n: &Node| n.style.scroll && n.content_height > n.frame.h;
                 let target = self
                     .core
-                    .above(from, |n| n.style.scroll)
-                    .or(self.core.nodes.iter().position(|n| n.style.scroll));
+                    .above(from, scrolls)
+                    .filter(|i| is_within(&self.core.nodes, ground, *i))
+                    .or((ground..self.core.nodes[ground].end).find(|i| scrolls(&self.core.nodes[*i])));
                 if let (Some(i), true) = (target, true) {
                     let height = self.core.shown[i].map_or(0.0, |s| s.rect.h);
                     let step = (height * page).max(40.0);

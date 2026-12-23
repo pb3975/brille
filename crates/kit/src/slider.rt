@@ -75,10 +75,12 @@ pub fn stepper<S: 'static, F: Fn(&mut S, i64) + 'static>(cx: &Cx, key: &str, lab
     let by_key = set.clone();
     let side = |name: &str, picture: Icon, by: i64, is_off: bool| {
         let set = set.clone();
+        let clear = t.control.fade(0.0);
         row().key(&format!("{key}/{name}")).role("button").label(name).size(28.0, 28.0).center().radius(radius::SMALL)
-            .fill(t.control.fade(0.0)).hover_fill(t.control_hover).press_fill(t.control_press).color(t.text)
-            .disabled(is_off)
-            .on_press(move |s: &mut S| set(s, value.saturating_add(by).max(from).min(to)))
+            .fill(clear).hover_fill(t.control_hover).press_fill(t.control_press).color(t.text)
+            // It isn't `disabled`, since that would take the focus away, and with it the key that goes back.
+            .when(is_off, |side| side.opacity(0.45).hover_fill(clear).press_fill(clear).cursor(Cursor::Arrow))
+            .on_press(move |s: &mut S| if !is_off { set(s, value.saturating_add(by).max(from).min(to)) })
             .child(icon(picture, 14.0))
     };
     let less = side("less", Icon::Minus, -1, value <= from);

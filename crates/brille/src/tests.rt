@@ -860,7 +860,8 @@ fn layers(s: &Layers, _: &Cx) -> El<Layers> {
 fn a_dialog_keeps_the_focus_and_the_keys() {
     let mut r = show(Layers { rows: 2, ..Layers::default() }, layers);
     r.click("row1");
-    assert_eq!(r.focused().as_deref(), Some("row0"));
+    // No other row has it now, since the next Enter would press that.
+    assert_eq!(r.focused(), None);
     press(&mut r, Key::Delete);
     r.paste("text");
     assert_eq!((r.state.inside, r.state.behind), (1, 0));
@@ -1014,4 +1015,25 @@ fn another_thread_wakes_the_app() {
     }
     assert_eq!((r.state.times, r.focused().as_deref()), (50, Some("sum")));
     assert!(!waker.is_awake());
+}
+
+#[test]
+fn a_dialog_that_must_be_answered_takes_the_first_click() {
+    let mut r = show((true, 0), |s: &(bool, u32), _| {
+        col().full().maybe(s.0.then(|| el().key("find").size(50.0, 20.0).on_dismiss(|s: &mut (bool, u32)| s.0 = false)))
+            .child(row().cover().center().modal().child(el().key("agree").size(40.0, 20.0).on_press(|s: &mut (bool, u32)| s.1 += 1)))
+    });
+    r.click("agree");
+    press(&mut r, Key::Escape);
+    assert_eq!((r.state, r.focused().as_deref()), ((true, 1), Some("agree")));
+}
+
+#[test]
+fn a_click_beside_a_dialog_leaves_the_focus_in_it() {
+    let mut r = show(0, |_: &u32, _| {
+        col().full().child(el().key("behind").size(50.0, 20.0).on_press(|s: &mut u32| *s += 1))
+            .child(col().modal().child(el().key("inside").size(50.0, 20.0).focusable(true)))
+    });
+    r.click("behind");
+    assert_eq!((r.state, r.focused().as_deref()), (1, Some("inside")));
 }

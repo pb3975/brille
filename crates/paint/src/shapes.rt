@@ -353,7 +353,7 @@ fn near_segment(a: Point, b: Point, reach: f32, center: f32) -> Span {
         from = from.max(middle - half);
         to = to.min(middle + half);
     }
-    Span::new((from - 0.51).ceil() as i32, (to - 0.49).floor() as i32 + 1)
+    Span::new((from - 0.51).ceil() as i32, ((to - 0.49).floor() as i32).saturating_add(1))
 }
 
 pub fn stroke_bounds(points: &[Point], width: f32) -> Bounds {
@@ -720,6 +720,12 @@ mod tests {
                 draw_box(&mut target, &clip, Rect::new(10.0, 10.0, w, 20.0), radius, &Fill::Solid(Color::WHITE));
                 draw_border(&mut target, &clip, Rect::new(10.0, 32.0, w, 6.0), radius, 1.0, Color::WHITE);
                 assert_eq!((target.at(20, 20).r, target.at(20, 5).r), (255, 0), "{w}");
+            }
+            let (mut target, clip) = canvas();
+            draw_stroke(&mut target, &clip, &[Point { x: 10.0, y: 20.0 }, Point { x: w, y: 20.0 }], 2.0, Color::WHITE);
+            // The square of a longer one is no number any more, so all that counts is that it ends well.
+            if w < 1e19 {
+                assert_eq!(target.at(20, 20).r, 255, "{w}");
             }
         }
         for size in [1e6, 1e9, 1e20, f32::INFINITY, f32::NAN] {

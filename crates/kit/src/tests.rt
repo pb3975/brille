@@ -521,3 +521,199 @@ fn a_checkbox_lines_up_in_a_row_and_keeps_its_width_in_a_column() {
     assert!((a.y + a.h / 2.0 - 30.0).abs() < 0.6, "{a:?}");
     assert!(b.w < 100.0 && b.y == 60.0, "{b:?}");
 }
+
+// ---- What the parts do to each other
+
+#[derive(Default)]
+struct Parts {
+    is_open: bool,
+    asks: bool,
+    name: TextEdit,
+    rows: Vec<TextEdit>,
+    count: i64,
+    log: Vec<&'static str>,
+}
+
+fn small<S>(state: S, view: fn(&S, &Cx) -> El<S>) -> Runtime<S> {
+    let mut r = Runtime::new(state, view, (300.0, 200.0), Env { is_dark: true, scale: 1.0 });
+    r.finish_motion();
+    r
+}
+
+/// A page with a dialog over it that has a field.
+fn asking(s: &Parts, cx: &Cx, page: El<Parts>) -> El<Parts> {
+    let close = |s: &mut Parts| s.asks = false;
+    page.maybe(s.asks.then(|| {
+        dialog(cx, "ask", "Name", input(cx, "name", &s.name, |s: &mut Parts| &mut s.name),
+            vec![button(cx, "Cancel").key("cancel").on_press(close)], close)
+    }))
+}
+
+#[test]
+fn a_dialog_from_a_menu_has_the_focus() {
+    let mut r = small(Parts::default(), |s, cx| {
+        let more = menu(cx, "more", button(cx, "More"), &[MenuItem::new("Rename", "")], s.is_open,
+            |s: &mut Parts, is_open| s.is_open = is_open, |s: &mut Parts, _, _: &mut Tx| s.asks = true);
+        asking(s, cx, col().full().child(more))
+    });
+    r.click("more");
+    press(&mut r, Key::Enter);
+    r.type_text("abc");
+    assert_eq!((r.focused().as_deref(), r.state.name.text()), (Some("name"), "abc"));
+    // The menu wanted it back, and has it once the dialog is gone.
+    press(&mut r, Key::Escape);
+    assert_eq!(r.focused().as_deref(), Some("more"));
+}
+
+#[test]
+fn a_dialog_that_is_there_from_the_start_has_the_focus() {
+    let mut r = small(Parts { asks: true, ..Parts::default() }, |s, cx| {
+        asking(s, cx, col().full().child(button(cx, "Go").key("go").autofocus().on_press(|_: &mut Parts| {})))
+    });
+    assert_eq!(r.focused().as_deref(), Some("name"));
+    press(&mut r, Key::Escape);
+    assert_eq!(r.focused().as_deref(), Some("go"));
+}
+
+#[test]
+fn what_is_behind_a_dialog_hears_nothing_and_stays_where_it_is() {
+    let mut r = small(Parts { asks: true, ..Parts::default() }, |s, cx| {
+        let page = col().full().on_submit(|s: &mut Parts, _| s.log.push("submit")).on_change(|s: &mut Parts| s.log.push("change"))
+            .on_key_up(|s: &mut Parts, _| s.log.push("up"));
+        asking(s, cx, page.child(col().full().scroll().child(col().key("tall").h(900.0))))
+    });
+    r.type_text("a");
+    for key in [Key::Enter, Key::PageDown, Key::Down] {
+        press(&mut r, key);
+        r.key_up(key);
+    }
+    let (x, y) = r.find("ask").unwrap();
+    r.pointer_move(x, y);
+    r.wheel(60.0);
+    r.finish_motion();
+    assert_eq!(r.rect("tall").unwrap().y, 0.0);
+    assert!(r.state.log.is_empty(), "{:?}", r.state.log);
+}
+
+#[test]
+fn a_page_down_in_a_dialog_scrolls_its_list() {
+    let mut r = small(TextEdit::default(), |s, cx| {
+        let body = col().child(col().h(40.0).scroll().child(col().key("tall").h(400.0)))
+            .child(input(cx, "name", s, |s: &mut TextEdit| s).autofocus());
+        dialog(cx, "ask", "Name", body, vec![], |_: &mut TextEdit| {})
+    });
+    let before = r.rect("tall").unwrap().y;
+    press(&mut r, Key::PageDown);
+    r.finish_motion();
+    assert_eq!(r.rect("tall").unwrap().y, before - 40.0);
+}
+
+#[test]
+fn a_blur_may_take_away_a_row() {
+    let rows = vec![TextEdit::new(""), TextEdit::new("b"), TextEdit::new("c")];
+    let mut r = small(Parts { rows, ..Parts::default() }, |s, cx| {
+        col().children((0..s.rows.len()).map(|i| {
+            input(cx, &format!("row{i}"), &s.rows[i], move |s: &mut Parts| &mut s.rows[i]).on_blur(move |s: &mut Parts| {
+                if s.rows[i].is_empty() {
+                    s.rows.remove(i);
+                }
+            })
+        }))
+    });
+    r.click("row0");
+    r.click("row2");
+    assert_eq!(r.state.rows.len(), 2);
+}
+
+/// A select in a part that scrolls, and below it something else that a click outside closes.
+fn page_with_a_select(s: &Parts, cx: &Cx) -> El<Parts> {
+    let of = select(cx, "of", &["a", "b", "c", "d"], None, s.is_open, |s: &mut Parts, is_open| s.is_open = is_open,
+        |s: &mut Parts, i| s.count = i as i64);
+    col().full().child(col().h(90.0).scroll().child(col().h(20.0)).child(of).child(col().h(500.0)))
+        .child(col().key("find").h(20.0).on_dismiss(|s: &mut Parts| s.log.push("closed")))
+}
+
+#[test]
+fn an_open_list_leaves_the_page_where_it_is() {
+    let mut r = small(Parts::default(), page_with_a_select);
+    r.state.is_open = true;
+    r.touch();
+    r.finish_motion();
+    for _ in 0..3 {
+        press(&mut r, Key::Down);
+        r.finish_motion();
+    }
+    assert_eq!((r.focused().as_deref(), r.rect("of").unwrap().y), (Some("of/3"), 20.0));
+    let (x, y) = r.find("of/2").unwrap();
+    r.pointer_move(x, y);
+    r.wheel(60.0);
+    r.finish_motion();
+    assert_eq!(r.rect("of").unwrap().y, 20.0);
+}
+
+#[test]
+fn a_click_on_an_open_list_is_for_the_list() {
+    let mut r = small(Parts::default(), page_with_a_select);
+    r.state.is_open = true;
+    r.touch();
+    r.finish_motion();
+    r.click("of/2");
+    assert_eq!((r.state.count, r.state.is_open, r.state.log.len()), (2, false, 0));
+}
+
+#[test]
+fn a_dialog_over_an_open_list_takes_the_first_click() {
+    let mut r = small(Parts { is_open: true, asks: true, ..Parts::default() }, |s, cx| asking(s, cx, page_with_a_select(s, cx)));
+    r.click("cancel");
+    assert_eq!((r.state.asks, r.state.is_open), (false, true));
+}
+
+#[test]
+fn enter_twice_presses_one_button() {
+    let mut r = small(Parts::default(), |s, cx| {
+        dialog(cx, "ask", "Save?", col(), vec![
+            danger(cx, "Erase").key("erase").on_press(|s: &mut Parts| s.log.push("erase")),
+            primary(cx, "Save").key("save").disabled(s.asks).on_press(|s: &mut Parts| {
+                s.asks = true;
+                s.log.push("save");
+            }),
+        ], |_: &mut Parts| {})
+    });
+    press(&mut r, Key::Tab);
+    press(&mut r, Key::Enter);
+    press(&mut r, Key::Enter);
+    assert_eq!(r.state.log, ["save"]);
+}
+
+#[test]
+fn a_stepper_comes_back_from_its_end() {
+    let mut r = small(Parts::default(), |s, cx| {
+        col().child(stepper(cx, "n", "N", s.count, 0..=1, |s: &mut Parts, n| {
+            s.count = n;
+            s.log.push("set");
+        }))
+    });
+    r.click("n/more");
+    // At its end the button does nothing.
+    r.click("n/more");
+    assert_eq!((r.state.count, r.state.log.len()), (1, 1));
+    press(&mut r, Key::Down);
+    assert_eq!(r.state.count, 0);
+}
+
+#[test]
+fn a_dialog_and_a_toast_fit_into_a_small_window() {
+    let mut r = small(Parts::default(), |s, cx| {
+        let body = col().child(col().h(300.0)).child(input(cx, "name", &s.name, |s: &mut Parts| &mut s.name).autofocus());
+        let undo = quiet(cx, "Undo").key("undo").on_press(|_: &mut Parts| {});
+        col().full().child(dialog(cx, "ask", "Name", body, vec![button(cx, "Save").key("save").on_press(|_: &mut Parts| {})], |_: &mut Parts| {}))
+            .child(toast(cx, "note", Tone::Success, "The file was saved in the folder of the pictures", Some(undo)))
+    });
+    for key in ["ask", "name", "note", "undo"] {
+        let place = r.rect(key).unwrap();
+        assert!(place.x >= 8.0 && place.y >= 8.0 && place.right() <= 292.0 && place.bottom() <= 192.0, "{key}: {place:?}");
+    }
+    press(&mut r, Key::Tab);
+    r.finish_motion();
+    assert!(r.rect("save").unwrap().bottom() <= 192.0);
+}

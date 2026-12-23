@@ -198,7 +198,8 @@ impl Tx {
         self.copied = Some(text.to_string());
     }
 
-    /// Moves the keyboard's focus to the element with this key.
+    /// Moves the keyboard's focus to the element with this key. If a dialog is in front of it, that keeps the focus
+    /// until it closes.
     pub fn focus(&mut self, key: &str) {
         self.focus = Some(key.to_string());
     }

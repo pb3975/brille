@@ -340,19 +340,13 @@ impl Core {
             let node = &self.nodes[i];
             let is_new = !self.shown_before(node.id);
             if node.style.autofocus && node.can_focus() && is_new {
-                self.focus = Some(node.id);
-                self.reveals = self.focus;
-                self.touched = self.time;
+                self.focus_on(node.id);
             }
         }
         if let Some(id) = self.focus {
             if !find(&self.nodes, id).is_some_and(|i| self.nodes[i].can_focus()) {
                 self.focus = None;
             }
-        }
-        // A dialog keeps the focus, even when what had it is gone.
-        if let (None, Some(i)) = (self.focus, modal) {
-            self.focus = (i..self.nodes[i].end).find(|n| self.nodes[*n].can_focus()).map(|n| self.nodes[n].id);
         }
         self.seen = self.nodes.iter().filter(|n| n.style.autofocus).map(|n| n.id).collect();
     }
@@ -497,9 +491,13 @@ impl Core {
         };
         // Where it will be once all that scrolls has arrived.
         let (mut top, mut bottom) = (shown.rect.y, shown.rect.bottom());
-        let mut from = self.nodes[i].parent;
-        while let Some(outer) = self.above(from, |n| n.style.scroll) {
-            if let Some(view) = self.shown[outer] {
+        let mut at = i;
+        // What floats is shown wherever the page is, so the page needn't scroll for it.
+        while !self.nodes[at].is_floating() {
+            let Some(outer) = self.above(self.nodes[at].parent, |n| n.style.scroll || n.is_floating()) else {
+                return;
+            };
+            if let (Some(view), true) = (self.shown[outer], self.nodes[outer].style.scroll) {
                 let left = self.left_to_scroll(outer);
                 let above = view.rect.y + 8.0 - (top - left);
                 let below = (bottom - left) - view.rect.bottom() + 8.0;
@@ -512,7 +510,7 @@ impl Core {
                 top -= left;
                 bottom -= left;
             }
-            from = self.nodes[outer].parent;
+            at = outer;
         }
     }
 
@@ -522,8 +520,16 @@ impl Core {
 
     // ---- The focus
 
-    /// Gives a node the focus, and scrolls to it.
+    /// Gives a node the focus, and scrolls to it. What is behind a dialog gets it once that closes.
     pub fn focus_on(&mut self, id: u64) {
+        if let Some(i) = find(&self.nodes, id) {
+            let holds = |modal: u64| find(&self.nodes, modal).is_some_and(|m| is_within(&self.nodes, m, i));
+            let behind = self.modals.iter().rposition(|m| holds(m.0)).map_or(0, |n| n + 1);
+            if let Some(modal) = self.modals.get_mut(behind) {
+                modal.1 = Some(id);
+                return;
+            }
+        }
         self.focus = Some(id);
         self.reveals = Some(id);
         self.touched = self.time;

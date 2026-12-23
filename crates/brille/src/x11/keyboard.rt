@@ -63,7 +63,11 @@ impl Keyboard {
         let has = |bit: u16| state & bit != 0;
         let shift = has(SHIFT);
         let group = if state >> 13 & 3 == 1 { 2 } else { 0 };
-        let start = if has(ALT_GR) { 4 } else { group };
+        // The third level of the second layout comes after that of the first, if both have one. The table doesn't say
+        // so, but with two layouts the key then has eight symbols. With more, the last two can be those of the third.
+        let has_eight = self.symbol(code, 6) != 0 && self.symbol(code, 8) == 0;
+        let third = if group == 2 && self.per_key <= 10 && has_eight { 6 } else { 4 };
+        let start = if has(ALT_GR) { third } else { group };
 
         let plain = self.symbol(code, start);
         let shifted = self.symbol(code, start + 1);
@@ -247,6 +251,20 @@ mod tests {
     #[test]
     fn the_third_level() {
         assert_eq!(keyboard().read(11, ALT_GR).unwrap().key, Key::Char('€'));
+    }
+
+    #[test]
+    fn the_third_level_of_the_second_layout() {
+        let types = |per_key: usize, symbols: &[u32]| {
+            let mut symbols = symbols.to_vec();
+            symbols.resize(per_key, 0);
+            Keyboard { first: 8, per_key, symbols, accent: None }.read(8, 1 << 13 | ALT_GR).unwrap().key
+        };
+        // The key of `q` in French and German, and in English and German.
+        assert_eq!(types(10, &[0x61, 0x41, 0x71, 0x51, 0xe6, 0xc6, 0x40, 0x7d9]), Key::Char('@'));
+        assert_eq!(types(10, &[0x71, 0x51, 0x71, 0x51, 0x40, 0x7d9]), Key::Char('@'));
+        // That of `a` in English, Polish and Ukrainian.
+        assert_eq!(types(15, &[0x61, 0x41, 0x61, 0x41, 0x1b1, 0x1a1, 0x6c6, 0x6e6]), Key::Char('ą'));
     }
 
     #[test]
