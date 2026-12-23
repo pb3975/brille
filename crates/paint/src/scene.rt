@@ -121,12 +121,22 @@ impl Scene {
         self.entries.is_empty()
     }
 
-    /// Adds an item on top, unless none of it would show.
+    /// Adds an item on top, unless none of it would show. An opaque box hides the middle of a shadow right below it,
+    /// and what is hidden takes no time to draw.
     pub fn push(&mut self, item: Item, clip: Clip) {
         let bounds = item.bounds().clip(clip.bounds);
-        if !bounds.is_empty() {
-            self.entries.push(Entry { item, clip, bounds });
+        if bounds.is_empty() {
+            return;
         }
+        if let (Item::Box { rect, radius, fill }, Some(last)) = (&item, self.entries.last_mut()) {
+            if let Item::Shadow { hide, .. } = &mut last.item {
+                // A round corner hides less.
+                if hide.is_none() && fill.is_opaque() && last.clip == clip {
+                    *hide = Some(rect.grow(-0.3 * radius));
+                }
+            }
+        }
+        self.entries.push(Entry { item, clip, bounds });
     }
 
     /// The areas in which this scene may look different from an older one. They don't overlap.
@@ -283,6 +293,31 @@ mod tests {
             next.draw_all(&mut fresh, &mut fonts);
             assert!(kept.data() == fresh.data(), "{at} {label}");
             before = next;
+        }
+    }
+
+    /// A shadow whose middle is hidden leaves the same pixels as one that is drawn whole.
+    #[test]
+    fn an_opaque_box_hides_the_middle_of_its_shadow() {
+        let clip = Clip { bounds: ALL, round: None };
+        for (radius, blur, moved) in [(0.0, 12.0, 0.0), (8.0, 12.0, 3.0), (20.0, 5.0, 0.0), (3.0, 30.0, -4.5)] {
+            let draw = |is_apart: bool| {
+                let mut scene = Scene::new(rgb(0xd8dedb));
+                let card = Rect::new(20.0, 15.0, 70.0, 45.0);
+                let color = Color { r: 10, g: 20, b: 60, a: 120 };
+                scene.push(Item::Shadow { rect: card.offset(0.0, moved), radius, blur, color, hide: None }, clip);
+                if is_apart {
+                    scene.push(Item::Border { rect: Rect::new(0.0, 0.0, 9.0, 9.0), radius: 0.0, width: 1.0, color: rgb(0) }, clip);
+                }
+                scene.push(Item::Box { rect: card, radius, fill: Fill::Solid(Color::WHITE) }, clip);
+                if !is_apart {
+                    scene.push(Item::Border { rect: Rect::new(0.0, 0.0, 9.0, 9.0), radius: 0.0, width: 1.0, color: rgb(0) }, clip);
+                }
+                let mut target = Pixmap::new(120, 80, Color::BLACK);
+                scene.draw_all(&mut target, &Fonts::new());
+                target
+            };
+            assert!(draw(true).data() == draw(false).data(), "{radius} {blur}");
         }
     }
 
