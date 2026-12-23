@@ -149,6 +149,8 @@ pub struct Style {
     pub disabled: bool,
     pub focusable: bool,
     pub autofocus: bool,
+    /// Draws no ring when this has the focus, as it shows that itself.
+    pub no_ring: bool,
     pub modal: bool,
     /// Keeps the pointer from what is below, even with no fill.
     pub block: bool,
@@ -201,6 +203,7 @@ impl Style {
             disabled: false,
             focusable: false,
             autofocus: false,
+            no_ring: false,
             modal: false,
             block: false,
             cursor: None,

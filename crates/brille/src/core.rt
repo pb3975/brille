@@ -720,7 +720,7 @@ impl Core {
         if style.scroll {
             self.show_thumb(node, kept.scroll.value, rect, opacity, clip, out);
         }
-        if self.shows_focus && self.focus == Some(node.id) && !node.is_field() {
+        if self.shows_focus && self.focus == Some(node.id) && !node.is_field() && !style.no_ring {
             let ring = Rect::new(place.x, place.y, place.w, place.h).grow(3.0 * scale);
             let clip = Clip { bounds: snap(enlarge(around.clip, scale).grow(4.0 * scale)).bounds(), round: None };
             let width = 2.0 * scale;

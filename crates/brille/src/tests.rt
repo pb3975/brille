@@ -534,6 +534,22 @@ fn frames_run_until_nothing_moves_and_an_event_wakes_them() {
 }
 
 #[test]
+fn the_focus_has_a_ring_unless_the_element_shows_it() {
+    let mut r = show((), |_, _| {
+        row().p(20.0).gap(20.0).child(el().key("a").size(20.0, 20.0).focusable(true))
+            .child(el().key("b").size(20.0, 20.0).focusable(true).no_ring())
+    });
+    r.render();
+    let plain = r.pixels().clone();
+    press(&mut r, Key::Tab);
+    r.render();
+    assert!(r.focused().as_deref() == Some("a") && !same_pixels(&plain, r.pixels()));
+    press(&mut r, Key::Tab);
+    r.render();
+    assert!(r.focused().as_deref() == Some("b") && same_pixels(&plain, r.pixels()));
+}
+
+#[test]
 fn a_view_knows_what_has_the_focus() {
     let mut r = show((), |_: &(), cx: &Cx| {
         let on = if cx.has_focus("a") { "first" } else if cx.has_focus("b") { "second" } else { "none" };

@@ -493,6 +493,12 @@ impl<S> El<S> {
         self
     }
 
+    /// Draws no ring around it when it has the focus after a key, for a canvas that shows a caret of its own.
+    pub fn no_ring(mut self) -> Self {
+        self.style.no_ring = true;
+        self
+    }
+
     /// Keeps the focus within it while it is shown.
     pub fn modal(mut self) -> Self {
         self.style.modal = true;
