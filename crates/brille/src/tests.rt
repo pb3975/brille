@@ -636,3 +636,23 @@ fn a_placeholder_reaches_the_field_in_a_box() {
     let field: El<u32> = row().child(text("Name")).child(row().child(text_input(&TextEdit::new("")))).placeholder("Ada");
     assert!(matches!(&field.children[1].children[0].style.kind, super::style::Kind::Field(f) if f.placeholder == "Ada"));
 }
+
+/// A canvas leaves out the part of a glow that the next box covers. It has to look the same.
+#[test]
+fn a_glow_under_a_box_looks_like_a_whole_one() {
+    let fonts = Rc::new(Fonts::new());
+    let draw = |is_apart: bool, color: Color| {
+        canvas::picture(&fonts, 80.0, 60.0, 1.5, rgb(0x90a0b0), |p: &mut Painter| {
+            p.snaps = false;
+            p.glow(Rect::new(20.3, 14.0, 36.0, 28.0), 6.0, 14.0, Color::BLACK);
+            if is_apart {
+                // Something in between, so that the box isn't right on top.
+                p.line(Point { x: 0.0, y: 0.0 }, Point { x: 2.0, y: 0.0 }, 1.0, Color::BLACK.fade(0.0));
+            }
+            p.round(Rect::new(20.3, 11.0, 36.0, 28.0), 6.0, color);
+        })
+    };
+    assert!(draw(true, Color::WHITE).data() == draw(false, Color::WHITE).data());
+    let clear = Color::WHITE.fade(0.5);
+    assert!(draw(true, clear).data() == draw(false, clear).data());
+}

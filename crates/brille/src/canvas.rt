@@ -125,7 +125,8 @@ impl Painter {
         self.add(Paint::Border { rect, radius, width, color });
     }
 
-    /// A soft box, for a light or a shadow. It fades over `blur`, half of that on each side of the edge.
+    /// A soft box, for a light or a shadow. It fades over `blur`, half of that on each side of the edge. If a solid box
+    /// comes right after it, as a card does after its shadow, what that covers takes no time.
     pub fn glow(&mut self, rect: Rect, radius: f32, blur: f32, color: Color) {
         self.add(Paint::Glow { rect, radius, blur, color });
     }
