@@ -567,3 +567,28 @@ fn positional_arguments_reach_on_open() {
     assert!(super::headless::prepare(plain, &options).is_err());
     assert!(super::headless::Options::read(args(&["--unknown"])).is_err());
 }
+
+fn turning(is_dark: &bool, cx: &Cx) -> El<bool> {
+    col().full().child(col().key("sheet").size(50.0, 50.0).on_pointer(|_: &mut bool, _, _| {}))
+        .on_key(|_: &mut bool, press: KeyPress, tx: &mut Tx| {
+            if press.is_plain('t') {
+                tx.turn_theme();
+            }
+            true
+        })
+        .when(cx.theme.is_dark != *is_dark, |el| el.child(el_named("other")))
+}
+
+fn el_named(key: &str) -> El<bool> {
+    el().key(key).size(1.0, 1.0)
+}
+
+#[test]
+fn a_key_can_turn_the_theme() {
+    let mut r = show(true, turning);
+    let before = r.is_dark();
+    r.type_text("t");
+    assert_eq!(r.is_dark(), !before);
+    r.type_text("t");
+    assert_eq!(r.is_dark(), before);
+}

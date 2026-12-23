@@ -23,6 +23,7 @@ pub mod tree;
 mod x11;
 
 pub use app::App;
+pub use brille_paint::png;
 pub use brille_paint::{Color, Fill, Font, Fonts, Picture, Pixmap, Point, Rect, rgb, rgba};
 pub use canvas::{Painter, canvas};
 pub use edit::TextEdit;

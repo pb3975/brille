@@ -46,7 +46,7 @@ steps of a script:
   point KEY X Y     move the pointer to this far from an element's corner, as for a canvas
   press             click where the pointer is; down and up without X Y do half of that
   double, menu      the same for a double click and for the right button
-  drag KEY DX DY    press an element, move this far in ten steps, and release
+  drag KEY DX DY    press an element, move this far in ten steps, and release. Add middle or right for that button
   wheel KEY DY      scroll over an element; scroll DX DY does so where the pointer is
   mods NAMES        hold these for the pointer from now on, as in ctrl+shift; none lets go
   key NAME          a key, as in Enter, a, ctrl+a or shift+Tab; ctrl+v pastes what was copied
@@ -393,13 +393,20 @@ fn step<S>(session: &mut Session<S>, line: &str) -> Result<(), String> {
         "drag" => {
             let (x, y) = session.place(words.get(0).copied().unwrap_or(""))?;
             let (dx, dy) = (numeric(1)?, numeric(2)?);
-            session.runtime.pointer_down(x, y);
+            let button = match words.get(3).copied() {
+                None | Some("left") => Button::Left,
+                Some("middle") => Button::Middle,
+                Some("right") => Button::Right,
+                Some(other) => return Err(format!("there is no button {other}")),
+            };
+            session.runtime.pointer_move(x, y);
+            session.runtime.button_down(button, x, y);
             for i in 1..11 {
                 let part = i as f32 / 10.0;
                 session.runtime.pointer_move(x + dx * part, y + dy * part);
                 session.wait(FRAME);
             }
-            session.runtime.pointer_up(x + dx, y + dy);
+            session.runtime.button_up(button, x + dx, y + dy);
         }
         "wheel" => {
             let (x, y) = session.place(words.get(0).copied().unwrap_or(""))?;

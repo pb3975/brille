@@ -172,6 +172,7 @@ pub struct Tx {
     pub(crate) copied: Option<String>,
     pub(crate) focus: Option<String>,
     pub(crate) dark: Option<bool>,
+    pub(crate) turns_theme: bool,
     pub(crate) pastes: bool,
     pub(crate) title: Option<String>,
     pub(crate) reveal: Option<String>,
@@ -199,6 +200,11 @@ impl Tx {
 
     pub fn set_dark(&mut self, is_dark: bool) {
         self.dark = Some(is_dark);
+    }
+
+    /// Goes from dark to light, or back.
+    pub fn turn_theme(&mut self) {
+        self.turns_theme = true;
     }
 
     /// Does what Ctrl+V does, for a button or a menu.

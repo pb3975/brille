@@ -394,16 +394,47 @@ pub fn draw_bitmap(target: &mut Pixmap, clip: &Clip, bitmap: &Bitmap, x: i32, y:
     }
 }
 
-/// The mean of a few of the picture's pixels, each given with its weight. The weights add up to 256.
-fn average(picture: &Pixmap, samples: &[(usize, usize, u32)]) -> Color {
-    let (mut r, mut g, mut b) = (0u32, 0u32, 0u32);
-    for (x, y, weight) in samples {
-        let c = picture.at(*x, *y);
-        r += c.r as u32 * weight;
-        g += c.g as u32 * weight;
-        b += c.b as u32 * weight;
-    }
-    Color { r: (r >> 8).min(255) as u8, g: (g >> 8).min(255) as u8, b: (b >> 8).min(255) as u8, a: 255 }
+/// Two of a pixel's channels at once, with room for 8 more bits above each.
+const PAIR: u32 = 0x00ff00ff;
+
+/// The color between two pixels, `t` of 256 parts from the first.
+fn between(a: u32, b: u32, t: u32) -> u32 {
+    let u = 256 - t;
+    let red_blue = ((a & PAIR) * u + (b & PAIR) * t) >> 8 & PAIR;
+    let green = ((a >> 8 & 255) * u + (b >> 8 & 255) * t) & 0xff00;
+    0xff000000 | red_blue | green
+}
+
+/// The mean of four pixels.
+fn mean(a: u32, b: u32, c: u32, d: u32) -> u32 {
+    let red_blue = ((a & PAIR) + (b & PAIR) + (c & PAIR) + (d & PAIR)) >> 2 & PAIR;
+    let green = ((a >> 8 & 255) + (b >> 8 & 255) + (c >> 8 & 255) + (d >> 8 & 255)) << 6 & 0xff00;
+    0xff000000 | red_blue | green
+}
+
+/// Which two of a picture's columns, or rows, one of the target's takes its color from, and how much from the second.
+struct Pick {
+    a: usize,
+    b: usize,
+    t: u32,
+}
+
+/// The picks of the target's columns `from` up to `to`, or rows. `start` is where the picture starts, `step` how much
+/// of it one of them covers, and `count` how many it has.
+fn picks(from: i32, to: i32, start: f32, step: f32, count: usize) -> Vec<Pick> {
+    let last = count - 1;
+    (from..to).map(|i| {
+        let at = ((i as f32 - start) + 0.5) * step;
+        if step > 1.0 {
+            // Two places within what it covers, so that thin lines don't vanish.
+            let (a, b) = ((at - step * 0.25).max(0.0) as usize, (at + step * 0.25) as usize);
+            Pick { a: a.min(last), b: b.min(last), t: 128 }
+        } else {
+            let at = (at - 0.5).max(0.0);
+            let a = (at as usize).min(last);
+            Pick { a, b: (a + 1).min(last), t: (((at - a as f32) * 256.0) as u32).min(256) }
+        }
+    }).collect()
 }
 
 /// A picture stretched to a box, whose sides are rounded to whole pixels.
@@ -416,48 +447,58 @@ pub fn draw_image(target: &mut Pixmap, clip: &Clip, picture: &Pixmap, rect: Rect
         return;
     }
     let corners = corners(clip);
-    let alpha = to_byte(opacity.max(0.0).min(1.0));
-    let is_plain = alpha == 255 && corners.is_none();
-    if is_plain && across == width as f32 && down == height as f32 {
-        let from = (area.x.from - left as i32) as usize;
-        let count = (area.x.to - area.x.from) as usize;
-        for y in area.y.from..area.y.to {
-            let row = &picture.row((y - top as i32) as usize)[from..from + count];
-            target.row_mut(y as usize)[area.x.from as usize..area.x.to as usize].copy_from_slice(row);
-        }
-        return;
-    }
-
+    let opacity = opacity.max(0.0).min(1.0);
+    let is_plain = to_byte(opacity) == 255 && corners.is_none();
+    let is_same = across == width as f32 && down == height as f32;
     let (step_x, step_y) = (width as f32 / across, height as f32 / down);
     let is_smaller = step_x > 1.0 || step_y > 1.0;
-    let (last_x, last_y) = (width - 1, height - 1);
+    let columns = if is_same { Vec::new() } else { picks(area.x.from, area.x.to, left, step_x, width) };
+    let lines = if is_same { Vec::new() } else { picks(area.y.from, area.y.to, top, step_y, height) };
+    let count = (area.x.to - area.x.from) as usize;
+    let mut mixed: Vec<u32> = if is_plain { Vec::new() } else { vec![0; count] };
+    // Rows of the picture that are stretched already, as the next line mostly needs the same two.
+    let mut wide: [(usize, Vec<u32>); 2] = [(usize::MAX, vec![0; count]), (usize::MAX, vec![0; count])];
+
     for y in area.y.from..area.y.to {
-        let v = ((y as f32 - top) + 0.5) * step_y;
         let row = target.row_mut(y as usize);
-        let nearest_row = picture.row((v as usize).min(last_y));
-        for x in area.x.from..area.x.to {
-            let u = ((x as f32 - left) + 0.5) * step_x;
-            let packed = if is_smaller {
-                // Four places within what the pixel covers, so that thin lines don't vanish.
-                let (a, b) = ((u - step_x * 0.25).max(0.0) as usize, (u + step_x * 0.25) as usize);
-                let (c, d) = ((v - step_y * 0.25).max(0.0) as usize, (v + step_y * 0.25) as usize);
-                let (a, b, c, d) = (a.min(last_x), b.min(last_x), c.min(last_y), d.min(last_y));
-                average(picture, &[(a, c, 64), (b, c, 64), (a, d, 64), (b, d, 64)]).pack()
+        let under = &mut row[area.x.from as usize..area.x.to as usize];
+        let out: &mut [u32] = if is_plain { under } else { &mut mixed };
+        if is_same {
+            let from = (area.x.from - left as i32) as usize;
+            out.copy_from_slice(&picture.row((y - top as i32) as usize)[from..from + count]);
+        } else {
+            let line = &lines[(y - area.y.from) as usize];
+            let (upper, lower) = (picture.row(line.a), picture.row(line.b));
+            if is_smaller {
+                for (pixel, x) in out.iter_mut().zip(columns.iter()) {
+                    *pixel = mean(upper[x.a], upper[x.b], lower[x.a], lower[x.b]);
+                }
             } else if smooth {
-                let (fx, fy) = ((u - 0.5).max(0.0), (v - 0.5).max(0.0));
-                let (a, c) = ((fx as usize).min(last_x), (fy as usize).min(last_y));
-                let (b, d) = ((a + 1).min(last_x), (c + 1).min(last_y));
-                let (p, q) = (((fx - a as f32) * 16.0) as u32, ((fy - c as f32) * 16.0) as u32);
-                let (p, q) = (p.min(16), q.min(16));
-                let samples = [(a, c, (16 - p) * (16 - q)), (b, c, p * (16 - q)), (a, d, (16 - p) * q), (b, d, p * q)];
-                average(picture, &samples).pack()
+                if wide[1].0 == line.a {
+                    wide.swap(0, 1);
+                }
+                for (kept, (wanted, from)) in wide.iter_mut().zip([(line.a, upper), (line.b, lower)]) {
+                    if kept.0 != wanted {
+                        kept.0 = wanted;
+                        for (pixel, x) in kept.1.iter_mut().zip(columns.iter()) {
+                            *pixel = between(from[x.a], from[x.b], x.t);
+                        }
+                    }
+                }
+                for (pixel, (a, b)) in out.iter_mut().zip(wide[0].1.iter().zip(wide[1].1.iter())) {
+                    *pixel = between(*a, *b, line.t);
+                }
             } else {
-                nearest_row[(u as usize).min(last_x)]
-            };
-            if is_plain {
-                row[x as usize] = packed;
-            } else {
-                mix_at(row, x, y as f32 + 0.5, Color::unpack(packed), opacity.max(0.0).min(1.0), &corners);
+                // Whichever of the two is nearer.
+                let nearest = if line.t < 128 { upper } else { lower };
+                for (pixel, x) in out.iter_mut().zip(columns.iter()) {
+                    *pixel = nearest[if x.t < 128 { x.a } else { x.b }];
+                }
+            }
+        }
+        if !is_plain {
+            for (i, packed) in mixed.iter().enumerate() {
+                mix_at(row, area.x.from + i as i32, y as f32 + 0.5, Color::unpack(*packed), opacity, &corners);
             }
         }
     }
@@ -482,6 +523,15 @@ mod tests {
         assert!(target.at(7, 0) == Color::WHITE && target.at(4, 3) == Color::WHITE && target.at(3, 3) == Color::BLACK);
         draw_image(&mut target, &clip, &picture, Rect::new(0.0, 0.0, 1.0, 1.0), 1.0, true);
         assert!(target.at(0, 0).r == 63);
+        // Half way between two pixels it is half as light, and each part of it is the same when drawn by itself.
+        draw_image(&mut target, &clip, &picture, Rect::new(0.0, 0.0, 8.0, 8.0), 1.0, true);
+        assert!(target.at(0, 0) == Color::BLACK && target.at(7, 0) == Color::WHITE && target.at(7, 7) == Color::BLACK);
+        assert!(target.at(3, 0).r > 60 && target.at(3, 0).r < target.at(4, 0).r && target.at(4, 0).r < 200);
+        for y in 0..8 {
+            let mut part = Pixmap::new(8, 8, Color::BLACK);
+            draw_image(&mut part, &Clip { bounds: Bounds::new(2, y, 7, y + 1), round: None }, &picture, Rect::new(0.0, 0.0, 8.0, 8.0), 1.0, true);
+            assert!((2..7).all(|x| part.at(x, y as usize) == target.at(x, y as usize)) && part.at(1, y as usize) == Color::BLACK);
+        }
         // Outside, and with no size.
         draw_image(&mut target, &clip, &picture, Rect::new(-50.0, 2.0, 9.0, 9.0), 0.5, true);
         draw_image(&mut target, &clip, &picture, Rect::new(2.0, 2.0, 0.0, 0.0), 0.5, true);
