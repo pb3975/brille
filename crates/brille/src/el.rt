@@ -23,6 +23,7 @@ pub(crate) struct Handlers<S> {
     pub menu: Option<Rc<dyn Fn(&mut S, f32, f32)>>,
     pub key_up: Option<Rc<dyn Fn(&mut S, Key)>>,
     pub paste: Option<Rc<dyn Fn(&mut S, &str, &mut Tx)>>,
+    pub blur: Option<Rc<dyn Fn(&mut S)>>,
 }
 
 impl<S> Handlers<S> {
@@ -41,6 +42,7 @@ impl<S> Handlers<S> {
             menu: None,
             key_up: None,
             paste: None,
+            blur: None,
         }
     }
 }
@@ -632,6 +634,13 @@ impl<S> El<S> {
     /// every key. If the window loses the focus, all keys come up.
     pub fn on_key_up<F: Fn(&mut S, Key) + 'static>(mut self, run: F) -> Self {
         self.on.key_up = Some(Rc::new(run));
+        self
+    }
+
+    /// Runs when the focus leaves it: for a field that is there only while someone types in it. A click runs this first,
+    /// and then does what it does. It doesn't run if the element itself goes away.
+    pub fn on_blur<F: Fn(&mut S) + 'static>(mut self, run: F) -> Self {
+        self.on.blur = Some(Rc::new(run));
         self
     }
 

@@ -117,6 +117,8 @@ pub struct Runtime<S> {
     hovered: Vec<u64>,
     /// What last got the pointer with no button down.
     pointed: Option<u64>,
+    /// What had the focus when it was last looked at, for `on_blur`.
+    had_focus: Option<u64>,
     mods: Mods,
     sizes: Rc<RefCell<Sizes>>,
     focus: Rc<Cell<Focus>>,
@@ -156,6 +158,7 @@ impl<S> Runtime<S> {
             last_click: None,
             hovered: Vec::new(),
             pointed: None,
+            had_focus: None,
             mods: Mods::NONE,
             sizes: Rc::new(RefCell::new(Vec::new())),
             focus: Rc::new(Cell::new(Focus::default())),
@@ -171,8 +174,22 @@ impl<S> Runtime<S> {
         runtime
     }
 
+    /// Runs the `on_blur` of what has lost the focus.
+    fn tell_blur(&mut self) {
+        let before = std::mem::replace(&mut self.had_focus, self.core.focus);
+        if before == self.core.focus {
+            return;
+        }
+        let left = before.and_then(|id| find(&self.core.nodes, id));
+        if let Some(run) = left.and_then(|i| self.handlers[i].blur.clone()) {
+            run(&mut self.state);
+            self.is_stale = true;
+        }
+    }
+
     /// Runs the view if the state may have changed. Each event does this first, so that it sees what is shown.
     fn settle(&mut self) {
+        self.tell_blur();
         if !self.is_stale && !self.has_focus_moved() {
             return;
         }
@@ -528,6 +545,7 @@ impl<S> Runtime<S> {
         }
         self.core.shows_focus = false;
         self.core.touched = self.core.time;
+        self.tell_blur();
 
         let is_left = button == Button::Left;
         let taker = self.core.above(hot, |n| {

@@ -656,3 +656,56 @@ fn a_glow_under_a_box_looks_like_a_whole_one() {
     let clear = Color::WHITE.fade(0.5);
     assert!(draw(true, clear).data() == draw(false, clear).data());
 }
+
+#[derive(Default)]
+struct Cell {
+    draft: Option<TextEdit>,
+    spare: TextEdit,
+    kept: String,
+    log: Vec<String>,
+}
+
+/// A value that turns into a field while someone types.
+fn cell_view(s: &Cell, _: &Cx) -> El<Cell> {
+    let value = match &s.draft {
+        Some(draft) => text_input(draft).key("field").size(100.0, 30.0).autofocus()
+            .on_edit(|s: &mut Cell| s.draft.as_mut().unwrap_or(&mut s.spare))
+            .on_blur(|s: &mut Cell| {
+                if let Some(draft) = s.draft.take() {
+                    s.kept = draft.text().to_string();
+                    s.log.push("blur".to_string());
+                }
+            }),
+        None => el().key("value").size(100.0, 30.0).on_press(|s: &mut Cell| s.draft = Some(TextEdit::default())),
+    };
+    col().full().child(value)
+        .child(el().key("other").size(100.0, 30.0).on_press(|s: &mut Cell| {
+            let line = format!("press after {}", s.kept);
+            s.log.push(line);
+        }))
+}
+
+#[test]
+fn a_field_hears_that_the_focus_left_it() {
+    let mut r = Runtime::new(Cell::default(), cell_view, (100.0, 60.0), Env { is_dark: true, scale: 1.0 });
+    let click = |r: &mut Runtime<Cell>, y: f32| {
+        r.pointer_down(50.0, y);
+        r.pointer_up(50.0, y);
+        r.frame(0.02);
+    };
+    click(&mut r, 15.0);
+    r.type_text("7");
+    assert!(r.state.log.is_empty());
+    // One click on something else does both.
+    click(&mut r, 45.0);
+    assert_eq!(r.state.log, ["blur", "press after 7"]);
+    assert!(r.state.draft.is_none());
+
+    // By the keyboard too, and only once.
+    r.state.log.clear();
+    click(&mut r, 15.0);
+    r.type_text("8");
+    r.key(KeyPress { key: Key::Escape, mods: Mods::NONE });
+    r.frame(0.02);
+    assert_eq!((r.state.log.len(), r.state.kept.as_str()), (1, "8"));
+}
