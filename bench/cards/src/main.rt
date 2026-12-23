@@ -1,4 +1,6 @@
 //! The 48 cards of Rune's `perf-bench`, for a comparison.
+//!
+//! They follow its code, Copyright (c) 2026 Anomaly, whose license is in `bench/LICENSE-Rune.txt`.
 #![dialect(Rust)]
 
 use brille::runtime::{Env, Runtime};

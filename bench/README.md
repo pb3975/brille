@@ -1,10 +1,10 @@
 # Brille, Rune and GPUI on the same scene
 
-48 cards, each with a title, a badge and a paragraph, in a 1280x820 window at 2x, so 2560x1640 pixels. Rune's own `perf-bench` has the same scene. Before each frame, either every badge changes or only the first one does.
+48 cards, each with a title, a badge and a paragraph, in a 1280x820 window at 2x, so 2560x1640 pixels. The scene is from Rune's own `perf-bench`, and so under [its license](LICENSE-Rune.txt). Before each frame, either every badge changes or only the first one does.
 
 Rune and GPUI are made to draw on a GPU, and these are only the CPU's times. **No GPU was used here**, so this says nothing about how fast the two are on one.
 
-| Median time of a frame | Brille | [Rune](https://github.com/anomalyco/rune) | [GPUI](https://github.com/zed-industries/zed/tree/main/crates/gpui) |
+| Median time of a frame | Brille | [Rune](https://github.com/anomalyco/rune) | [GPUI](https://github.com/zed-industries/gpui) |
 |---|---|---|---|
 | Preparing it, every card changes | 0.91 ms | 1.09 ms | 0.85 ms |
 | Preparing it, one card changes | 0.91 ms | 0.31 ms | 0.49 ms |
@@ -39,7 +39,7 @@ CARDS=all taskset -c 2 target/perf/cards list                # preparing; CARDS=
 RUNE_CPU_FIRST=only python3 PATH/TO/brille/bench/rune_frames.py target/perf/cards 1000   # finished pixels
 ```
 
-**GPUI:** apply [gpui.patch](gpui.patch) to Zed's repository at that commit, then:
+**GPUI:** apply [gpui.patch](gpui.patch) to its repository at that commit, then:
 
 ```sh
 NO_GPU=1 taskset -c 2 cargo bench -p gpui_platform --features bench-support --bench cards

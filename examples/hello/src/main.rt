@@ -1,6 +1,8 @@
 //! The smallest app: one piece of state, a view of it, and a switch that flips it on a spring.
 //!
 //! `build/dev/hello` opens the window, and `build/dev/hello --snap hello.png --scene on` saves a picture.
+//!
+//! It follows the smallest app of Rune, Copyright (c) 2026 Anomaly, whose license is in `bench/LICENSE-Rune.txt`.
 
 #![dialect(Rust)]
 
