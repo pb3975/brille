@@ -314,3 +314,26 @@ fn a_box_around_a_field_hears_of_it() {
     press(&mut r, Key::Enter);
     assert_eq!((r.state.words.text(), r.state.changes, r.state.searches), ("ab", 2, 1));
 }
+
+#[test]
+fn a_long_list_shows_the_chosen_option_and_reaches_the_last() {
+    const NAMES: [&str; 15] = ["a", "b", "c", "d", "e", "f", "g", "h", "i", "j", "k", "l", "m", "n", "o"];
+    fn long(s: &State, cx: &Cx) -> El<State> {
+        col().child(select(cx, "long", &NAMES, s.region, s.is_region_open, |s: &mut State, is_open| s.is_region_open = is_open, |s: &mut State, i| s.region = Some(i)))
+    }
+    let mut r = Runtime::new(State::new(), long, (240.0, 640.0), Env { is_dark: false, scale: 1.0 });
+    r.state.region = Some(12);
+    assert!(r.click("long"));
+    let run = |r: &mut Runtime<State>| (0..60).for_each(|_| { r.frame(1.0 / 60.0); });
+    let shows = |r: &mut Runtime<State>, key: &str| {
+        let (list, row) = (r.rect("long/list").unwrap(), r.rect(key).unwrap());
+        row.y >= list.y && row.bottom() <= list.bottom()
+    };
+    run(&mut r);
+    assert!(shows(&mut r, "long/12") && !shows(&mut r, "long/0"));
+    r.key(KeyPress { key: Key::End, mods: Mods::NONE });
+    run(&mut r);
+    assert!(shows(&mut r, "long/14"));
+    assert!(r.click("long/14"));
+    assert_eq!(r.state.region, Some(14));
+}
