@@ -167,7 +167,7 @@ Usually far less is redrawn, since only the areas that changed are. An app where
 - **The clipboard** takes text only. A paste takes the first 64 MB of it, and a field, which is a single line, only what fills it up to 64 KB. What an app copied is gone when it closes, unless the desktop keeps it.
 - **Rounded clips** don't nest: only the innermost one rounds its corners.
 - **Elements can't animate out**, only in.
-- **Frames** are limited to 120 a second by a clock, and aren't in step with the screen's refresh. There are none while a window is minimized. One that is covered or on another workspace goes on drawing if the desktop doesn't say so: KDE doesn't for either, and GNOME doesn't for a covered one.
+- **Frames** are limited to 120 a second by a clock, and aren't in step with the screen's refresh. There are none while a window is minimized. One that is covered or on another workspace goes on drawing if the desktop doesn't say so. KDE and Sway don't for another workspace, and only window managers without a compositor do for a covered one.
 - **Accessibility**: elements have roles and labels, which `--tree` prints, but screen readers don't get them.
 
 ## Problems
