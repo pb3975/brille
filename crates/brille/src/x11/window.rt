@@ -33,9 +33,11 @@ const KEY_RELEASE: u8 = 3;
 const BUTTON_PRESS: u8 = 4;
 const BUTTON_RELEASE: u8 = 5;
 const MOTION: u8 = 6;
+const ENTER: u8 = 7;
 const LEAVE: u8 = 8;
 const FOCUS_OUT: u8 = 10;
 const EXPOSE: u8 = 12;
+const UNMAP: u8 = 18;
 const CONFIGURE: u8 = 22;
 const SELECTION_REQUEST: u8 = 30;
 const SELECTION: u8 = 31;
@@ -87,6 +89,15 @@ struct Window {
     layout_event: Option<u8>,
     net_name: u32,
     is_closed: bool,
+}
+
+/// What says in an event's state that this button is down.
+fn held_bit(button: Button) -> u16 {
+    match button {
+        Button::Left => 0x100,
+        Button::Middle => 0x200,
+        Button::Right => 0x400,
+    }
 }
 
 fn longs(values: &[u32]) -> Vec<u8> {
@@ -425,8 +436,14 @@ impl Window {
     fn handle<S>(&mut self, event: &Packet, runtime: &mut Runtime<S>, exposed: &mut Vec<Bounds>) -> Result<(), String> {
         let at = |i: usize| event.short(i) as i16 as f32;
         let (x, y) = ((at(24) + 0.5) / self.scale, (at(26) + 0.5) / self.scale);
-        if [KEY_PRESS, KEY_RELEASE, BUTTON_PRESS, BUTTON_RELEASE, MOTION].contains(&event.kind()) {
-            runtime.set_mods(Keyboard::mods(event.short(28)));
+        if [KEY_PRESS, KEY_RELEASE, BUTTON_PRESS, BUTTON_RELEASE, MOTION, ENTER, LEAVE].contains(&event.kind()) {
+            // As it was just before the event.
+            let state = event.short(28);
+            runtime.set_mods(Keyboard::mods(state));
+            // A button can come up while the window is away, and then nothing tells.
+            if runtime.pressed().is_some_and(|button| state & held_bit(button) == 0) {
+                runtime.release_button();
+            }
         }
         match event.kind() {
             KEY_PRESS => {
@@ -476,7 +493,7 @@ impl Window {
                     None => {}
                 }
             }
-            MOTION => runtime.pointer_move(x, y),
+            MOTION | ENTER => runtime.pointer_move(x, y),
             LEAVE => runtime.pointer_leave(),
             FOCUS_OUT => {
                 self.held.clear();
@@ -486,6 +503,10 @@ impl Window {
             EXPOSE => {
                 let (x, y) = (event.short(8) as i32, event.short(10) as i32);
                 exposed.push(Bounds::new(x, y, x + event.short(12) as i32, y + event.short(14) as i32));
+            }
+            UNMAP => {
+                runtime.release_button();
+                runtime.pointer_leave();
             }
             CONFIGURE => {
                 self.width = event.short(20) as u32;

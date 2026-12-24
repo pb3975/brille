@@ -26,6 +26,10 @@ STEPS = [
     ("a click", [["mousemove", "335", "364"], ["click", "1"]], ["move 335 364", "down 335 364", "up 335 364"]),
     ("a drag", [["mousemove", "592", "416"], ["mousedown", "1"], ["mousemove", "500", "416"], ["mouseup", "1"]],
      ["move 592 416", "down 592 416", "move 500 416", "up 500 416"]),
+    ("a drag that ends while the window is away", [["mousemove", "500", "416"], ["mousedown", "1"], ["mousemove", "560", "416"],
+                                                  ["windowunmap", "--sync", "WINDOW"], ["mouseup", "1"], ["windowmap", "--sync", "WINDOW"],
+                                                  ["windowfocus", "--sync", "WINDOW"], ["mousemove", "450", "416"]],
+     ["move 500 416", "down 500 416", "move 560 416", "up 560 416", "move 450 416"]),
     ("another page", [["mousemove", "115", "75"], ["click", "1"]], ["move 115 75", "down 115 75", "up 115 75"]),
     ("typing", [["mousemove", "300", "229"], ["click", "1"], ["key", "ctrl+a"], ["type", "North-2 (x)"], ["key", "Tab"]],
      ["move 300 229", "down 300 229", "up 300 229", "key ctrl+a", "type North-2 (x)", "key Tab"]),
@@ -174,7 +178,7 @@ def main():
         script, failed = [], False
         for name, live, headless in STEPS:
             for step in live:
-                run("xdotool", *step)
+                run("xdotool", *[shown if part == "WINDOW" else part for part in step])
                 time.sleep(0.03)
             # Out of the window, so that neither the pointer nor what it hovers over is in the picture.
             run("xdotool", "mousemove", "900", "660")

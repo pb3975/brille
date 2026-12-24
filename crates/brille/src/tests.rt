@@ -200,6 +200,29 @@ fn a_drag_goes_on_outside_and_stays_in_range() {
 }
 
 #[test]
+fn a_button_that_came_up_unheard_ends_a_drag_and_presses_nothing() {
+    let mut r = show(Counts::default(), counters);
+    r.pointer_down(125.0, 10.0);
+    r.pointer_move(150.0, 10.0);
+    r.release_button();
+    r.pointer_move(180.0, 10.0);
+    assert_eq!(r.state.share, 0.5);
+    r.pointer_down(10.0, 10.0);
+    r.release_button();
+    assert_eq!(r.state.presses, 0);
+    // Nothing is left of it that the next click could end.
+    r.release_button();
+    r.click("a");
+    assert_eq!(r.state.presses, 1);
+
+    let mut r = show(Pad::default(), pad);
+    r.button_down(Button::Middle, 30.0, 50.0);
+    r.pointer_move(20.0, 60.0);
+    r.release_button();
+    assert_eq!(heard(&mut r), vec!["Down Middle 30,10 by 0,0 x1", "Move Middle 20,20 by -10,10 x1", "Up Middle 20,20 by -10,10 x1"]);
+}
+
+#[test]
 fn hover_comes_and_goes() {
     let mut r = show(Counts::default(), counters);
     r.pointer_move(120.0, 10.0);
