@@ -1,7 +1,8 @@
 //! The arithmetic that the rest of the library relies on, with contracts.
 //!
-//! Layout, clipping, hit testing and pixel writes all come down to the functions here. They work on integers, so
-//! that their contracts are exact. The crates above do the rest in the Rust dialect.
+//! Layout, clipping, hit testing and plain fills use the functions here. They work on integers, so that their contracts
+//! are exact. What is around them is in the Rust dialect, and proved only to be memory safe. That includes the code
+//! that makes a list of weights from a row, or a list of rectangles from the elements of a window.
 
 #![targets("x86_64-linux")]
 

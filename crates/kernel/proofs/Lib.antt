@@ -7,20 +7,22 @@ pub mod Products
 from Prim.Native.Nat use suc, zero
 from Rattle.brille_kernel.crate.needs use
     blend-blend-returns-clause-high-goal, blend-blend-returns-clause-low-goal, pixels-fill-loop-i-preserved-goal,
-    share-portion-returns-clause-rest-goal, share-share-loop-weight-preserved-goal, span-topmost-loop-i-init-goal,
+    share-portion-returns-clause-rest-goal, share-share-loop-weight-preserved-goal,
+    span-impl-Bounds-cover-returns-clause-least-goal, span-topmost-loop-i-init-goal,
     span-topmost-loop-i-preserved-goal, span-topmost-returns-then-contains-clause-hit-goal
-from Rattle.brille_kernel.crate.proofs.Lists use below-pushed, drop-pushed, hit_is, none_past, sum-pushed
+from Rattle.brille_kernel.crate.proofs.Lists use below-pushed, drop-pushed, hit_is, none_past, shares-pushed, sum-pushed
 from Rattle.brille_kernel.crate.proofs.Products use Cut, mean_above, mean_below, rest_fits
-from Rattle.brille_kernel.specs use sum
+from Rattle.brille_kernel.specs use Inside, shares, sum
 from Rattle.core.specs.Lemmas.Auto use auto
 from Rattle.core.specs.Lemmas.Unsafe.Elements use at_bound, at_set_other, at_set_same, same_or_not
 from RattleGenerated.Prelude use
     List, None, Option, Some, [], drop, false, inl, inr, length, refl, true, ℕ, ℤ, ⊤, ◌*◌, ◌++◌, ◌+◌, ◌-◌, ◌/◌, ◌<◌,
     ◌^◌, ◌∷◌, ◌≡◌, ◌≢◌, ◌≤◌, ◌⊎◌
 from native.List use get_elem?, length-append
+from std.List use append-nil
 from std.Path use ap, sym, ◌∙◌
 
-pub ruleset default_tactic = (auto, sum-pushed)
+pub ruleset default_tactic = (auto, append-nil, sum-pushed)
 
 pub blend-blend-returns-clause-low {𝓁} : blend-blend-returns-clause-low-goal {𝓁}
 blend-blend-returns-clause-low known =
@@ -33,6 +35,25 @@ blend-blend-returns-clause-high known =
 pub share-portion-returns-clause-rest {𝓁} : share-portion-returns-clause-rest-goal {𝓁}
 share-portion-returns-clause-rest known =
     rest_fits known.args.space known.args.weight known.args.all known.requires.0 known.requires.1
+
+-- Neither rectangle is empty here, so each column that one of them has is in a point of it, and each row too.
+pub span-impl-Bounds-cover-returns-clause-least {𝓁} : span-impl-Bounds-cover-returns-clause-least-goal {𝓁}
+span-impl-Bounds-cover-returns-clause-least known left right top bottom has x y inside =
+    let one = known.args.self in
+    let other = known.args.other in
+    let one_is : Inside one.x.from one.x.to one.y.from one.y.to one.x.from one.y.from = grind in
+    let other_is : Inside other.x.from other.x.to other.y.from other.y.to other.x.from other.y.from = grind in
+    ( known.cover.ensures.least left right
+        (λ at within. elim within [
+          | inl is_in ↦ (has at one.y.from (inl (is_in, one_is.1))).0
+          | inr is_in ↦ (has at other.y.from (inr (is_in, other_is.1))).0
+        ]) x inside.0
+    , known.cover-2.ensures.least top bottom
+        (λ at within. elim within [
+          | inl is_in ↦ (has one.x.from at (inl (one_is.0, is_in))).1
+          | inr is_in ↦ (has other.x.from at (inr (other_is.0, is_in))).1
+        ]) y inside.1
+    )
 
 pub span-topmost-loop-i-init {𝓁} : span-topmost-loop-i-init-goal {𝓁}
 span-topmost-loop-i-init known =
@@ -113,4 +134,9 @@ share-share-loop-weight-preserved known =
           ( omega (cut.1 light, cut.3 light kept.0, known.space_left.is, cut.0)
           , below-pushed parts weights part weight to_come kept.1 found (cut.2 light kept.0)
           ))
+      , (λ fits.
+          let all_is : all ≡ weight + sum to_come = omega (was.3 fits, summed) in
+          (was.6 fits ∙ ap (λ list. parts ++ shares space list) split)
+            ∙ shares-pushed parts space weight all part known.space_left.result to_come all_is (cut.5 (omega all_is))
+                known.space_left.is)
       )

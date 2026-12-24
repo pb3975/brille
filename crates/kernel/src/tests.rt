@@ -3,7 +3,7 @@
 use super::blend::blend;
 use super::pixels::fill;
 use super::share::share;
-use super::span::{Bounds, topmost};
+use super::span::{Bounds, Place, Span, offset, topmost};
 
 #[test]
 fn shares_add_up() {
@@ -22,6 +22,19 @@ fn a_blend_reaches_both_ends() {
 fn the_last_one_is_on_top() {
     let all = [Bounds::new(0, 0, 10, 10), Bounds::new(5, 5, 15, 15), Bounds::new(5, 5, 5, 15)];
     assert!(topmost(&all, 5, 5) == Some(1) && topmost(&all, 4, 5) == Some(0) && topmost(&all, 15, 5) == None);
+}
+
+#[test]
+fn a_cover_is_no_larger_than_it_has_to_be() {
+    let (one, other) = (Bounds::new(0, 4, 2, 6), Bounds::new(5, 1, 9, 2));
+    assert!(one.cover(other) == Bounds::new(0, 1, 9, 6));
+    assert!(one.cover(Bounds::new(50, 50, 50, 90)) == one && Bounds::new(-7, 0, -9, 1).cover(other) == other);
+    assert!(Span::new(3, 4).cover(Span::new(8, 8)) == Span::new(3, 4));
+}
+
+#[test]
+fn the_middle_rounds_toward_the_start() {
+    assert!(offset(7, Place::Start) == 0 && offset(7, Place::Middle) == 3 && offset(7, Place::End) == 7);
 }
 
 #[test]

@@ -4,7 +4,7 @@ from Prim.Native.Nat use suc, zero
 from RattleGenerated.Prelude use
     List, None, Option, Some, [], drop, inl, inr, length, max, min, refl, ℕ, ℤ, ⊤, ◌*◌, ◌++◌, ◌+◌, ◌-◌, ◌/◌, ◌<◌,
     ◌^◌, ◌↔◌, ◌∷◌, ◌≡◌, ◌≢◌, ◌≤◌, ◌⊎◌
-from Rattle.brille_kernel.specs use AllBelow, HitAt, Inside, sum
+from Rattle.brille_kernel.specs use AllBelow, HitAt, Inside, shares, sum
 from Rattle.brille_kernel.types use span-Bounds as Bounds
 from native.List use get_elem?
 from std.Path use ap, sym
@@ -28,6 +28,14 @@ below-pushed [] (x ∷ _) part weight _ _ found below = (grind only (found, belo
 below-pushed (_ ∷ _) [] _ _ _ _ _ _ = tt
 below-pushed (_ ∷ parts) (_ ∷ weights) part weight rest all found below =
     (all.0, below-pushed parts weights part weight rest all.1 found below)
+
+-- What `shares` gives the first weight can go to the parts that others had before it.
+pub shares-pushed : (parts : List ℕ) (space weight all part left : ℕ) (rest : List ℕ)
+    → all ≡ weight + sum rest → part ≡ space * weight / all → left ≡ space - part
+    → parts ++ shares space (weight ∷ rest) ≡ (parts ++ [ part ]) ++ shares left rest
+shares-pushed [] _ _ _ _ _ _ all_is part_is left_is = rw (left_is, part_is, all_is) refl
+shares-pushed (x ∷ parts) space weight all part left rest all_is part_is left_is =
+    ap (λ list. x ∷ list) (shares-pushed parts space weight all part left rest all_is part_is left_is)
 
 -- An item's fact says what `HitAt` says of its place.
 pub hit_is : (all : List Bounds) (i : ℕ) (b : Bounds) (x y : ℤ)

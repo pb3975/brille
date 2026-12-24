@@ -3,13 +3,15 @@
 //! Layout uses this both ways: to hand out the room that is left to the items that grow, and to take back the room
 //! that is missing from the items that shrink.
 
-/// Divides `space` in proportion to `weights`.
+/// Divides `space` in proportion to `weights`. One after the other gets what is left, times its weight, divided by the
+/// weights that are left, rounded down.
 ///
 /// Nothing is lost to rounding: the parts add up to `space` exactly, unless every weight is 0. If the weights are
 /// room that can be given up, and there is enough of it, then no item gives up more than it has.
 #[total]
 pub fn share(space: u32, weights: &[u32]) -> Vec<u32>
     ensures count { length result ≡ length weights.now }
+    ensures parts { specs.sum weights.now < 2 ^ 64 → result ≡ specs.shares space weights.now }
     ensures whole { 0 < specs.sum weights.now → specs.sum weights.now < 2 ^ 64 → specs.sum result ≡ space }
     ensures bounded { space ≤ specs.sum weights.now → specs.sum weights.now < 2 ^ 64 → specs.AllBelow result weights.now }
 {

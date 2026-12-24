@@ -51,9 +51,19 @@ impl Span {
     /// The least span that has both. An empty one adds nothing.
     #[total]
     pub fn cover(self, other: Span) -> Span
-        ensures {
+        ensures both {
             (at : ℤ) → (specs.Within self.from self.to at ⊎ specs.Within other.from other.to at) →
                 specs.Within result.from result.to at
+        }
+        ensures least {
+            (from to : ℤ) →
+                ((at : ℤ) → (specs.Within self.from self.to at ⊎ specs.Within other.from other.to at) →
+                    specs.Within from to at) →
+                (at : ℤ) → specs.Within result.from result.to at → specs.Within from to at
+        }
+        ensures ends {
+            ((result.from ≡ self.from) ⊎ (result.from ≡ other.from)) ×
+                ((result.to ≡ self.to) ⊎ (result.to ≡ other.to))
         }
     {
         if self.is_empty() {
@@ -106,10 +116,18 @@ impl Bounds {
     /// The least rectangle that has both. An empty one adds nothing.
     #[total]
     pub fn cover(self, other: Bounds) -> Bounds
-        ensures {
+        ensures both {
             (x y : ℤ) → (specs.Inside self.x.from self.x.to self.y.from self.y.to x y ⊎
                     specs.Inside other.x.from other.x.to other.y.from other.y.to x y) →
                 specs.Inside result.x.from result.x.to result.y.from result.y.to x y
+        }
+        ensures least {
+            (left right top bottom : ℤ) →
+                ((x y : ℤ) → (specs.Inside self.x.from self.x.to self.y.from self.y.to x y ⊎
+                        specs.Inside other.x.from other.x.to other.y.from other.y.to x y) →
+                    specs.Inside left right top bottom x y) →
+                (x y : ℤ) → specs.Inside result.x.from result.x.to result.y.from result.y.to x y →
+                    specs.Inside left right top bottom x y
         }
     {
         if self.is_empty() {
@@ -150,7 +168,8 @@ pub enum Place {
 /// How far from the start the item goes. It never goes past the end.
 #[total]
 pub fn offset(free: u32, place: Place) -> u32
-    ensures { result ≤ free }
+    ensures value { result ≡ specs.placed free place }
+    ensures inside { result ≤ free }
 {
     match place {
         Place::Start => 0,

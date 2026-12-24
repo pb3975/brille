@@ -1,6 +1,6 @@
 -- What the contracts of this crate are stated with.
 
-from Rattle.brille_kernel.types use span-Bounds as Bounds
+from Rattle.brille_kernel.types use End, Middle, Start, span-Bounds as Bounds, span-Place as Place
 from RattleGenerated.Prelude use
     Bool, List, None, Option, Some, [], ℕ, ℤ, ◌*◌, ◌+◌, ◌-◌, ◌/◌, ◌<◌, ◌<ℤ◌, ◌∷◌, ◌≡◌, ◌≤◌, ◌≤ℤ◌, ⊤
 from Prim.Native.Nat use suc, zero
@@ -14,6 +14,13 @@ abbrev pub sum : List ℕ → ℕ
 sum [] = 0
 sum (x ∷ rest) = x + sum rest
 
+-- One weight after the other gets what is left of the space, times itself, divided by the sum of the weights that are
+-- left, rounded down.
+abbrev pub shares : ℕ → List ℕ → List ℕ
+shares _ [] = []
+shares space (weight ∷ rest) =
+    space * weight / (weight + sum rest) ∷ shares (space - space * weight / (weight + sum rest)) rest
+
 -- Each item of the first list is at most the item of the second at the same place.
 abbrev pub AllBelow : List ℕ → List ℕ → Type 0
 AllBelow [] _ = ⊤
@@ -25,6 +32,12 @@ Within from to at = (from ≤ℤ at) × (at <ℤ to)
 
 abbrev pub Inside : ℤ → ℤ → ℤ → ℤ → ℤ → ℤ → Type 0
 Inside left right top bottom x y = Within left right x × Within top bottom y
+
+-- How far from the start an item goes that leaves this much room.
+abbrev pub placed : ℕ → Place → ℕ
+placed _ Start = 0
+placed free Middle = free / 2
+placed free End = free
 
 -- Whether the rectangle at this place in the list has the point.
 abbrev pub HitAt : List Bounds → ℕ → ℤ → ℤ → Type 0
