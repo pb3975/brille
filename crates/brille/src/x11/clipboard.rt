@@ -1,7 +1,8 @@
 //! The clipboard. On X11 a text that was copied stays with the app that copied it, and the others ask that app for it.
 //!
 //! A text that is too long for one request goes in parts. Each is put in a property, and the next one follows once the
-//! other side has deleted it. An empty one is the last.
+//! other side has deleted it. An empty one is the last. Not every app and desktop gets that right, so a request is as
+//! long as the display lets it be, which is 16 MB on most.
 
 use super::connection::{ATOM, Connection, Packet, Request, STRING, longs, numbers, to_latin1};
 use std::rc::Rc;
@@ -24,14 +25,14 @@ const SELECTION: u8 = 31;
 /// How long the keys after a paste wait for the other app to go on, and how long in all, in seconds.
 const PATIENCE: f32 = 1.0;
 const LONGEST: f32 = 3.0;
-/// How long the other app can say nothing until a paste is given up, in seconds.
+/// How long another app can say nothing until a text from it or for it is given up, in seconds.
 const SILENCE: f32 = 5.0;
 /// The bytes of a text that a paste takes. What comes after them is left out.
 const MOST: usize = 64 << 20;
 /// The bytes of a property that are read at once.
 const PIECE: usize = 1 << 20;
-/// How many others can take a long text at the same time. Each has a copy of it here.
-const MOST_GIFTS: usize = 4;
+/// How many others can take a text in parts at the same time. Each has a copy of it here.
+const MOST_GIFTS: usize = 8;
 
 struct Atoms {
     clipboard: u32,
@@ -63,6 +64,8 @@ struct Gift {
     kind: u32,
     text: Vec<u8>,
     sent: usize,
+    /// When the other app last took a part.
+    heard: Instant,
 }
 
 pub struct Clipboard {
@@ -300,12 +303,16 @@ impl Clipboard {
             connection.set_property(window, property, target, 8, &text);
             return true;
         }
+        if self.gifts.len() == MOST_GIFTS {
+            // One that is gone doesn't say so.
+            let Some(i) = self.gifts.iter().position(|gift| gift.heard.elapsed().as_secs_f32() > SILENCE) else {
+                return false;
+            };
+            self.gifts.remove(i);
+        }
         hear_from(connection, window, true);
         connection.set_property(window, property, self.atoms.incr, 32, &longs(&[text.len() as u32]));
-        if self.gifts.len() == MOST_GIFTS {
-            self.gifts.remove(0);
-        }
-        self.gifts.push(Gift { window, property, kind: target, text, sent: 0 });
+        self.gifts.push(Gift { window, property, kind: target, text, sent: 0, heard: Instant::now() });
         true
     }
 
@@ -319,6 +326,7 @@ impl Clipboard {
         let part = &part[..part.len().min(connection.most_data())];
         connection.set_property(window, property, gift.kind, 8, part);
         gift.sent += part.len();
+        gift.heard = Instant::now();
         if part.is_empty() {
             self.gifts.remove(i);
             if !self.gifts.iter().any(|gift| gift.window == window) {

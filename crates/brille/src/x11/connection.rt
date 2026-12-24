@@ -28,6 +28,8 @@ pub const STRING: u32 = 31;
 
 /// The longest reply that is waited for, in bytes. Whatever this asks for is shorter.
 const LONGEST: usize = 16 << 20;
+/// The bytes of pixels that go in one request. The display keeps each until all of it is there.
+const PIXELS: usize = 250_000;
 
 pub fn longs(values: &[u32]) -> Vec<u8> {
     let mut bytes = Vec::with_capacity(values.len() * 4);
@@ -137,9 +139,16 @@ impl Request {
         while self.bytes.len() % 4 != 0 {
             self.bytes.push(0);
         }
-        let length = ((self.bytes.len() / 4) as u16).to_le_bytes();
-        self.bytes[2] = length[0];
-        self.bytes[3] = length[1];
+        let length = self.bytes.len() as u32 / 4;
+        if length > 0xffff {
+            // What is that long says so with a zero, and has its length after that.
+            let mut bytes = Vec::with_capacity(self.bytes.len() + 4);
+            bytes.extend_from_slice(&self.bytes[..4]);
+            bytes.extend_from_slice(&(length + 1).to_le_bytes());
+            bytes.extend_from_slice(&self.bytes[4..]);
+            return bytes;
+        }
+        self.bytes[2..4].copy_from_slice(&(length as u16).to_le_bytes());
         self.bytes
     }
 }
@@ -258,7 +267,7 @@ impl Connection {
         }
         head.bytes.clear();
         let setup = read_setup(&body)?;
-        Ok(Connection {
+        let mut connection = Connection {
             stream,
             outgoing: Vec::new(),
             incoming: Vec::new(),
@@ -268,7 +277,13 @@ impl Connection {
             setup,
             fences: 0,
             is_seen: false,
-        })
+        };
+        // Lets requests be longer than 256 KB from now on.
+        if let Some((opcode, _)) = connection.extension("BIG-REQUESTS")? {
+            let longest = connection.ask(Request::new(opcode, 0))?.long(8) as usize * 4;
+            connection.setup.longest = connection.setup.longest.max(longest);
+        }
+        Ok(connection)
     }
 
     /// A new name for a window or the like. An app makes a handful, so they don't run out.
@@ -300,7 +315,7 @@ impl Connection {
 
     /// The bytes that fit into one request beside what else is in it.
     pub fn most_data(&self) -> usize {
-        self.setup.longest - 24
+        self.setup.longest - 28
     }
 
     /// Writes a property of a window. What is longer than `most_data` is cut off.
@@ -329,7 +344,7 @@ impl Connection {
     /// Sends the pixels of an area, in as many requests as the display's limit asks for. `row` gives those of a row in it.
     pub fn put_pixels<'a>(&mut self, to: u32, context: u32, depth: u8, area: Bounds, row: impl Fn(usize) -> &'a [u32]) {
         let across = (area.x.to - area.x.from) as usize;
-        let rows = (self.most_data() / (across * 4)).max(1);
+        let rows = (self.most_data().min(PIXELS) / (across * 4)).max(1);
         let mut y = area.y.from as usize;
         let bottom = area.y.to as usize;
         while y < bottom {
@@ -582,6 +597,10 @@ mod tests {
         let bytes = Request::new(16, 0).short(5).short(0).data(b"HELLO").finish();
         assert_eq!(bytes.len(), 16);
         assert_eq!(bytes[2], 4);
+        let bytes = Request::new(18, 0).data(&[7; 0xffff * 4 - 4]).finish();
+        assert_eq!((bytes.len(), &bytes[..5]), (0xffff * 4, &[18, 0, 0xff, 0xff, 7][..]));
+        let bytes = Request::new(18, 0).data(&[7; 0xffff * 4]).finish();
+        assert_eq!((bytes.len(), &bytes[..9]), (0x10001 * 4, &[18, 0, 0, 0, 1, 0, 1, 0, 7][..]));
     }
 
     #[test]
