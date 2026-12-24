@@ -1,11 +1,15 @@
 #!/bin/bash
 # test.sh [CRATE]...: runs the tests of these crates, or of all that have any, with no proofs.
 #
-# Tests run at the same time, each in a process of its own, since a panic ends the process.
+# Tests run at the same time, each in a process of its own, since a panic ends the process. The crates are in the
+# repository that this is called from. A folder in it with a MODULE.bazel is another one, such as Brille as a submodule.
 set -euo pipefail
-cd "$(dirname "$0")/.."
-source tools/toolchain.sh
-[ $# -gt 0 ] || set -- $(grep -rl --include='*.rt' '^ *#\[test\]' crates examples apps 2>/dev/null | cut -d/ -f1,2 | sort -u)
+# shellcheck source=tools/toolchain.sh
+source "$(dirname "$0")/toolchain.sh"
+IFS=$'\n'
+[ $# -gt 0 ] || set -- $(find . -mindepth 1 -type d \( -name '.*' -o -path ./build -o -exec test -e {}/MODULE.bazel \; \) -prune \
+  -o -path '*/src/*.rt' -exec grep -l '^ *#\[test\]' {} + | sed -E 's|^\./||; s,(^|/)src/.*,,; s|^$|.|' | sort -u)
+[ $# -gt 0 ] || stop "no crate in $PWD has a test"
 
 # Each result ends in a zero byte, so that sorting keeps a test's output below its name.
 one() {
@@ -22,7 +26,7 @@ export -f one
 failed=0
 for crate; do
   crate=${crate%/}
-  program=$(tools/build.sh --tests "$crate" | tail -1)
+  program=$("${brille}tools/build.sh" --tests "$crate" | tail -1)
   results=$(xargs -r -P "$(nproc)" -L 1 bash -c 'one "$0" "$1" "$2"' "$program" < "$program.list" | sort -z | tr '\0' '\n')
   grep -v '^ok' <<< "$results" || true
   echo "$crate: $(grep -c '^ok' <<< "$results" || true) passed, $(grep -c '^FAILED' <<< "$results" || true) failed"

@@ -3,9 +3,13 @@
 #
 # A crate is a folder with a BUILD.bazel, such as examples/hello, and this reads its name and its dependencies from
 # there. A library, or any crate with --tests, becomes the program that runs its tests. Bazel makes proved builds.
+#
+# The crates and build/ are in the repository that this is called from, which can be another than Brille: see
+# toolchain.sh.
 set -euo pipefail
-cd "$(dirname "$0")/.."
-source tools/toolchain.sh
+# shellcheck source=tools/toolchain.sh
+source "$(dirname "$0")/toolchain.sh"
+IFS=$'\n'  # A folder can have a space in its name.
 
 level=dev tests= options=()
 while [[ ${1:-} == --* ]]; do
@@ -24,15 +28,20 @@ for name in "${library[@]}"; do
 done
 
 # Every crate below one, dependencies first, as the compiler takes them.
-declare -A seen
+declare -A named made
 visit() {
-  [ -z "${seen[$1]:-}" ] || return 0
-  seen[$1]=yes
-  local dep names=core,std
+  [ -e "$1/BUILD.bazel" ] || stop "there is no $1/BUILD.bazel in $PWD"
+  local dep name names=core,std
+  name=$(crate_name "$1")
+  [ -n "$name" ] || stop "$1/BUILD.bazel has no line with only a name, such as: name = \"hello\","
+  [ "${named[$name]:-$1}" = "$1" ] || same_name "$1" "${named[$name]}"
+  [ -z "${named[$name]:-}" ] || return 0
+  named[$name]=$1
   for dep in $(crate_deps "$1"); do visit "$dep"; names+=,$(crate_name "$dep"); done
   folders+=("$1")
-  crates+=("$(crate_name "$1")=$(crate_root "$1"),$names")
+  crates+=("$name=$(crate_root "$1"),$names")
 }
+same_name() { stop "$1 and $2 are both crates named $(crate_name "$1"), so rename one"; }
 
 quietly() { "$@" 2> >(grep -v '^note: this build checks no proof' >&2); }
 
@@ -46,7 +55,7 @@ build_tests() {
     deps=$(for dep in $(crate_deps "$folder"); do crate_name "$dep"; done)
     one_crate "$name" "$(crate_root "$folder")" "$([ "$name" = "$1" ] && echo --tests)" $deps || return 1
   done
-  one_crate harness tools/harness/main.rt "" "$1" || return 1
+  one_crate harness "${brille}tools/harness/main.rt" "" "$1" || return 1
   "$RATTLE" link --unproved --library-crates "$library_names" --crate-name harness --output "$out/$1" \
     $(printf "$RATTLE_LIBRARY/%s.rts\n" "${library[@]}") "${objects[@]}" || return 1
   echo "$out/$1"
@@ -70,9 +79,12 @@ one_crate() {
 }
 
 for crate; do
-  crate=${crate%/} name=$(crate_name "${crate%/}")
-  seen=() crates=() folders=()
+  crate=$(realpath -m --relative-to=. "$crate") crates=() folders=() named=()
+  for name in "${library[@]}" ${tests:+harness}; do named[$name]="one of Rattle's"; done
   visit "$crate"
+  name=$(crate_name "$crate")
+  [ "${made[$name]:-$crate}" = "$crate" ] || same_name "$crate" "${made[$name]}"
+  made[$name]=$crate
   if [ -n "$tests" ] || [ ! -e "$crate/src/main.rt" ]; then
     build_tests "$name"
     continue

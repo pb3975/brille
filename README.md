@@ -87,7 +87,7 @@ If your system's coreutils aren't GNU's, as on recent Ubuntu, put links to GNU's
 | `tools/window_test.py` | Uses `build/dev/gallery` in a real X11 window, and compares every pixel with a headless run. Build that first. Needs Xvfb and xdotool |
 | `tools/bazel.sh test //...` | Proves everything, Rattle's standard library too, then builds it and runs the tests |
 
-Run them from the root of the clone. Use the first while you work, and the last for what you ship. A proved program is at `bazel-bin/examples/gallery/gallery`. Give your own app's rule `o3 = True`, as the examples have, since painting takes twice as long without it.
+They work from any folder of the clone, and all paths go from its root. Use the first while you work, and the last for what you ship. A proved program is at `bazel-bin/examples/gallery/gallery`. Give your own app's rule `o3 = True`, as the examples have, since painting takes twice as long without it.
 
 ## Your own app
 
