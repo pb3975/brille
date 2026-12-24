@@ -1,6 +1,9 @@
 """Brille, a UI library for Rattle."""
 
-module(name = "brille")
+module(
+    name = "brille",
+    version = "0.1.0",
+)
 
 bazel_dep(name = "rattle")
 local_path_override(
