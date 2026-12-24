@@ -149,7 +149,7 @@ On a 32-core desktop, using one core:
 
 Usually far less is redrawn, since only the areas that changed are. An app where nothing moves waits for events, and uses no CPU.
 
-[bench](bench/README.md) compares Brille with Rune and GPUI on one scene. When everything changes, the three take about as long to prepare a frame. When little changes, Brille is the slowest, because it lays out the whole window again.
+[bench](bench/README.md) compares Brille with Rune and GPUI on one scene. Those two draw on a graphics card, and are faster: about four times when everything changes, and up to one and a half times when little does.
 
 ## Limits
 
