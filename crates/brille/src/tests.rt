@@ -868,6 +868,14 @@ fn a_view_knows_what_has_the_focus() {
 }
 
 #[test]
+fn a_view_knows_whether_the_window_has_the_keyboard() {
+    let mut r = show((), |_: &(), cx: &Cx| text(if cx.is_active() { "here" } else { "elsewhere" }));
+    assert!(r.find_text("here").is_some());
+    r.set_active(false);
+    assert!(r.find_text("elsewhere").is_some());
+}
+
+#[test]
 fn a_picture_is_the_same_as_the_canvas() {
     let fonts = Rc::new(Fonts::new());
     let draw = |p: &mut Painter| {
