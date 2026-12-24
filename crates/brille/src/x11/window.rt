@@ -436,7 +436,7 @@ impl Window {
         let is_late = self.clipboard.is_pasting();
         match self.clipboard.paste(&mut self.connection) {
             Some(text) => runtime.paste(&text),
-            None => (self.pastes_to, self.is_paused) = (runtime.core.focus, !is_late),
+            None => (self.pastes_to, self.is_paused) = (runtime.pastes_to(), !is_late),
         }
     }
 

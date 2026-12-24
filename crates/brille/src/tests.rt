@@ -1170,6 +1170,28 @@ fn a_menu_closes_when_another_window_gets_the_keyboard() {
 }
 
 #[test]
+fn a_menu_pastes_into_what_had_the_focus() {
+    fn view(s: &(TextEdit, bool), _: &Cx) -> El<(TextEdit, bool)> {
+        let paste = el().key("paste").size(30.0, 10.0).on_press_tx(|s: &mut (TextEdit, bool), tx: &mut Tx| {
+            s.1 = false;
+            tx.paste();
+        });
+        col().full().child(text_input(&s.0).key("name").on_edit(|s: &mut (TextEdit, bool)| &mut s.0))
+            .maybe(s.1.then(|| col().key("menu").modal().child(paste)))
+    }
+    let mut r = show((TextEdit::new(""), false), view);
+    r.click("name");
+    r.state.1 = true;
+    r.touch();
+    r.click("paste");
+    assert!(r.take_pastes());
+    // The text is another app's, and comes later.
+    let place = r.pastes_to();
+    r.paste_to(place, "text");
+    assert_eq!(r.state.0.text(), "text");
+}
+
+#[test]
 fn what_is_behind_a_dialog_gets_the_focus_once_that_closes() {
     /// How many of a dialog and the menu in it are open.
     fn layered(open: &u32, _: &Cx) -> El<u32> {

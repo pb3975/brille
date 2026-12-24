@@ -973,11 +973,18 @@ impl<S> Runtime<S> {
 
     /// Puts text from the clipboard in the field that has the focus, or gives it to the nearest `on_paste`.
     pub fn paste(&mut self, text: &str) {
-        self.settle();
-        self.paste_to(self.core.focus, text);
+        let place = self.pastes_to();
+        self.paste_to(place, text);
     }
 
-    /// The same for what had the focus when the text was asked for. If that is gone by now, nobody gets the text.
+    /// What has the focus, for a text that comes later. A menu that asked for the text may only close now, and gives the
+    /// focus back.
+    pub(crate) fn pastes_to(&mut self) -> Option<u64> {
+        self.settle();
+        self.core.focus
+    }
+
+    /// Pastes for what had the focus when the text was asked for. If that is gone by now, nobody gets the text.
     pub(crate) fn paste_to(&mut self, id: Option<u64>, text: &str) {
         self.settle();
         let place = match id {
