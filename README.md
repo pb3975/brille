@@ -1,6 +1,12 @@
 # Brille
 
+[![CI](https://github.com/pb3975/brille/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/pb3975/brille/actions/workflows/ci.yml)
+
 A native UI library for [Rattle](https://github.com/anthropics/rattle), in the spirit of what [Rune](https://github.com/anomalyco/rune) is for Rust. An app is a plain struct, a function from it to elements, and closures that change it.
+
+**This is an alpha.** It is new, few people have used it, and anything can still change. Keep a copy of the documents that you open with its apps.
+
+**An AI wrote nearly all of the code**, the tests and this text: Claude, by Anthropic, who also make Rattle. A person chose what to build and directed it.
 
 ![A system monitor made with Brille](docs/images/monitor.png)
 
