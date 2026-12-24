@@ -6,6 +6,7 @@
 set -euo pipefail
 cd "$(dirname "$0")/.."
 source tools/toolchain.sh
+[ -x "$RATTLE" ] || { echo "there is no compiler at $RATTLE. tools/get-rattle.sh gets one" >&2; exit 1; }
 
 level=dev tests= options=()
 while [[ ${1:-} == --* ]]; do
