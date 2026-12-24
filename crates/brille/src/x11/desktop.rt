@@ -18,17 +18,16 @@ pub fn read_scale(connection: &mut Connection) -> f32 {
             return scale;
         }
     }
+    let dpi = setting(connection, "Xft.dpi").and_then(|dpi| dpi.parse::<f32>().ok()).unwrap_or(96.0);
+    // To a quarter, so that thin lines are alike.
+    (dpi / 96.0 * 4.0).round().max(4.0).min(16.0) / 4.0
+}
+
+/// One of the desktop's settings.
+pub fn setting(connection: &mut Connection, name: &str) -> Option<String> {
     let bytes = connection.property(connection.setup.root, RESOURCE_MANAGER, STRING);
     let text = String::from_utf8_lossy(&bytes).to_string();
-    for line in text.lines() {
-        if let Some(value) = line.strip_prefix("Xft.dpi:") {
-            if let Ok(dpi) = value.trim().parse::<f32>() {
-                // To a quarter, so that thin lines are alike.
-                return (dpi / 96.0 * 4.0).round().max(4.0).min(16.0) / 4.0;
-            }
-        }
-    }
-    1.0
+    text.lines().find_map(|line| Some(line.strip_prefix(name)?.strip_prefix(':')?.trim().to_string()))
 }
 
 /// The pixels of a window for its size in points: no more than there is room for, unless the app needs that.

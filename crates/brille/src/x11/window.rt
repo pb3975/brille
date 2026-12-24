@@ -5,6 +5,7 @@ use super::super::input::{Button, Cursor, Key};
 use super::super::runtime::{Env, Runtime};
 use super::clipboard::Clipboard;
 use super::connection::{ATOM, Connection, Packet, Request, STRING, host_name, longs, numbers, to_latin1};
+use super::cursors::Cursors;
 use super::desktop::{RESOURCE_MANAGER, fit, read_scale, to_pixels};
 use super::keyboard::Keyboard;
 use brille_kernel::span::Bounds;
@@ -17,11 +18,8 @@ const CREATE_WINDOW: u8 = 1;
 const CHANGE_WINDOW: u8 = 2;
 const MAP_WINDOW: u8 = 8;
 const CONFIGURE_WINDOW: u8 = 12;
-const OPEN_FONT: u8 = 45;
 const CREATE_CONTEXT: u8 = 55;
-const PUT_IMAGE: u8 = 72;
 const CREATE_COLORMAP: u8 = 78;
-const CREATE_GLYPH_CURSOR: u8 = 94;
 const GET_KEYBOARD_MAPPING: u8 = 101;
 
 const KEY_PRESS: u8 = 2;
@@ -70,8 +68,7 @@ struct Window {
     context: u32,
     atoms: Atoms,
     keyboard: Keyboard,
-    /// In the order of `SHAPES`.
-    cursors: [u32; SHAPES.len()],
+    cursors: Cursors,
     cursor: Cursor,
     scale: f32,
     /// Whether the command line says the scale, so that the desktop's doesn't matter.
@@ -135,40 +132,6 @@ fn repeat_without_release(connection: &mut Connection) -> Result<Option<u8>, Str
     Ok(Some(event))
 }
 
-/// Each cursor's place in the font of them.
-const SHAPES: [(Cursor, u16); 9] = [
-    (Cursor::Arrow, 68),
-    (Cursor::Hand, 60),
-    (Cursor::Text, 152),
-    (Cursor::Cross, 34),
-    (Cursor::Move, 52),
-    (Cursor::ResizeX, 108),
-    (Cursor::ResizeY, 116),
-    (Cursor::ResizeDown, 14),
-    (Cursor::ResizeUp, 12),
-];
-
-/// Cursors come from a font of them that every display has. Each is a shape followed by its outline.
-fn make_cursors(connection: &mut Connection) -> [u32; SHAPES.len()] {
-    let font = connection.new_id();
-    connection.send(Request::new(OPEN_FONT, 0).long(font).short(6).short(0).data(b"cursor"));
-    let mut cursors = [0; SHAPES.len()];
-    for (i, (_, shape)) in SHAPES.iter().enumerate() {
-        let shape = *shape;
-        let id = connection.new_id();
-        let mut request = Request::new(CREATE_GLYPH_CURSOR, 0).long(id).long(font).long(font).short(shape).short(shape + 1);
-        for _ in 0..3 {
-            request = request.short(0);
-        }
-        for _ in 0..3 {
-            request = request.short(0xffff);
-        }
-        connection.send(request);
-        cursors[i] = id;
-    }
-    cursors
-}
-
 impl Window {
     fn open(title: &str, size: (f32, f32), least: (f32, f32), scale: Option<f32>, ground: u32) -> Result<Window, String> {
         let mut connection = Connection::open()?;
@@ -215,7 +178,7 @@ impl Window {
         connection.send(Request::new(CHANGE_WINDOW, 0).long(root).long(0x800).long(0x400000));
         // No events about copies, since there are none.
         connection.send(Request::new(CREATE_CONTEXT, 0).long(context).long(id).long(0x10000).long(0));
-        let cursors = make_cursors(&mut connection);
+        let cursors = Cursors::new(&mut connection, scale);
         let clipboard = Clipboard::new(&mut connection, id)?;
 
         let mut window = Window {
@@ -249,8 +212,7 @@ impl Window {
         let normal = window.connection.atom("_NET_WM_WINDOW_TYPE_NORMAL")?;
         window.set_property(kind, ATOM, 32, &longs(&[normal]));
         window.set_hints(width, height);
-        let arrow = window.cursors[0];
-        window.connection.send(Request::new(CHANGE_WINDOW, 0).long(id).long(0x4000).long(arrow));
+        window.show_cursor();
         window.connection.send(Request::new(MAP_WINDOW, 0).long(id));
         window.connection.flush()?;
         Ok(window)
@@ -271,10 +233,13 @@ impl Window {
         self.set_property(WM_NORMAL_HINTS, WM_SIZE_HINTS, 32, &longs(&hints));
     }
 
-    /// Goes along when the desktop gets another scale. The window keeps its size in points if there is room.
-    fn follow_scale(&mut self) -> Result<(), String> {
-        let scale = read_scale(&mut self.connection);
-        if self.is_scale_given || scale == self.scale {
+    /// Goes along when the desktop gets another cursor theme or scale. The window keeps its size in points if there is
+    /// room.
+    fn follow_desktop(&mut self) -> Result<(), String> {
+        let scale = if self.is_scale_given { self.scale } else { read_scale(&mut self.connection) };
+        self.cursors.follow(&mut self.connection, scale);
+        self.show_cursor();
+        if scale == self.scale {
             return Ok(());
         }
         let size = (self.width as f32 / self.scale, self.height as f32 / self.scale);
@@ -289,49 +254,25 @@ impl Window {
         self.connection.set_property(self.id, name, kind, format, data);
     }
 
-    /// Sends the pixels of an area, in as many requests as the display's limit asks for.
+    /// Sends the pixels of an area.
     fn put<S>(&mut self, runtime: &Runtime<S>, area: Bounds) {
         let pixels = runtime.pixels();
         let area = area.clip(pixels.bounds());
-        if area.is_empty() {
-            return;
-        }
-        let (left, right) = (area.x.from as usize, area.x.to as usize);
-        let across = right - left;
-        let rows = (self.connection.most_data() / (across * 4)).max(1);
-        let mut y = area.y.from as usize;
-        let bottom = area.y.to as usize;
-        while y < bottom {
-            let count = rows.min(bottom - y);
-            let mut data = Vec::with_capacity(across * count * 4);
-            for row in y..y + count {
-                for pixel in &pixels.row(row)[left..right] {
-                    data.extend_from_slice(&pixel.to_le_bytes());
-                }
-            }
-            self.connection.send(
-                Request::new(PUT_IMAGE, 2)
-                    .long(self.id)
-                    .long(self.context)
-                    .short(across as u16)
-                    .short(count as u16)
-                    .short(left as u16)
-                    .short(y as u16)
-                    .byte(0)
-                    .byte(24)
-                    .short(0)
-                    .data(&data),
-            );
-            y += count;
+        if !area.is_empty() {
+            let (left, right) = (area.x.from as usize, area.x.to as usize);
+            self.connection.put_pixels(self.id, self.context, 24, area, |y| &pixels.row(y)[left..right]);
         }
     }
 
     fn set_cursor(&mut self, cursor: Cursor) {
-        if cursor == self.cursor {
-            return;
+        if cursor != self.cursor {
+            self.cursor = cursor;
+            self.show_cursor();
         }
-        self.cursor = cursor;
-        let id = self.cursors[SHAPES.iter().position(|s| s.0 == cursor).unwrap_or(0)];
+    }
+
+    fn show_cursor(&mut self) {
+        let id = self.cursors.get(&mut self.connection, self.cursor);
         self.connection.send(Request::new(CHANGE_WINDOW, 0).long(self.id).long(0x4000).long(id));
     }
 
@@ -453,7 +394,7 @@ impl Window {
                 answer.extend_from_slice(event.bytes.get(8..32).unwrap_or(&[]));
                 self.connection.send_event(root, 0x80000 | 0x100000, &answer);
             }
-            PROPERTY if event.long(4) == self.connection.setup.root && event.long(8) == RESOURCE_MANAGER => self.follow_scale()?,
+            PROPERTY if event.long(4) == self.connection.setup.root && event.long(8) == RESOURCE_MANAGER => self.follow_desktop()?,
             PROPERTY if event.long(4) == self.id && event.long(8) == self.atoms.state => {
                 let states = numbers(&self.connection.property(self.id, self.atoms.state, ATOM));
                 self.is_hidden = states.contains(&self.atoms.hidden);

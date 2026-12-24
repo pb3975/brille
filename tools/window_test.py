@@ -326,6 +326,13 @@ class Other(threading.Thread):
         self.change(self.root, self.atom("_NET_CURRENT_DESKTOP"), 6, 32, struct.pack("<I", 1))
         self.atom("sent")
 
+    def pointer(self):
+        """The pointer's width and height, the pixel that points, and all pixels."""
+        fixes = self.ask(98, 0, struct.pack("<Hxx", 6) + b"XFIXES")[9]
+        self.ask(fixes, 0, struct.pack("<II", 4, 0))
+        got = self.ask(fixes, 4, b"")
+        return struct.unpack("<4H", got[12:20]), got[32:]
+
     def property(self, window, name):
         got = self.ask(20, 0, struct.pack("<IIIII", window, self.atom(name), 0, 0, 1 << 16))
         return got[32:32 + struct.unpack("<I", got[16:20])[0] * (got[1] // 8)]
@@ -353,6 +360,17 @@ class Other(threading.Thread):
             self.send_message(window, "WM_DELETE_WINDOW")
         # An answer to a last question shows that the server has read all of it.
         self.atom("sent")
+
+
+def write_theme(folder):
+    """A cursor theme with a square arrow in two sizes, and with a pipe under the name that is tried first."""
+    (folder / "test/cursors").mkdir(parents=True)
+    os.mkfifo(folder / "test/cursors/default")
+    parts, pictures = b"", b""
+    for size in (10, 20):
+        parts += struct.pack("<III", 0xFFFD0002, size, 40 + len(pictures))
+        pictures += struct.pack("<9I", 36, 0xFFFD0002, size, 1, size, size, 3, 4, 0) + bytes([size, 0, 0, 255]) * size * size
+    (folder / "test/cursors/left_ptr").write_bytes(b"Xcur" + struct.pack("<III", 16, 1, 2) + parts + pictures)
 
 
 def gallery():
@@ -430,16 +448,24 @@ def main():
         print("ok      closing" if status == 0 else f"FAILED  closing: status {status}")
 
         other.divide()
-        window = subprocess.Popen([program], env=os.environ | {"DISPLAY": DISPLAY, "BRILLE_SCALE": ""})
+        write_theme(folder)
+        extra = {"DISPLAY": DISPLAY, "BRILLE_SCALE": "", "XCURSOR_PATH": str(folder)}
+        window = subprocess.Popen([program], env={k: v for k, v in os.environ.items() if not k.startswith("XCURSOR")} | extra)
         shown = run("xdotool", "search", "--sync", "--onlyvisible", "--name", "Gallery").split()[0]
         size = run("xdotool", "getwindowgeometry", shown).split()[-1]
         failed |= size != "492x560"
         print("ok      a window on a small monitor" if size == "492x560" else f"FAILED  a window on a small monitor is {size}")
         # At a scale of 1.5 it can't get smaller than this.
-        other.change(other.root, other.atom("RESOURCE_MANAGER"), 31, 8, b"Xcursor.size:\t24\nXft.dpi:\t144\n")
+        settings = b"Xcursor.size:\t21\nXcursor.theme:\ttest\nXft.dpi:\t144\n"
+        other.change(other.root, other.atom("RESOURCE_MANAGER"), 31, 8, settings)
         other.atom("sent")
         subprocess.run([program, "--size", "420x360", "--scale", "1.5", "--snap", str(folder / "want.png")], check=True)
         failed |= not same("another scale", folder, picture(folder / "want.png"))
+        run("xdotool", "mousemove", "300", "5")
+        time.sleep(0.2)
+        is_ours = other.pointer() == ((20, 20, 3, 4), bytes([20, 0, 0, 255]) * 400)
+        failed |= not is_ours
+        print(f"{'ok     ' if is_ours else 'FAILED '} the desktop's pointer")
         other.close()
         status |= window.wait(5)
         sys.exit(1 if failed or status else 0)

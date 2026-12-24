@@ -1,6 +1,7 @@
 //! The socket: how to find and open it, and how requests, replies and events are cut out of its bytes.
 
 use super::super::wake::Waker;
+use brille_kernel::span::Bounds;
 use std::collections::VecDeque;
 use std::env;
 use std::fs;
@@ -15,6 +16,7 @@ const INTERN_ATOM: u8 = 16;
 const CHANGE_PROPERTY: u8 = 18;
 const GET_PROPERTY: u8 = 20;
 const SEND_EVENT: u8 = 25;
+const PUT_IMAGE: u8 = 72;
 const QUERY_EXTENSION: u8 = 98;
 
 // Atoms that every display has.
@@ -315,6 +317,37 @@ impl Connection {
     pub fn send(&mut self, request: Request) {
         self.sent = self.sent.wrapping_add(1);
         self.outgoing.extend_from_slice(&request.finish());
+    }
+
+    /// Sends the pixels of an area, in as many requests as the display's limit asks for. `row` gives those of a row in it.
+    pub fn put_pixels<'a>(&mut self, to: u32, context: u32, depth: u8, area: Bounds, row: impl Fn(usize) -> &'a [u32]) {
+        let across = (area.x.to - area.x.from) as usize;
+        let rows = (self.most_data() / (across * 4)).max(1);
+        let mut y = area.y.from as usize;
+        let bottom = area.y.to as usize;
+        while y < bottom {
+            let count = rows.min(bottom - y);
+            let mut data = Vec::with_capacity(across * count * 4);
+            for y in y..y + count {
+                for pixel in row(y) {
+                    data.extend_from_slice(&pixel.to_le_bytes());
+                }
+            }
+            self.send(
+                Request::new(PUT_IMAGE, 2)
+                    .long(to)
+                    .long(context)
+                    .short(across as u16)
+                    .short(count as u16)
+                    .short(area.x.from as u16)
+                    .short(y as u16)
+                    .byte(0)
+                    .byte(depth)
+                    .short(0)
+                    .data(&data),
+            );
+            y += count;
+        }
     }
 
     /// Sends an event to another app's window, or to whoever listens there for one of these kinds.

@@ -5,6 +5,7 @@
 
 mod clipboard;
 mod connection;
+mod cursors;
 mod desktop;
 mod keyboard;
 mod window;
