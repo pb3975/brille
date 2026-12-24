@@ -432,9 +432,11 @@ impl Window {
 
     /// Puts what is on the clipboard in the field that has the focus. If another app has it, that takes a while.
     fn paste<S>(&mut self, runtime: &mut Runtime<S>) {
+        // One that is still on its way has kept the keys waiting for as long as they do, and they don't wait again.
+        let is_late = self.clipboard.is_pasting();
         match self.clipboard.paste(&mut self.connection) {
             Some(text) => runtime.paste(&text),
-            None => (self.pastes_to, self.is_paused) = (runtime.core.focus, true),
+            None => (self.pastes_to, self.is_paused) = (runtime.core.focus, !is_late),
         }
     }
 

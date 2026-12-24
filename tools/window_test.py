@@ -65,6 +65,9 @@ STEPS = [
      [*FIELD_HEADLESS, "paste " + HELD, "key Tab"]),
     ("a paste that never comes", [lambda other: other.offer(None), *FIELD, ["key", "--delay", "0", "ctrl+v", "y", "Tab"]],
      [*FIELD_HEADLESS, "type y", "key Tab"]),
+    # However often it is asked for, the keys wait only once.
+    ("many pastes that never come", [lambda other: other.offer(None), *FIELD, ["key", "--delay", "0", *["ctrl+v"] * 20, "z", "Tab"]],
+     [*FIELD_HEADLESS, "type z", "key Tab"]),
     # The keys don't wait that long, and the text still gets to the field that it was meant for.
     ("a paste that comes late", [lambda other: other.offer({"UTF8_STRING": b"late"}, wait=1.1), *FIELD, ["key", "--delay", "0", "ctrl+v", "y", "Tab"]],
      [*FIELD_HEADLESS, "type y", "paste late", "key Tab"]),
