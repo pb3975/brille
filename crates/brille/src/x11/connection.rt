@@ -525,6 +525,27 @@ impl Connection {
     }
 }
 
+#[cfg(test)]
+impl Connection {
+    /// One to nobody, for requests of up to this many bytes.
+    pub fn to_nobody(longest: usize) -> Connection {
+        let setup = Setup { root: 1, visual: 0, width: 0, height: 0, first_key: 8, last_key: 8, longest };
+        let stream = Stream::Local(UnixStream::pair().unwrap().0);
+        let (outgoing, incoming, waiting) = (Vec::new(), Vec::new(), VecDeque::new());
+        Connection { stream, outgoing, incoming, waiting, next_id: 100, sent: 0, setup, fences: 0, is_seen: false }
+    }
+
+    /// The requests that would be sent now.
+    pub fn take_requests(&mut self) -> Vec<Packet> {
+        let mut requests = Vec::new();
+        while !self.outgoing.is_empty() {
+            let length = u16::from_le_bytes([self.outgoing[2], self.outgoing[3]]) as usize * 4;
+            requests.push(Packet { bytes: self.outgoing.drain(..length).collect() });
+        }
+        requests
+    }
+}
+
 fn read_exactly(stream: &mut Stream, count: usize) -> Result<Vec<u8>, String> {
     let mut bytes = Vec::with_capacity(count);
     let mut buffer = [0; 4096];

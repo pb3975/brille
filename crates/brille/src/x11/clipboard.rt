@@ -341,3 +341,75 @@ fn hear_from(connection: &mut Connection, window: u32, is_on: bool) {
     let events: u32 = if is_on { 0x400000 } else { 0 };
     connection.send(Request::new(CHANGE_WINDOW, 0).long(window).long(0x800).long(events));
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const CHANGE_PROPERTY: u8 = 18;
+    const INCR: u32 = 16;
+    const UTF8: u32 = 13;
+
+    /// Text for whoever asks, with requests that have room for 100 bytes.
+    fn have(text: &str) -> (Connection, Clipboard) {
+        let atoms = Atoms { clipboard: 11, targets: 12, utf8: UTF8, plain: 14, vague: 15, incr: INCR, pasted: 17 };
+        let clipboard = Clipboard { window: 2, asker: None, atoms, copied: Some(Rc::new(text.to_string())), paste: None, gifts: Vec::new() };
+        (Connection::to_nobody(128), clipboard)
+    }
+
+    /// The kinds and the bytes of the properties that are written after an event.
+    fn written(connection: &mut Connection, clipboard: &mut Clipboard, event: &[u32]) -> Vec<(u32, Vec<u8>)> {
+        let event = Packet { bytes: longs(event) };
+        assert_eq!(clipboard.hear(connection, &event), None);
+        let mut requests = connection.take_requests();
+        requests.retain(|request| request.byte(0) == CHANGE_PROPERTY);
+        let bytes = |request: &Packet| request.long(20) as usize * request.byte(16) as usize / 8;
+        requests.iter().map(|request| (request.long(12), request.bytes[24..24 + bytes(request)].to_vec())).collect()
+    }
+
+    fn asks(window: u32) -> [u32; 8] {
+        [SELECTION_REQUEST as u32, 0, 2, window, 11, UTF8, 50, 0]
+    }
+
+    fn deletes(window: u32) -> [u32; 8] {
+        [PROPERTY as u32, window, 50, 0, 1, 0, 0, 0]
+    }
+
+    #[test]
+    fn a_long_text_goes_in_parts() {
+        let text = "0123456789".repeat(25);
+        let (mut connection, mut clipboard) = have(&text);
+        assert_eq!(written(&mut connection, &mut clipboard, &asks(7)), vec![(INCR, longs(&[250]))]);
+        for part in [&text[..100], &text[100..200], &text[200..], ""] {
+            assert_eq!(written(&mut connection, &mut clipboard, &deletes(7)), vec![(UTF8, part.as_bytes().to_vec())]);
+        }
+        assert_eq!(written(&mut connection, &mut clipboard, &deletes(7)), vec![]);
+
+        let (mut connection, mut clipboard) = have("short");
+        assert_eq!(written(&mut connection, &mut clipboard, &asks(7)), vec![(UTF8, b"short".to_vec())]);
+    }
+
+    #[test]
+    fn those_who_take_a_long_text_do_not_push_each_other_out() {
+        let (mut connection, mut clipboard) = have(&"0123456789".repeat(25));
+        for window in 10..10 + MOST_GIFTS as u32 {
+            assert_eq!(written(&mut connection, &mut clipboard, &asks(window)).len(), 1);
+        }
+        assert_eq!(written(&mut connection, &mut clipboard, &asks(99)), vec![]);
+        // One that asks again starts from the beginning.
+        assert_eq!(written(&mut connection, &mut clipboard, &deletes(10)).len(), 1);
+        assert_eq!(written(&mut connection, &mut clipboard, &asks(10)).len(), 1);
+        for length in [100, 100, 50, 0] {
+            assert_eq!(written(&mut connection, &mut clipboard, &deletes(10))[0].1.len(), length);
+        }
+        assert_eq!(written(&mut connection, &mut clipboard, &asks(99)).len(), 1);
+    }
+
+    #[test]
+    fn its_own_window_and_the_root_get_nothing() {
+        let (mut connection, mut clipboard) = have("short");
+        for window in [1, 2] {
+            assert_eq!(written(&mut connection, &mut clipboard, &asks(window)), vec![]);
+        }
+    }
+}
