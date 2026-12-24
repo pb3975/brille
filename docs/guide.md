@@ -50,6 +50,7 @@ Give a `key` to every element that a test, a script or a person's focus has to f
 - An `on_change` that corrects what was typed, as `*` to `×`, does it with `TextEdit::amend`, so that undo still works.
 - `on_change` and `on_submit` may be on the field or on anything around it, so one `on_submit` serves a whole form.
 - A press on a button takes the focus from a field. Tools that change what is written there say `.leaves_focus()`, and the field keeps it.
+- Pastes fill a field up to 64 KB. The rest is left out, and neither the app nor the person is told. Longer text needs a canvas with `on_paste`, as Folio's pages have.
 - An `on_key` around a field hears only the keys that the field doesn't use. `cx.is_typing()` says whether a field has the focus, for single letters that do something elsewhere.
 - `on_dismiss_tx` is for a list that gives the focus back when it closes. In the handler that opens it, leave the focus alone: `tx.focus` is stronger than `.autofocus()`.
 - Ctrl+C with nothing selected isn't used by a field, so the root's `on_key` can copy what the window is about.

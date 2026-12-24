@@ -83,7 +83,8 @@ pub fn spacer<S>() -> El<S> {
     el().grow(1.0)
 }
 
-/// A field for one line. It needs `on_edit` to say where its text is kept.
+/// A field for one line. It needs `on_edit` to say where its text is kept. Pastes fill it up to 64 KB, and nothing tells
+/// that the rest is left out.
 pub fn text_input<S>(edit: &TextEdit) -> El<S> {
     let field = Field {
         text: edit.text().to_string(),
