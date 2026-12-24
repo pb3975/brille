@@ -43,8 +43,6 @@ visit() {
 }
 same_name() { stop "$1 and $2 are both crates named $(crate_name "$1"), so rename one"; }
 
-quietly() { "$@" 2> >(grep -v '^note: this build checks no proof' >&2); }
-
 # `rattle build` makes a program from source, but can't keep a crate's tests. So this goes step by step, as Bazel does,
 # for the crate, those below it, and the program that runs the tests.
 build_tests() {
@@ -90,7 +88,7 @@ for crate; do
     continue
   fi
   mkdir -p "build/$level"
-  quietly "$RATTLE" build --unproved "${options[@]}" --library-crates "$library_names" --crate-name "$name" \
+  "$RATTLE" build --unproved "${options[@]}" --library-crates "$library_names" --crate-name "$name" \
     --output "build/$level/$name" "${below[@]}" "${crates[@]}"
   echo "build/$level/$name"
 done
