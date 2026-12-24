@@ -128,7 +128,7 @@ def main():
     arguments = sys.argv[1:]
     is_wide = "--wide" in arguments
     output, licenses, *faces = [a for a in arguments if a != "--wide"]
-    text = ["//! Fonts for this crate to embed. `fonts/build.py` writes this file.", "//!"]
+    text = ["//! Fonts for this crate to embed. Brille's `fonts/build.py` writes this file.", "//!"]
     for path in licenses.split(","):
         # The first line of a license says whose the font is.
         owner = Path(path).read_text().splitlines()[0].split(" (http")[0].strip()

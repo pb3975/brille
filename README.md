@@ -55,21 +55,21 @@ fn main() -> u8 {
 
 `brille_kit` has buttons, icon buttons, switches, checkboxes, radio groups, segmented controls, tabs, sliders, steppers, fields, search, selects, menus, menu bars, context menus, dialogs, toasts, file dialogs, cards, lists, callouts, badges, progress bars and sparklines. All of them work from the keyboard. Each is a function that gives an element, so `primary(cx, "Save").key("save").w(120.0)` works as you'd expect. None holds hidden state: you say whether a menu is open.
 
-The [gallery](examples/gallery/src/main.rt) shows all but the menu bars, the context menus and the file dialogs, which [Folio](apps/folio) has.
+The [gallery](examples/gallery/src/main.rt) shows all but the menu bars, the context menus and the file dialogs, which [Folio](https://github.com/pb3975/brille-apps/tree/main/folio) has.
 
 ## Apps
 
-These were made to find out what Brille can't do, and most of what they lacked is in it now. Each is a program of its own that you can use, and an example of how a larger app is built.
+Six larger apps were made to find out what Brille can't do, and most of what they lacked is in it now. They are in a repository of their own, [brille-apps](https://github.com/pb3975/brille-apps). Each is a program that you can use, and shows how to build something of that kind.
 
 | | |
 |---|---|
-| [![Folio](apps/folio/folio.png)](apps/folio) **[Folio](apps/folio)** is a word processor. It lays out pages as you type, and opens and saves `.docx` | [![Tally](apps/tally/tally.png)](apps/tally) **[Tally](apps/tally)** is a spreadsheet with formulas, charts and filters. It opens and saves `.xlsx` |
-| [![Iris](apps/iris/iris.png)](apps/iris) **[Iris](apps/iris)** makes pictures from nodes and wires, and shows each change at once | [![Helix](apps/helix/helix.png)](apps/helix) **[Helix](apps/helix)** turns molecules around in 3D, drawn on the CPU |
-| [![Sidewinder](apps/sidewinder/sidewinder.png)](apps/sidewinder) **[Sidewinder](apps/sidewinder)** is a pinball table with missions, multiball and a little rattlesnake called Pip | [![Adder](apps/adder/adder.png)](apps/adder) **[Adder](apps/adder)** is a calculator that keeps fractions exact and draws graphs |
+| [![Folio](docs/images/folio.png)](https://github.com/pb3975/brille-apps/tree/main/folio) **[Folio](https://github.com/pb3975/brille-apps/tree/main/folio)** is a word processor for `.docx`. Its pages are a canvas and are laid out as you type. The menus and dialogs around them come from the kit | [![Tally](docs/images/tally.png)](https://github.com/pb3975/brille-apps/tree/main/tally) **[Tally](https://github.com/pb3975/brille-apps/tree/main/tally)** is a spreadsheet for `.xlsx`. A sheet has a million rows, and its canvas draws only those that show, in fonts that Tally brings along |
+| [![Iris](docs/images/iris.png)](https://github.com/pb3975/brille-apps/tree/main/iris) **[Iris](https://github.com/pb3975/brille-apps/tree/main/iris)** makes pictures from nodes and wires. It computes them on threads, a little in each frame, so that the window stays quick | [![Helix](docs/images/helix.png)](https://github.com/pb3975/brille-apps/tree/main/helix) **[Helix](https://github.com/pb3975/brille-apps/tree/main/helix)** turns molecules around in 3D. It computes every pixel on the CPU, and a canvas shows the picture |
+| [![Sidewinder](docs/images/sidewinder.png)](https://github.com/pb3975/brille-apps/tree/main/sidewinder) **[Sidewinder](https://github.com/pb3975/brille-apps/tree/main/sidewinder)** is a pinball table with a little rattlesnake called Pip. It shows how a game goes: a simulation that runs before each frame, and keys that are held | [![Adder](docs/images/adder.png)](https://github.com/pb3975/brille-apps/tree/main/adder) **[Adder](https://github.com/pb3975/brille-apps/tree/main/adder)** is a calculator that keeps fractions exact and draws graphs. Its modes, its switch and its fields come from the kit, and a graph is a canvas |
 
 ## Setting up
 
-You need x86-64 Linux with AVX2, 16 GiB of memory, about 10 GB of disk, or 30 to prove everything, network access, Bash, gcc, GNU coreutils, and [Bazel](https://bazel.build) or Bazelisk, installed as `bazel`. Building Rattle's compiler, which is done once, also needs [rustup](https://rustup.rs) and 32 GiB of memory.
+You need x86-64 Linux with AVX2, 16 GiB of memory, about 10 GB of disk, or 15 to prove everything, network access, Bash, gcc, GNU coreutils, and [Bazel](https://bazel.build) or Bazelisk, installed as `bazel`. Building Rattle's compiler, which is done once, also needs [rustup](https://rustup.rs) and 32 GiB of memory.
 
 1. Put a copy of Rattle in `.toolchain/rattle-src`, and [build its compiler](https://github.com/anthropics/rattle/blob/main/rattle/README.md#building-from-source), which makes `.toolchain/rattle-src/rattle/build/rattle`. Rattle's own estimate is four to six hours on 12 cores. If you have that compiler already, copy it there instead. Brille was made with Rattle at commit `3237c14`.
 2. Link it to where the scripts look: `mkdir -p .toolchain/bin && ln -s ../rattle-src/rattle/build/rattle .toolchain/bin/rattle`
@@ -196,7 +196,9 @@ The clock is simulated, so the same script gives the same pixels each time. `--h
 | Crate | What the prover checks |
 |---|---|
 | [`brille_kernel`](crates/kernel) | It does what its contracts say. Shares of a row add up to exactly its width, a blend is the right rounding of the two colors and lies between them, a click goes to the topmost element under it, and a fill writes only the pixels it was given |
-| `brille_paint`, `brille`, `brille_kit`, the examples and the apps | They have no undefined behavior: no access out of bounds and no use after free, for example. That includes the X11 code |
+| `brille_paint`, `brille`, `brille_kit` and the examples | They have no undefined behavior: no access out of bounds and no use after free, for example. That includes the X11 code |
+
+Of the six apps, the same is proved as of the examples, in [their repository](https://github.com/pb3975/brille-apps).
 
 This is what it doesn't mean:
 
@@ -247,8 +249,8 @@ If something is wrong, please [open an issue](https://github.com/pb3975/brille/i
 
 Brille is under the [Apache License 2.0](LICENSE). As with MIT, you may use it, change it, fork it and sell what you make with it. What it asks is credit: if you pass Brille on, as source or inside an app, keep the license and [NOTICE](NOTICE) with it. If you pass on files that you changed, say so in each of them.
 
-[Inter](fonts/OFL-Inter.txt) and [JetBrains Mono](fonts/OFL-JetBrainsMono.txt) are embedded, both under the SIL Open Font License, which must go along with them too. Folio also embeds [Literata](fonts/OFL-Literata.txt), under the same license. [fonts/build.py](fonts/build.py) makes the embedded versions, and [a script of its own](apps/tally/fonts.py) those of Tally.
+[Inter](fonts/OFL-Inter.txt) and [JetBrains Mono](fonts/OFL-JetBrainsMono.txt) are embedded, both under the SIL Open Font License, which must go along with them too. [fonts/build.py](fonts/build.py) makes the embedded versions, also for an app that brings fonts of its own.
 
 An app also contains Rattle's standard library, which is under the Apache License too. So Rattle's [license](https://github.com/anthropics/rattle/blob/main/LICENSE) and [NOTICE](https://github.com/anthropics/rattle/blob/main/NOTICE) go along with an app as well. Some parts of that library are from other projects, under licenses such as MIT that ask for the same. [This list](https://github.com/anthropics/rattle/blob/main/rattle/NOTICE) says which, and where their licenses are.
 
-The `hello` example and the benchmark adapt code from Rune, which is under the [MIT License](bench/LICENSE-Rune.txt). Neither is a part of the library or of the apps.
+The `hello` example and the benchmark adapt code from Rune, which is under the [MIT License](bench/LICENSE-Rune.txt). Neither is a part of the library.
