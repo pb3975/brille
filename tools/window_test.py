@@ -48,6 +48,8 @@ STEPS = [
       "paste B", "key Tab"]),
     ("a paste in Latin-1", [lambda other: other.offer({"STRING": "caf\u00e9".encode("latin-1")}), *FIELD, ["key", "ctrl+v"], ["key", "Tab"]],
      [*FIELD_HEADLESS, "paste caf\u00e9", "key Tab"]),
+    ("a paste in no known encoding", [lambda other: other.offer({"text/plain": "\u4e2d vague".encode()}), *FIELD, ["key", "ctrl+v"], ["key", "Tab"]],
+     [*FIELD_HEADLESS, "paste \u4e2d vague", "key Tab"]),
     ("a paste from an app that doesn't tell its kinds", [
         lambda other: other.offer({"text/plain;charset=utf-8": "\u4e2d plain".encode()}, tells=False), *FIELD, ["key", "ctrl+v"], ["key", "Tab"]],
      [*FIELD_HEADLESS, "paste \u4e2d plain", "key Tab"]),

@@ -35,6 +35,8 @@ struct Atoms {
     utf8: u32,
     /// The same as `utf8`, by its newer name.
     plain: u32,
+    /// It doesn't say its encoding, but that is UTF-8 almost everywhere.
+    vague: u32,
     incr: u32,
     pasted: u32,
 }
@@ -75,6 +77,7 @@ impl Clipboard {
             targets: connection.atom("TARGETS")?,
             utf8: connection.atom("UTF8_STRING")?,
             plain: connection.atom("text/plain;charset=utf-8")?,
+            vague: connection.atom("text/plain")?,
             incr: connection.atom("INCR")?,
             pasted: connection.atom("BRILLE_PASTED")?,
         };
@@ -90,7 +93,8 @@ impl Clipboard {
     pub fn paste(&mut self, connection: &mut Connection) -> Option<Rc<String>> {
         if self.copied.is_none() {
             let now = Instant::now();
-            self.paste = Some(Paste { kinds: vec![STRING, self.atoms.plain, self.atoms.utf8], parts: None, start: now, heard: now });
+            let kinds = vec![self.atoms.vague, STRING, self.atoms.plain, self.atoms.utf8];
+            self.paste = Some(Paste { kinds, parts: None, start: now, heard: now });
             self.ask_for(connection, self.atoms.targets);
         }
         self.copied.clone()
@@ -217,7 +221,7 @@ impl Clipboard {
             // Latin-1, by the rules.
             return Some(bytes.iter().map(|b| *b as char).collect());
         }
-        (kind == self.atoms.utf8 || kind == self.atoms.plain).then(|| String::from_utf8_lossy(bytes).to_string())
+        [self.atoms.utf8, self.atoms.plain, self.atoms.vague].contains(&kind).then(|| String::from_utf8_lossy(bytes).to_string())
     }
 
     // ---- What this app copied
