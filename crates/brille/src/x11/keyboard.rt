@@ -113,9 +113,11 @@ impl Keyboard {
         let mut key = to_key(symbol)?;
         if has(CAPS_LOCK) {
             if let Key::Char(c) = key {
-                if c.is_alphabetic() {
-                    key = Key::Char(if shift { lower(c) } else { upper(c) });
-                }
+                // The key's own other letter comes first, since it is İ for `i` on a Turkish keyboard.
+                key = match to_key(self.meant(code, state ^ SHIFT)) {
+                    Some(Key::Char(other)) if c.is_lowercase() && other.is_uppercase() || c.is_uppercase() && other.is_lowercase() => Key::Char(other),
+                    _ => Key::Char(if shift { lower(c) } else { upper(c) }),
+                };
             }
         }
         let mods = Mods { shift: shift || symbol == LEFT_TAB, ctrl: has(CONTROL), alt: has(ALT) };
@@ -123,8 +125,13 @@ impl Keyboard {
     }
 }
 
+/// The capital of a letter, or the letter itself if that would be more than one, as of ß.
 fn upper(c: char) -> char {
-    c.to_uppercase().next().unwrap_or(c)
+    let mut all = c.to_uppercase();
+    match (all.next(), all.next()) {
+        (Some(one), None) => one,
+        _ => c,
+    }
 }
 
 fn lower(c: char) -> char {
@@ -249,6 +256,11 @@ mod tests {
         assert_eq!(k.read(8, SHIFT).unwrap().key, Key::Char('A'));
         assert_eq!(k.read(8, CAPS_LOCK).unwrap().key, Key::Char('A'));
         assert_eq!(k.read(8, CAPS_LOCK | SHIFT).unwrap().key, Key::Char('a'));
+        // `i` and `ı` on a Turkish keyboard, `ß` on a German one, and `é` on a French one, which has 2 with Shift.
+        let k = Keyboard { first: 8, per_key: 2, symbols: vec![0x69, 0x2a9, 0x2b9, 0x49, 0xdf, 0x3f, 0xe9, 0x32], accent: None };
+        let types = |state: u16| (8..12).map(|code| k.read(code, state).unwrap().key).collect::<Vec<_>>();
+        assert_eq!(types(CAPS_LOCK), [Key::Char('İ'), Key::Char('I'), Key::Char('ß'), Key::Char('É')]);
+        assert_eq!(types(CAPS_LOCK | SHIFT), [Key::Char('i'), Key::Char('ı'), Key::Char('?'), Key::Char('2')]);
     }
 
     #[test]
