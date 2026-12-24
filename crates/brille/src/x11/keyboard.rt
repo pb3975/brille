@@ -88,18 +88,23 @@ impl Keyboard {
             symbol = self.symbol(code, if shift { 1 } else { 0 });
         }
 
-        // Ctrl+C is the same key while a Greek or Cyrillic layout is on.
-        if has(CONTROL) && !(0x20..0x7f).contains(&symbol) {
+        // Ctrl+C is the same key while a Greek or Cyrillic layout is on. Some of the keys give a sign there, as that of `q`
+        // does in Greek.
+        if has(CONTROL) && (!(0x20..0x7f).contains(&symbol) || !self.is_latin(group)) {
             symbol = self.latin(code).unwrap_or(symbol);
         }
         symbol
     }
 
+    /// Whether a layout has Latin letters, given its first column.
+    fn is_latin(&self, group: usize) -> bool {
+        (0..=u8::MAX).any(|code| (0x61..0x7b).contains(&self.symbol(code, group)))
+    }
+
     /// The Latin letter of a key, for shortcuts. If neither layout has such letters, it is that of an American keyboard.
     fn latin(&self, code: u8) -> Option<u32> {
-        let own = |code: u8| [0, 2].iter().map(|column| self.symbol(code, *column)).find(|symbol| (0x61..0x7b).contains(symbol));
-        if (0..=u8::MAX).any(|code| own(code).is_some()) {
-            return own(code);
+        if [0, 2].iter().any(|group| self.is_latin(*group)) {
+            return [0, 2].iter().map(|group| self.symbol(code, *group)).find(|symbol| (0x61..0x7b).contains(symbol));
         }
         let (first, letters) = AMERICAN.iter().find(|row| code >= row.0)?;
         letters.as_bytes().get((code - first) as usize).map(|letter| *letter as u32)
@@ -337,6 +342,37 @@ mod tests {
         }
         let k = Keyboard { first: 47, per_key: 2, symbols: vec![0x6d6, 0x6f6], accent: None };
         assert_eq!(k.read(47, CONTROL).unwrap().key, Key::Char('ж'));
+    }
+
+    #[test]
+    fn shortcuts_work_where_a_sign_is_in_the_place_of_a_letter() {
+        // The keys of `q`, `w` and `/` on an American keyboard, and beside that layout or alone: Greek, and Hebrew.
+        let us = [[0x71, 0x51], [0x77, 0x57], [0x2f, 0x3f]];
+        let greek = [[0x3b, 0x3a], [0x7f3, 0x7d2], [0x2f, 0x3f]];
+        let hebrew = [[0x2f, 0x51], [0x27, 0x57], [0x2e, 0x3f]];
+        let types = |first: [[u32; 2]; 3], second: [[u32; 2]; 3], state: u16| {
+            let mut symbols = vec![0; 38 * 4];
+            for (at, code) in [24, 25, 61].iter().enumerate() {
+                symbols[(code - 24) * 4..][..4].copy_from_slice(&[first[at][0], first[at][1], second[at][0], second[at][1]]);
+            }
+            let k = Keyboard { first: 24, per_key: 4, symbols, accent: None };
+            [24, 25, 61].map(|code| k.read(code, state).unwrap().key)
+        };
+        let latin = |sign: char| [Key::Char('q'), Key::Char('w'), Key::Char(sign)];
+        const SECOND: u16 = 1 << 13;
+        for state in [CONTROL, CONTROL | SHIFT] {
+            let sign = |plain: char| if state & SHIFT != 0 { '?' } else { plain };
+            assert_eq!(types(greek, us, state), latin(sign('/')));
+            assert_eq!(types(us, greek, state | SECOND), latin(sign('/')));
+            assert_eq!(types(hebrew, us, state), latin(sign('.')));
+            assert_eq!(types(hebrew, [[0; 2]; 3], state), latin(sign('.')));
+        }
+        assert_eq!(types(greek, us, 0), [Key::Char(';'), Key::Char('ς'), Key::Char('/')]);
+        // French and Dvorak have signs of their own there, though the other layout has a letter.
+        let french = [[0x61, 0x41], [0x7a, 0x5a], [0x21, 0xa7]];
+        assert_eq!(types(french, us, CONTROL), [Key::Char('a'), Key::Char('z'), Key::Char('!')]);
+        let dvorak = [[0x27, 0x22], [0x2c, 0x3c], [0x7a, 0x5a]];
+        assert_eq!(types(us, dvorak, CONTROL | SECOND), [Key::Char('\''), Key::Char(','), Key::Char('z')]);
     }
 
     #[test]
