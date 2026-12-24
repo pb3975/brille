@@ -25,8 +25,11 @@ const SELECTION: u8 = 31;
 /// How long the keys after a paste wait for the other app to go on, and how long in all, in seconds.
 const PATIENCE: f32 = 1.0;
 const LONGEST: f32 = 3.0;
-/// How long another app can say nothing until a text from it or for it is given up, in seconds.
+/// How long another app can say nothing until a text from it is given up, or one for it if others need its place, in
+/// seconds.
 const SILENCE: f32 = 5.0;
+/// How long until one that takes a text is taken for gone, since nothing tells of that.
+const GONE: f32 = 60.0;
 /// The bytes of a text that a paste takes. What comes after them is left out.
 const MOST: usize = 64 << 20;
 /// The bytes of a property that are read at once.
@@ -304,7 +307,6 @@ impl Clipboard {
             return true;
         }
         if self.gifts.len() == MOST_GIFTS {
-            // One that is gone doesn't say so.
             let Some(i) = self.gifts.iter().position(|gift| gift.heard.elapsed().as_secs_f32() > SILENCE) else {
                 return false;
             };
@@ -314,6 +316,11 @@ impl Clipboard {
         connection.set_property(window, property, self.atoms.incr, 32, &longs(&[text.len() as u32]));
         self.gifts.push(Gift { window, property, kind: target, text, sent: 0, heard: Instant::now() });
         true
+    }
+
+    /// Forgets the texts for apps that are gone. They are long, and each is a copy.
+    pub fn drop_gifts(&mut self) {
+        self.gifts.retain(|gift| gift.heard.elapsed().as_secs_f32() < GONE);
     }
 
     /// The other app has taken a part, and so it gets the next one.
@@ -345,6 +352,7 @@ fn hear_from(connection: &mut Connection, window: u32, is_on: bool) {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::time::Duration;
 
     const CHANGE_PROPERTY: u8 = 18;
     const INCR: u32 = 16;
@@ -403,6 +411,18 @@ mod tests {
             assert_eq!(written(&mut connection, &mut clipboard, &deletes(10))[0].1.len(), length);
         }
         assert_eq!(written(&mut connection, &mut clipboard, &asks(99)).len(), 1);
+    }
+
+    #[test]
+    fn the_text_for_an_app_that_is_gone_is_dropped() {
+        let (mut connection, mut clipboard) = have(&"0123456789".repeat(25));
+        for window in [7, 8] {
+            assert_eq!(written(&mut connection, &mut clipboard, &asks(window)).len(), 1);
+        }
+        clipboard.gifts[0].heard = Instant::now() - Duration::from_secs(61);
+        clipboard.drop_gifts();
+        assert_eq!(written(&mut connection, &mut clipboard, &deletes(7)), vec![]);
+        assert_eq!(written(&mut connection, &mut clipboard, &deletes(8)).len(), 1);
     }
 
     #[test]

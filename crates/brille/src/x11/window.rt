@@ -447,8 +447,10 @@ impl Window {
         self.connection.put_back(later);
     }
 
-    /// Looks whether a paste has taken too long, and gives the seconds until it has to look again.
-    fn check_paste(&mut self) -> Option<f32> {
+    /// Looks whether a paste or an app that takes a copy has taken too long. It gives the seconds until it has to look
+    /// for the paste again.
+    fn check_clipboard(&mut self) -> Option<f32> {
+        self.clipboard.drop_gifts();
         if self.clipboard.time_left().is_some_and(|left| left <= 0.0) {
             self.clipboard.give_up(&mut self.connection);
         }
@@ -676,7 +678,7 @@ pub fn run<S>(app: App<S>) -> Result<(), String> {
         if let Some(last_move) = moved.take() {
             window.handle(last_move, &mut runtime, &mut exposed)?;
         }
-        let window_wait = window.check_paste().into_iter().chain(window.check_size()).reduce(f32::min);
+        let window_wait = window.check_clipboard().into_iter().chain(window.check_size()).reduce(f32::min);
         if let (true, Some(ask)) = (window.is_closed, on_close) {
             window.is_closed = runtime.may_close(ask);
             if !window.is_closed {
