@@ -79,7 +79,7 @@ one_crate() {
 }
 
 for crate; do
-  crate=$(realpath -m --relative-to=. "$crate") crates=() folders=() named=()
+  crate=$(no_option "$(realpath -m --relative-to=. -- "$crate")") crates=() folders=() named=()
   for name in "${library[@]}" ${tests:+harness}; do named[$name]="one of Rattle's"; done
   visit "$crate"
   name=$(crate_name "$crate")

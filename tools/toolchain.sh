@@ -21,6 +21,9 @@ if [ . -ef "$brille" ]; then brille=; else brille=$(realpath --relative-to=. "$b
 
 stop() { echo "$@" >&2; exit 1; }
 
+# A folder, written so that no command takes it for an option.
+no_option() { if [[ $1 == -* ]]; then echo "./$1"; else echo "$1"; fi; }
+
 crate_name() { sed -nE 's/^ *name = "([^"]*)",?$/\1/p' "$1/BUILD.bazel" | head -1; }
 crate_root() { if [ -e "$1/src/lib.rt" ]; then echo "$1/src/lib.rt"; else echo "$1/src/main.rt"; fi; }
 
@@ -30,6 +33,6 @@ crate_deps() {
   [[ -z $brille || $1/ != "$brille"* ]] || own=$brille
   sed -nE 's|^ *"((@brille)?//[^":]*)(:[^"]*)?",?$|\1|p' "$1/BUILD.bazel" | while read -r label; do
     if [[ $label == @* ]]; then label=$brille${label#*//}; else label=$own${label#*//}; fi
-    echo "${label:-.}"
+    no_option "${label:-.}"
   done
 }

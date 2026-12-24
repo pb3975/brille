@@ -25,7 +25,7 @@ export -f one
 
 failed=0
 for crate; do
-  crate=${crate%/}
+  crate=$(no_option "${crate%/}")
   program=$("${brille}tools/build.sh" --tests "$crate" | tail -1)
   results=$(xargs -r -P "$(nproc)" -L 1 bash -c 'one "$0" "$1" "$2"' "$program" < "$program.list" | sort -z | tr '\0' '\n')
   grep -v '^ok' <<< "$results" || true
