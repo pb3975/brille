@@ -82,8 +82,8 @@ impl Cx {
 /// other is shown as it is then.
 const MOST_VIEWS: u32 = 4;
 
-/// The bytes that a field takes of one paste. It is a single line, and slow when that is very long.
-const LONGEST_LINE: usize = 1 << 20;
+/// The bytes up to which pastes fill a field. It is a single line, and measured anew for each key.
+const LONGEST_LINE: usize = 1 << 16;
 
 /// Seconds that pass at most between two calls of `App::on_frame`, as after the computer slept.
 const LONGEST_TICK: f32 = 0.1;
@@ -988,11 +988,14 @@ impl<S> Runtime<S> {
             return;
         };
         if self.core.nodes[place].is_field() {
-            let mut end = text.len().min(LONGEST_LINE);
-            while !text.is_char_boundary(end) {
-                end -= 1;
-            }
-            self.edit(place, |edit| edit.insert(&text[..end]));
+            self.edit(place, |edit| {
+                let kept = edit.text().len() - edit.selected().len();
+                let mut end = text.len().min(LONGEST_LINE.saturating_sub(kept));
+                while !text.is_char_boundary(end) {
+                    end -= 1;
+                }
+                edit.insert(&text[..end]);
+            });
         } else {
             let mut at = Some(place);
             while let Some(i) = at {

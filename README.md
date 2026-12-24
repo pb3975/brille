@@ -164,7 +164,7 @@ Usually far less is redrawn, since only the areas that changed are. An app where
 - **Scrolling** goes up and down only, and menus have no menus in them.
 - **Pictures** are read and written as PNG only. On a canvas, text can't be turned.
 - **Long lists**: the whole view is laid out for each change, so a list of thousands of rows should only have elements for those that show.
-- **The clipboard** takes text only. A paste takes the first 64 MB of it, and a field, which is a single line, the first megabyte. What an app copied is gone when it closes, unless the desktop keeps it.
+- **The clipboard** takes text only. A paste takes the first 64 MB of it, and a field, which is a single line, only what fills it up to 64 KB. What an app copied is gone when it closes, unless the desktop keeps it.
 - **Rounded clips** don't nest: only the innermost one rounds its corners.
 - **Elements can't animate out**, only in.
 - **Frames** are limited to 120 a second by a clock, and aren't in step with the screen's refresh. There are none while a window is minimized. One that is covered or on another workspace goes on drawing if the desktop doesn't say so: KDE doesn't for either, and GNOME doesn't for a covered one.

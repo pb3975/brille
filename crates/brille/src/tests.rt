@@ -308,9 +308,15 @@ fn a_field_takes_text_and_gives_it() {
 fn a_field_takes_the_start_of_a_very_long_paste() {
     let mut r = new_form();
     r.click("name");
-    // The last of these characters would end after a megabyte.
-    r.paste(&"中".repeat(400_000));
-    assert_eq!(r.state.name.text().len(), (1 << 20) / 3 * 3);
+    // One more of these characters would end after 64 KB.
+    r.paste(&"中".repeat(30_000));
+    assert_eq!(r.state.name.text().len(), 65_535);
+    r.paste("中a");
+    assert_eq!(r.state.name.text().len(), 65_535);
+    // What is selected makes room.
+    ctrl(&mut r, 'a');
+    r.paste("short");
+    assert_eq!(r.state.name.text(), "short");
 }
 
 #[test]

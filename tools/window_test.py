@@ -25,6 +25,8 @@ WIDTH, HEIGHT = 760, 620
 FIELD = [["mousemove", "300", "229"], ["click", "1"], ["key", "ctrl+a"]]
 FIELD_HEADLESS = ["move 300 229", "down 300 229", "up 300 229", "key ctrl+a"]
 LONG = "0123456789 \u00fc\u4e2d" * 20000
+# As much of that as a field takes.
+HELD = LONG.encode()[:1 << 16].decode()
 
 # Each step does the same to the window and to the headless run. A function is something that another app does meanwhile.
 STEPS = [
@@ -57,10 +59,10 @@ STEPS = [
     ("a long paste, and keys right after it", [
         lambda other: other.offer({"UTF8_STRING": LONG.encode()}, wait=0.1), *FIELD, ["key", "--delay", "0", "ctrl+v", "x", "Tab"]],
      [*FIELD_HEADLESS, "paste " + LONG, "type x", "key Tab"]),
-    ("a long copy, for another app and for itself", [
-        *FIELD, ["key", "ctrl+c"], ["key", "Delete"], lambda other: other.expect("UTF8_STRING", (LONG + "x").encode()),
-        lambda other: other.expect("STRING", (LONG + "x").encode("latin-1", "replace")), ["key", "ctrl+v"], ["key", "Tab"]],
-     [*FIELD_HEADLESS, "paste " + LONG + "x", "key Tab"]),
+    ("a copy, for another app and for itself", [
+        *FIELD, ["key", "ctrl+c"], ["key", "Delete"], lambda other: other.expect("UTF8_STRING", (HELD + "x").encode()),
+        lambda other: other.expect("STRING", (HELD + "x").encode("latin-1", "replace")), ["key", "ctrl+v"], ["key", "Tab"]],
+     [*FIELD_HEADLESS, "paste " + HELD, "key Tab"]),
     ("a paste that never comes", [lambda other: other.offer(None), *FIELD, ["key", "--delay", "0", "ctrl+v", "y", "Tab"]],
      [*FIELD_HEADLESS, "type y", "key Tab"]),
     # The keys don't wait that long, and the text still gets to the field that it was meant for.
