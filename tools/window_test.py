@@ -367,6 +367,7 @@ class Other(threading.Thread):
         answer = self.event(33)
         return (self.property(window, "_NET_WM_PID") == struct.pack("<I", self.app.pid)
                 and self.property(window, "WM_CLIENT_MACHINE") == socket.gethostname().encode()
+                and self.property(window, "_NET_WM_ICON")[:8] == struct.pack("<2I", 16, 16)
                 and self.property(window, "_NET_WM_WINDOW_TYPE") == struct.pack("<I", self.atom("_NET_WM_WINDOW_TYPE_NORMAL"))
                 and answer[:5] == (self.root, self.atom("WM_PROTOCOLS"), self.atom("_NET_WM_PING"), 7, window))
 

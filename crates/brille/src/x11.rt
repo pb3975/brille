@@ -8,6 +8,7 @@ mod clipboard;
 mod connection;
 mod cursors;
 mod desktop;
+mod icon;
 mod keyboard;
 mod window;
 

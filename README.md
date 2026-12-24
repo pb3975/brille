@@ -154,7 +154,7 @@ Usually far less is redrawn, since only the areas that changed are. An app where
 ## Limits
 
 - **X11 only.** On a Wayland desktop it needs XWayland. So far it has only been tested without a screen: on Xvfb, a virtual display, and in scripted sessions of GNOME, KDE, Sway, i3, Openbox and the window managers of Xfce and MATE.
-- **One window** for each app, with no icon of its own.
+- **One window** for each app. Its icon is the first letter of its name, or what `App::icon` draws. GNOME shows neither, since it takes icons from installed apps only.
 - **Text** covers most languages of Europe: Latin letters, modern Greek, and the Cyrillic of Russian, Ukrainian and their neighbors. Vietnamese and Kazakh, for example, show boxes. The faces are Inter and JetBrains Mono, with no italic. An app can bring faces of its own, as Folio and Tally do. A letter that a face lacks shows as a box, and isn't looked for in another.
 - **Typing**: accents can be typed with dead keys. There is no input method and no Compose key, so Chinese, Japanese and Korean can't be typed.
 - **Keyboard layouts** can be switched while an app runs, but only the first two that are set up. With the third one on, the first one's letters come.

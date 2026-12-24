@@ -1,5 +1,6 @@
 //! An app's entry point: its window, or its headless run if the command line asks for one.
 
+use super::canvas::Painter;
 use super::el::El;
 use super::headless;
 use super::runtime::Cx;
@@ -70,6 +71,7 @@ pub struct App<S> {
     /// Pixels for each point, if the command line says so.
     pub(crate) scale: Option<f32>,
     pub(crate) fonts: Option<Rc<Fonts>>,
+    pub(crate) icon: Option<fn(&mut Painter)>,
     pub(crate) on_frame: Option<fn(&mut S, f32) -> bool>,
     pub(crate) on_wake: Option<(Waker, fn(&mut S, &mut Tx))>,
     pub(crate) on_close: Option<fn(&mut S, &mut Tx) -> bool>,
@@ -92,6 +94,7 @@ impl<S> App<S> {
             is_dark: true,
             scale: None,
             fonts: None,
+            icon: None,
             on_frame: None,
             on_wake: None,
             on_close: None,
@@ -128,6 +131,13 @@ impl<S> App<S> {
     /// a handler.
     pub fn fonts(mut self, fonts: Rc<Fonts>) -> Self {
         self.fonts = Some(fonts);
+        self
+    }
+
+    /// Draws the icon that panels and lists of windows show. It is 64 points wide and high, and drawn in several sizes from
+    /// 16 pixels on. Without this it is the first letter of the title.
+    pub fn icon(mut self, draw: fn(&mut Painter)) -> Self {
+        self.icon = Some(draw);
         self
     }
 

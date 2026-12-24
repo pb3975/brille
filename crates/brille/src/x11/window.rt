@@ -7,6 +7,7 @@ use super::clipboard::Clipboard;
 use super::connection::{ATOM, CREATE_CONTEXT, CREATE_PIXMAP, Connection, FREE_PIXMAP, Packet, Request, STRING, host_name, longs, numbers, to_latin1};
 use super::cursors::Cursors;
 use super::desktop::{LARGEST, RESOURCE_MANAGER, fit, read_scale};
+use super::icon::{draw_icon, draw_letter};
 use super::keyboard::Keyboard;
 use brille_kernel::span::Bounds;
 use brille_paint::Fonts;
@@ -166,7 +167,7 @@ fn repeat_without_release(connection: &mut Connection) -> Result<Option<u8>, Str
 }
 
 impl Window {
-    fn open(title: &str, size: (f32, f32), least: (f32, f32), scale: Option<f32>, ground: u32) -> Result<Window, String> {
+    fn open(title: &str, size: (f32, f32), least: (f32, f32), scale: Option<f32>, ground: u32, icon: &[u32]) -> Result<Window, String> {
         let mut connection = Connection::open()?;
         let is_scale_given = scale.is_some();
         let scale = scale.unwrap_or_else(|| read_scale(&mut connection));
@@ -265,6 +266,8 @@ impl Window {
         let normal = window.connection.atom("_NET_WM_WINDOW_TYPE_NORMAL")?;
         window.set_property(kind, ATOM, 32, &longs(&[normal]));
         window.set_hints((width, height), least_pixels);
+        let picture = window.connection.atom("_NET_WM_ICON")?;
+        window.set_property(picture, CARDINAL, 32, &longs(icon));
         window.show_cursor();
         window.connection.send(Request::new(MAP_WINDOW, 0).long(id));
         window.connection.flush()?;
@@ -599,15 +602,20 @@ fn until_due(drawn: Option<Instant>) -> f32 {
 }
 
 pub fn run<S>(app: App<S>) -> Result<(), String> {
-    let App { title, size, least, state, view, timers, is_dark, scale, fonts, on_frame, on_wake, on_close, opened, .. } = app;
-    let ground = super::super::tok::theme(is_dark).bg.pack() & 0xffffff;
-    let mut window = Window::open(&title, size, least, scale, ground)
+    let App { title, size, least, state, view, timers, is_dark, scale, fonts, icon, on_frame, on_wake, on_close, opened, .. } = app;
+    let fonts = fonts.unwrap_or_else(|| Rc::new(Fonts::new()));
+    let theme = super::super::tok::theme(is_dark);
+    let icon = draw_icon(&fonts, |p| match icon {
+        Some(draw) => draw(p),
+        None => draw_letter(p, &title, theme.accent, theme.on_accent),
+    });
+    let mut window = Window::open(&title, size, least, scale, theme.bg.pack() & 0xffffff, &icon)
         .map_err(|e| format!("can't open a window: {e}\nto run without one, use --snap FILE, --tree or --script FILE"))?;
     if let Some(title) = opened {
         window.set_title(&title);
     }
     let env = Env { is_dark, scale: window.scale };
-    let mut runtime = Runtime::with_fonts(state, view, size, env, fonts.unwrap_or_else(|| Rc::new(Fonts::new())));
+    let mut runtime = Runtime::with_fonts(state, view, size, env, fonts);
     if let Some(run) = on_frame {
         runtime.on_frame(run);
     }

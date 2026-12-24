@@ -72,7 +72,7 @@ In a script, `wake SECONDS` waits for this in real time.
 
 ## Files
 
-`App::on_open` gets the files that the command line names, and can set the title. `FilePicker` and `file_picker` in the kit are the dialogs to open and to save. `App::on_close` can ask about unsaved work first. `Tx::quit` doesn't run it, so a Ctrl+Q has to ask by itself. `Tx::title` changes the window's title.
+`App::on_open` gets the files that the command line names, and can set the title. `FilePicker` and `file_picker` in the kit are the dialogs to open and to save. `App::on_close` can ask about unsaved work first. `Tx::quit` doesn't run it, so a Ctrl+Q has to ask by itself. `Tx::title` changes the window's title, and `App::icon` draws its icon.
 
 Read files as if they were made to do harm. A bad one gives an error that the person sees, never a panic.
 
