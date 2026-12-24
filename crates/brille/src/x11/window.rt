@@ -118,8 +118,10 @@ struct Window {
     layout_event: Option<u8>,
     /// The window manager says so, as of a window that is minimized or on another workspace.
     is_hidden: bool,
+    /// The server's time when a person last used a key or the pointer.
+    used_at: u32,
     is_closed: bool,
-    /// The server's time when a person closed it.
+    /// The same when a person closed it.
     closed_at: u32,
 }
 
@@ -252,6 +254,7 @@ impl Window {
             held: Vec::new(),
             layout_event,
             is_hidden: false,
+            used_at: 0,
             is_closed: false,
             closed_at: 0,
         };
@@ -472,6 +475,7 @@ impl Window {
         let at = |i: usize| event.short(i) as i16 as f32;
         let (x, y) = ((at(24) + 0.5) / self.scale, (at(26) + 0.5) / self.scale);
         if [KEY_PRESS, KEY_RELEASE, BUTTON_PRESS, BUTTON_RELEASE, MOTION, ENTER, LEAVE].contains(&event.kind()) {
+            self.used_at = event.long(4);
             // As it was just before the event.
             let state = event.short(28);
             runtime.set_mods(Keyboard::mods(state));
@@ -591,7 +595,7 @@ impl Window {
     /// Does what handlers asked of the window.
     fn follow<S>(&mut self, runtime: &mut Runtime<S>) {
         if let Some(text) = runtime.take_copied() {
-            self.clipboard.copy(&mut self.connection, text);
+            self.clipboard.copy(&mut self.connection, text, self.used_at);
         }
         if !self.is_paused && runtime.take_pastes() {
             self.paste(runtime);

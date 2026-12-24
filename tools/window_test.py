@@ -8,6 +8,7 @@ headless run of the same steps. Both programs come from the PATH, or from .toolc
 import os
 import pathlib
 import shutil
+import signal
 import socket
 import struct
 import subprocess
@@ -63,6 +64,11 @@ STEPS = [
         *FIELD, ["key", "ctrl+c"], ["key", "Delete"], lambda other: other.expect("UTF8_STRING", (HELD + "x").encode()),
         lambda other: other.expect("STRING", (HELD + "x").encode("latin-1", "replace")), ["key", "ctrl+v"], ["key", "Tab"]],
      [*FIELD_HEADLESS, "paste " + HELD, "key Tab"]),
+    # The window is busy when its copy is asked for, and another app is quicker.
+    ("a copy that comes too late", [
+        *FIELD, lambda other: other.app.send_signal(signal.SIGSTOP), ["key", "ctrl+c"], lambda other: other.offer({"UTF8_STRING": b"newer"}),
+        lambda other: other.app.send_signal(signal.SIGCONT), ["key", "ctrl+v"], ["key", "Tab"]],
+     [*FIELD_HEADLESS, "paste newer", "key Tab"]),
     ("a paste that never comes", [lambda other: other.offer(None), *FIELD, ["key", "--delay", "0", "ctrl+v", "y", "Tab"]],
      [*FIELD_HEADLESS, "type y", "key Tab"]),
     # However often it is asked for, the keys wait only once.

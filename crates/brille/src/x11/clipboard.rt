@@ -97,9 +97,16 @@ impl Clipboard {
         Ok(Clipboard { window, asker: None, atoms, copied: None, paste: None, gifts: Vec::new() })
     }
 
-    pub fn copy(&mut self, connection: &mut Connection, text: String) {
-        self.copied = Some(Rc::new(text));
-        connection.send(Request::new(SET_SELECTION_OWNER, 0).long(self.window).long(self.atoms.clipboard).long(0));
+    /// Puts text on the clipboard. `time` is the server's when a person asked for that. If another app copied something
+    /// since then, that is newer, and the display leaves it there.
+    pub fn copy(&mut self, connection: &mut Connection, text: String, time: u32) {
+        connection.send(Request::new(SET_SELECTION_OWNER, 0).long(self.window).long(self.atoms.clipboard).long(time));
+        self.copied = self.is_own(connection).then(|| Rc::new(text));
+    }
+
+    fn is_own(&self, connection: &mut Connection) -> bool {
+        let owner = connection.ask(Request::new(GET_SELECTION_OWNER, 0).long(self.atoms.clipboard));
+        owner.is_ok_and(|reply| reply.long(8) == self.window)
     }
 
     /// Gives what this app copied itself. The text of another app is asked for, and `hear` gives it once it is there.
@@ -146,8 +153,7 @@ impl Clipboard {
             SELECTION_REQUEST => self.answer(connection, event),
             // It may be of a time before this app copied again, so this asks whose the clipboard is.
             SELECTION_CLEAR => {
-                let owner = connection.ask(Request::new(GET_SELECTION_OWNER, 0).long(self.atoms.clipboard));
-                if !owner.is_ok_and(|reply| reply.long(8) == self.window) {
+                if !self.is_own(connection) {
                     self.copied = None;
                 }
             }
