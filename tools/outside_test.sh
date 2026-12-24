@@ -6,8 +6,9 @@
 # GitHub, Rattle from this .toolchain, and the app prints what its window would show. With --proofs, Bazel proves it too,
 # which takes some minutes, since nothing from before counts in a new folder.
 set -euo pipefail
-cd "$(dirname "$0")/.."
-source tools/toolchain.sh
+# shellcheck source=tools/toolchain.sh
+source "$(dirname "$0")/toolchain.sh"
+cd "${brille:-.}"
 home=$PWD shows='button "Add one"'
 git diff --quiet HEAD || echo "This tests the last commit, without what you changed since."
 

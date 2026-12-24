@@ -6,6 +6,7 @@
 #
 # RATTLE is the compiler, and RATTLE_LIBRARY a folder with what `bazel build` makes of each library crate, such as
 # std.rti. `tools/library.sh` fills it. Whoever calls, both are in Brille's .toolchain.
+unset CDPATH  # With it, `cd` can go elsewhere, and prints where it went.
 brille=$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)
 toolchain=$brille/.toolchain
 RATTLE=${RATTLE:-$toolchain/bin/rattle}
