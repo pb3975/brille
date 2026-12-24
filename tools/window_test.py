@@ -304,13 +304,15 @@ class Other(threading.Thread):
         return int(pathlib.Path(f"/proc/{self.app.pid}/io").read_text().split("wchar: ")[1].split()[0])
 
     def ask_for_harm(self):
-        """Says that the window itself and the root ask for the clipboard, and that the window lost it."""
+        """Says that the window itself and the root ask for the clipboard, that the window lost it, and that it is huge."""
         clipboard, name = self.atom("CLIPBOARD"), self.atom("WM_NAME")
         for window in gallery():
             for asks in (window, self.root, 0, 0xFFFFFFFF):
                 event = struct.pack("<BBH6I4x", 30, 0, 0, 0, window, asks, clipboard, self.atom("UTF8_STRING"), name)
                 self.send(25, 0, struct.pack("<II", window, 0) + event)
             self.send(25, 0, struct.pack("<II", window, 0) + struct.pack("<BBH3I16x", 29, 0, 0, 0, window, clipboard))
+            size = struct.pack("<BBHIIIhhHHHBx4x", 22, 0, 0, window, window, 0, 0, 0, 65535, 65535, 0, 0)
+            self.send(25, 0, struct.pack("<II", window, 0) + size)
         self.atom("sent")
 
     def divide(self):

@@ -8,6 +8,9 @@ const QUERY_POINTER: u8 = 38;
 /// The property of the root window that has the desktop's settings, such as its text resolution.
 pub const RESOURCE_MANAGER: u32 = 23;
 
+/// The most pixels that a window has each way.
+pub const LARGEST: u32 = 16384;
+
 /// What is left for the frame that the window manager puts around a window, in points.
 const FRAME: (f32, f32) = (8.0, 40.0);
 
@@ -39,7 +42,7 @@ pub fn fit(connection: &mut Connection, size: (f32, f32), least: (f32, f32), sca
 }
 
 pub fn to_pixels(size: (f32, f32), scale: f32) -> (u32, u32) {
-    let pixels = |points: f32| (points * scale).round().max(1.0).min(16384.0) as u32;
+    let pixels = |points: f32| ((points * scale).round().max(1.0) as u32).min(LARGEST);
     (pixels(size.0), pixels(size.1))
 }
 

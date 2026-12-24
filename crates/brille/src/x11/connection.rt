@@ -97,6 +97,10 @@ impl Packet {
     pub fn kind(&self) -> u8 {
         self.byte(0) & 0x7f
     }
+
+    pub fn is_sent(&self) -> bool {
+        self.byte(0) & 0x80 != 0
+    }
 }
 
 /// One request while it is written. Its length goes in at the end.

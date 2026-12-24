@@ -6,7 +6,7 @@ use super::super::runtime::{Env, Runtime};
 use super::clipboard::Clipboard;
 use super::connection::{ATOM, CREATE_CONTEXT, CREATE_PIXMAP, Connection, FREE_PIXMAP, Packet, Request, STRING, host_name, longs, numbers, to_latin1};
 use super::cursors::Cursors;
-use super::desktop::{RESOURCE_MANAGER, fit, read_scale, to_pixels};
+use super::desktop::{LARGEST, RESOURCE_MANAGER, fit, read_scale, to_pixels};
 use super::keyboard::Keyboard;
 use brille_kernel::span::Bounds;
 use brille_paint::Fonts;
@@ -403,9 +403,10 @@ impl Window {
                 runtime.release_button();
                 runtime.pointer_leave();
             }
-            CONFIGURE => {
-                self.width = event.short(20) as u32;
-                self.height = event.short(22) as u32;
+            // One that another app sent has nothing new if it is a window manager's, and is wrong otherwise.
+            CONFIGURE if !event.is_sent() => {
+                self.width = (event.short(20) as u32).clamp(1, LARGEST);
+                self.height = (event.short(22) as u32).clamp(1, LARGEST);
             }
             CLIENT_MESSAGE if event.long(8) == self.atoms.protocols && event.long(12) == self.atoms.delete => {
                 self.is_closed = true;
