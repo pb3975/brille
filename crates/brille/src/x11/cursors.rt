@@ -162,7 +162,7 @@ fn find_folders(theme: &str) -> Vec<String> {
 
 fn add_theme(name: &str, places: &[String], themes: &mut Vec<String>) {
     // A name comes from the display or a file, and must not lead anywhere else.
-    if name.is_empty() || name.contains('/') || themes.len() == MOST_THEMES || themes.iter().any(|t| t == name) {
+    if ["", ".", ".."].contains(&name) || name.contains('/') || themes.len() == MOST_THEMES || themes.iter().any(|t| t == name) {
         return;
     }
     themes.push(name.to_string());
@@ -264,7 +264,7 @@ mod tests {
     #[test]
     fn themes_that_build_on_each_other() {
         let place = format!("{}/brille-cursors-{}", env::temp_dir().display(), std::process::id());
-        for (theme, parents) in [("a", "b, c;../a"), ("b", "a,b"), ("c", "d"), ("d", "")] {
+        for (theme, parents) in [("a", "b, c;../a,..;."), ("b", "a,b"), ("c", "d"), ("d", "")] {
             fs::create_dir_all(&format!("{place}/{theme}")).unwrap();
             fs::write(&format!("{place}/{theme}/index.theme"), format!("[Icon Theme]\nInherits = {parents}\n")).unwrap();
         }
