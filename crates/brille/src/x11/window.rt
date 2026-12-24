@@ -607,14 +607,14 @@ impl Window {
             }
         }
         // At once, since the next event may be a paste.
-        self.follow(runtime);
+        self.follow(runtime, self.used_at);
         Ok(())
     }
 
-    /// Does what handlers asked of the window.
-    fn follow<S>(&mut self, runtime: &mut Runtime<S>) {
+    /// Does what handlers asked of the window. `time` is the server's when a person asked for that.
+    fn follow<S>(&mut self, runtime: &mut Runtime<S>, time: u32) {
         if let Some(text) = runtime.take_copied() {
-            self.clipboard.copy(&mut self.connection, text, self.used_at);
+            self.clipboard.copy(&mut self.connection, text, time);
         }
         if !self.is_paused && runtime.take_pastes() {
             self.paste(runtime);
@@ -711,8 +711,9 @@ pub fn run<S>(app: App<S>) -> Result<(), String> {
         if window.is_closed || runtime.quits() {
             return Ok(());
         }
-        // A timer, another thread or `on_close` may have asked for something too.
-        window.follow(&mut runtime);
+        // Another thread or `on_close` may have asked for something too. No key did, so what is copied is as new as can be.
+        const NOW: u32 = 0;
+        window.follow(&mut runtime, NOW);
         let (width, height) = (window.width as f32 / window.scale, window.height as f32 / window.scale);
         runtime.resize(width, height, window.scale);
 

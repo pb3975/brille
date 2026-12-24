@@ -66,7 +66,7 @@ STEPS = [
      [*FIELD_HEADLESS, "paste " + HELD, "key Tab"]),
     # The window is busy when its copy is asked for, and another app is quicker.
     ("a copy that comes too late", [
-        *FIELD, lambda other: other.app.send_signal(signal.SIGSTOP), ["key", "ctrl+c"], lambda other: other.offer({"UTF8_STRING": b"newer"}),
+        lambda other: other.offer({"UTF8_STRING": b"older"}), *FIELD, lambda other: other.app.send_signal(signal.SIGSTOP), ["key", "ctrl+c"], lambda other: other.offer({"UTF8_STRING": b"newer"}),
         lambda other: other.app.send_signal(signal.SIGCONT), ["key", "ctrl+v"], ["key", "Tab"]],
      [*FIELD_HEADLESS, "paste newer", "key Tab"]),
     ("a paste that never comes", [lambda other: other.offer(None), *FIELD, ["key", "--delay", "0", "ctrl+v", "y", "Tab"]],
@@ -589,6 +589,22 @@ def main():
                 run("xdotool", "mousemove", "300", "5")
             other.close()
             status |= window.wait(5)
+
+        subprocess.run(["tools/build.sh", "tools/probe"], cwd=HOME, check=True, stdout=subprocess.DEVNULL)
+        window = subprocess.Popen([HOME / "build/dev/probe"], env=env, stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True)
+        run("xdotool", "windowfocus", "--sync", run("xdotool", "search", "--sync", "--onlyvisible", "--name", "Probe"))
+        other.offer({"UTF8_STRING": b"text"})
+        run("xdotool", "key", "ctrl+shift+v", "ctrl+v")
+        heard = [window.stdout.readline().strip() for _ in range(2)]
+        is_heard = heard == ["Ctrl+Shift+V", "paste text"]
+        failed |= not is_heard
+        print("ok      an app's own use for Ctrl+Shift+V" if is_heard else f"FAILED  an app's own use for Ctrl+Shift+V: it heard {heard}")
+        # That is newer than the last key in the window, but the thread's copy is newer still.
+        other.offer({"UTF8_STRING": b"someone else's"})
+        window.stdin.write("a thread's\n")
+        window.stdin.flush()
+        other.expect("UTF8_STRING", b"a thread's")
+        print("ok      a copy from a thread")
         sys.exit(1 if failed or status else 0)
     finally:
         if window and window.poll() is None:
