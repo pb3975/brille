@@ -429,9 +429,11 @@ impl<S> Runtime<S> {
         self.mods = mods;
     }
 
-    /// Runs what an app does before its window closes, and gives whether it may.
+    /// Runs what an app does before its window closes, and gives whether it may. An open menu closes first, since it would
+    /// cover the question about unsaved work, and take its first click.
     pub fn may_close(&mut self, ask: fn(&mut S, &mut Tx) -> bool) -> bool {
         self.settle();
+        self.close_menus();
         let mut tx = Tx::new();
         let may = ask(&mut self.state, &mut tx);
         self.absorb(tx);
@@ -1142,7 +1144,7 @@ impl<S> Runtime<S> {
     }
 
     /// Says whether the window has the keyboard. When another gets it, an open menu closes, but not a dialog, which waits
-    /// for an answer. What hangs from another element counts as a menu, and so does what has the role `menubar`.
+    /// for an answer.
     pub fn set_active(&mut self, is_active: bool) {
         if is_active == self.core.is_active {
             return;
@@ -1150,12 +1152,25 @@ impl<S> Runtime<S> {
         self.settle();
         self.core.is_active = is_active;
         self.core.touched = self.core.time;
-        let is_menu = |node: &Node| node.is_floating() || node.style.role == "menubar";
-        if let Some(i) = self.top().filter(|i| !is_active && is_menu(&self.core.nodes[*i])) {
-            self.dismiss(i);
+        if !is_active {
+            self.close_menus();
         }
         self.settle();
         self.show();
+    }
+
+    /// Dismisses the menus and lists on top. What hangs from another element counts as one, and so does what has the role
+    /// `menubar`.
+    fn close_menus(&mut self) {
+        let is_menu = |node: &Node| node.can_dismiss && (node.is_floating() || node.style.role == "menubar");
+        // One can hang from a line of another. The count ends this if a handler leaves its own open.
+        for _ in 0..self.core.nodes.iter().filter(|node| is_menu(node)).count() {
+            let Some(i) = self.top().filter(|i| is_menu(&self.core.nodes[*i])) else {
+                return;
+            };
+            self.dismiss(i);
+            self.settle();
+        }
     }
 
     fn take_key(&mut self, press: KeyPress) -> bool {

@@ -1219,6 +1219,45 @@ fn a_menu_closes_when_another_window_gets_the_keyboard() {
 }
 
 #[test]
+fn no_menu_covers_the_question_of_a_window_that_closes() {
+    #[derive(Default)]
+    struct State {
+        /// How many are open, each on a line of the one before.
+        menus: usize,
+        asks: bool,
+        is_saved: bool,
+        /// A list that its handler leaves open.
+        is_stuck: bool,
+    }
+    fn view(s: &State, _: &Cx) -> El<State> {
+        let menu = |i: usize, on: &str| {
+            col().key(&format!("menu{i}")).size(200.0, 60.0).fill(rgb(0x808080)).anchored(on, Side::Below, Align::Start, 0.0).modal()
+                .on_dismiss(|s: &mut State| if !s.is_stuck { s.menus -= 1 })
+        };
+        let save = el().key("save").size(60.0, 20.0).on_press(|s: &mut State| s.is_saved = true);
+        let line = el().key("line").size(200.0, 20.0).focusable(true);
+        col().full().child(el().key("face").size(20.0, 20.0)).maybe(s.asks.then(|| col().key("question").cover().center().modal().child(save)))
+            .maybe((s.menus > 0).then(|| menu(0, "face").child(line))).maybe((s.menus > 1).then(|| menu(1, "line")))
+    }
+    fn ask(s: &mut State, _: &mut Tx) -> bool {
+        s.asks = !s.is_saved;
+        s.is_saved
+    }
+    let mut r = show(State { menus: 2, ..State::default() }, view);
+    r.frame(0.0);
+    assert!(!r.may_close(ask));
+    assert_eq!((r.state.menus, r.focused().as_deref()), (0, Some("save")));
+    r.click("save");
+    assert!(r.state.is_saved && r.may_close(ask));
+    // All of them close when another window gets the keyboard, too.
+    let mut r = show(State { menus: 2, ..State::default() }, view);
+    r.set_active(false);
+    assert_eq!(r.state.menus, 0);
+    let mut r = show(State { menus: 1, is_stuck: true, ..State::default() }, view);
+    assert!(!r.may_close(ask));
+}
+
+#[test]
 fn a_menu_pastes_into_what_had_the_focus() {
     fn view(s: &(TextEdit, bool), _: &Cx) -> El<(TextEdit, bool)> {
         let paste = el().key("paste").size(30.0, 10.0).on_press_tx(|s: &mut (TextEdit, bool), tx: &mut Tx| {
