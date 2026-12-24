@@ -60,6 +60,7 @@ struct Atoms {
     net_name: u32,
     state: u32,
     hidden: u32,
+    old_state: u32,
 }
 
 struct Window {
@@ -87,7 +88,7 @@ struct Window {
     /// The keys that are down, by their numbers, and what each meant when it went down.
     held: Vec<(u8, Key)>,
     layout_event: Option<u8>,
-    /// The window manager says so, as of a window that is minimized.
+    /// The window manager says so, as of a window that is minimized or on another workspace.
     is_hidden: bool,
     is_closed: bool,
 }
@@ -148,6 +149,7 @@ impl Window {
             net_name: connection.atom("_NET_WM_NAME")?,
             state: connection.atom("_NET_WM_STATE")?,
             hidden: connection.atom("_NET_WM_STATE_HIDDEN")?,
+            old_state: connection.atom("WM_STATE")?,
         };
         let keyboard = read_keyboard(&mut connection)?;
         let layout_event = repeat_without_release(&mut connection)?;
@@ -419,9 +421,12 @@ impl Window {
                 self.connection.send_event(root, 0x80000 | 0x100000, &answer);
             }
             PROPERTY if event.long(4) == self.connection.setup.root && event.long(8) == RESOURCE_MANAGER => self.follow_desktop()?,
-            PROPERTY if event.long(4) == self.id && event.long(8) == self.atoms.state => {
+            PROPERTY if event.long(4) == self.id && [self.atoms.state, self.atoms.old_state].contains(&event.long(8)) => {
+                const ICONIC: u32 = 3;
                 let states = numbers(&self.connection.property(self.id, self.atoms.state, ATOM));
-                self.is_hidden = states.contains(&self.atoms.hidden);
+                // GNOME says only with the older one that a window is on another workspace.
+                let old_state = numbers(&self.connection.property(self.id, self.atoms.old_state, 0));
+                self.is_hidden = states.contains(&self.atoms.hidden) || old_state.first() == Some(&ICONIC);
             }
             MAPPING => self.keyboard = read_keyboard(&mut self.connection)?,
             kind if Some(kind) == self.layout_event => self.keyboard = read_keyboard(&mut self.connection)?,

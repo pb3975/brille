@@ -73,6 +73,9 @@ STEPS = [
     # That key is the window manager's, whatever comes with it.
     ("keys with Super", [*FIELD, ["key", "super+e"], ["key", "super+Delete"], ["type", "z"], ["key", "Tab"]],
      [*FIELD_HEADLESS, "type z", "key Tab"]),
+    ("keys while the window is on another workspace", [
+        *FIELD, lambda other: other.iconify(True), ["type", "elsewhere"], ["key", "Tab"], lambda other: other.iconify(False)],
+     [*FIELD_HEADLESS, "type elsewhere", "key Tab"]),
     ("an app that asks for pastes to do harm", [*FIELD, ["key", "ctrl+c"], lambda other: other.ask_for_harm(), ["type", "z"], ["key", "Tab"]],
      [*FIELD_HEADLESS, "type z", "key Tab"]),
 ]
@@ -275,10 +278,9 @@ class Other(threading.Thread):
         # Placed by hand, in front of all.
         self.send(1, 0, struct.pack("<IIhhHHHHIII", self.lid, self.root, 0, 0, 1000, 700, 0, 0, 0, 0x200, 1))
         self.send(8, 0, struct.pack("<I", self.lid))
-        self.start_watch()
+        self.atom("sent")
 
     def uncover(self):
-        self.end_watch()
         self.send(4, 0, struct.pack("<I", self.lid))
         self.atom("sent")
 
@@ -291,19 +293,25 @@ class Other(threading.Thread):
         if states:
             self.start_watch()
 
+    def iconify(self, is_iconic):
+        """The older way to say the same."""
+        if not is_iconic:
+            self.end_watch()
+        for window in gallery():
+            self.change(window, self.atom("WM_STATE"), self.atom("WM_STATE"), 32, struct.pack("<II", 3 if is_iconic else 1, 0))
+        if is_iconic:
+            self.start_watch()
+
     def start_watch(self):
         self.atom("sent")
         time.sleep(0.2)
-        self.written = self.count_written()
+        self.seen = self.shown.read_bytes()
 
     def end_watch(self):
+        # Longer than a caret stays the same.
         time.sleep(0.6)
-        written = self.count_written() - self.written
-        if written > 1000:
-            sys.exit(f"the window sent {written} bytes while nothing of it could be seen")
-
-    def count_written(self):
-        return int(pathlib.Path(f"/proc/{self.app.pid}/io").read_text().split("wchar: ")[1].split()[0])
+        if self.shown.read_bytes() != self.seen:
+            sys.exit("the window drew while the window manager said that nothing of it can be seen")
 
     def ask_for_harm(self):
         """Says that the window itself and the root ask for the clipboard, that the window lost it, and that it is huge."""
@@ -429,7 +437,7 @@ def main():
         # With no window manager, keys go to where the pointer is unless a window has the focus.
         run("xdotool", "windowfocus", "--sync", shown)
         script, failed, other = [], False, Other()
-        other.app = window
+        other.app, other.shown = window, folder / "Xvfb_screen0"
         for name, live, headless in STEPS:
             for step in live:
                 if callable(step):
