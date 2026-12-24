@@ -173,7 +173,8 @@ bazel-bin/counter                              # the proved program
 
 - The first proof takes some minutes and about 10 GB of disk, since it is one of Rattle's library and of Brille too. After that, only what you change is proved again.
 - Only Bazel reads `MODULE.bazel` and `.bazelignore`. The other tools take the nearest folder upward with a `MODULE.bazel` as the root, so they work from any folder of the repository. Without that file, call them from the root.
-- An app can have more crates, each in a folder with a `BUILD.bazel`, and depends on them as `"//folder"`. No two can have the same name.
+- An app can have more crates, each in a folder with a `BUILD.bazel`. One that others use has a `src/lib.rt` instead of `src/main.rt`, and its rule is `rattle_library`, which has no `o3`, as in [the kit's](crates/kit/BUILD.bazel). They depend on it as `"//folder"` if it is named like its folder, and as `"//folder:name"` if not. No two crates can have the same name.
+- Bazel also writes `MODULE.bazel.lock`. Commit it with the other files.
 - Whoever clones your app needs `git clone --recurse-submodules`.
 
 [brille-apps](https://github.com/pb3975/brille-apps) is a repository of this kind.
