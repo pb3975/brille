@@ -1163,8 +1163,10 @@ fn a_menu_closes_when_another_window_gets_the_keyboard() {
     fn view(open: &(bool, bool), _: &Cx) -> El<(bool, bool)> {
         let list = || col().key("list").size(50.0, 20.0).anchored("face", Side::Below, Align::Start, 0.0).modal()
             .on_dismiss(|s: &mut (bool, bool)| s.1 = false);
+        // Offers for what is typed in the dialog, which go with it.
+        let offers = || col().size(50.0, 20.0).anchored("face", Side::Above, Align::Start, 0.0);
         let dialog = |has_list: bool| col().key("dialog").size(90.0, 90.0).absolute(0.0, 0.0).modal().on_dismiss(|s: &mut (bool, bool)| s.0 = false)
-            .child(el().key("face").size(10.0, 10.0)).maybe(has_list.then(list));
+            .child(el().key("face").size(10.0, 10.0)).child(offers()).maybe(has_list.then(list));
         col().full().maybe(open.0.then(|| dialog(open.1)))
     }
     let mut r = show((true, true), view);

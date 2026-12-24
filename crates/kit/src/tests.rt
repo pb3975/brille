@@ -551,6 +551,11 @@ fn a_menu_bar_by_pointer_and_by_keys() {
     r.pointer_down(300.0, 300.0);
     r.pointer_up(300.0, 300.0);
     assert_eq!(r.state.open, None);
+    // Another window gets the keyboard.
+    r.click("menu/1");
+    assert_eq!(r.state.open, Some(1));
+    r.set_active(false);
+    assert_eq!(r.state.open, None);
 }
 
 #[test]

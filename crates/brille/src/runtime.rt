@@ -1138,7 +1138,7 @@ impl<S> Runtime<S> {
     }
 
     /// Says whether the window has the keyboard. When another gets it, an open menu closes, but not a dialog, which waits
-    /// for an answer.
+    /// for an answer. What hangs from another element counts as a menu, and so does what has the role `menubar`.
     pub fn set_active(&mut self, is_active: bool) {
         if is_active == self.core.is_active {
             return;
@@ -1146,8 +1146,8 @@ impl<S> Runtime<S> {
         self.settle();
         self.core.is_active = is_active;
         self.core.touched = self.core.time;
-        let holds_floating = |i: &usize| (*i..self.core.nodes[*i].end).any(|n| self.core.nodes[n].is_floating());
-        if let Some(i) = self.top().filter(|i| !is_active && holds_floating(i)) {
+        let is_menu = |node: &Node| node.is_floating() || node.style.role == "menubar";
+        if let Some(i) = self.top().filter(|i| !is_active && is_menu(&self.core.nodes[*i])) {
             self.dismiss(i);
         }
         self.settle();
