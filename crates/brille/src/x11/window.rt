@@ -56,6 +56,8 @@ const FRAME: f32 = 1.0 / 120.0;
 const TOGETHER: f32 = 1.0;
 /// How long the window manager has for a size that the window asked for, before it asks once more.
 const AGAIN: f32 = 0.4;
+/// How long keys wait for pastes in all, however many of those are among them, in seconds.
+const LONGEST: f32 = 3.0;
 /// How far one notch of the wheel scrolls, in points.
 const NOTCH: f32 = 60.0;
 
@@ -113,6 +115,8 @@ struct Window {
     is_paused: bool,
     /// What waits.
     later: VecDeque<Packet>,
+    /// When the first of them began to wait. It starts anew once all have had their turn, or once a text has come.
+    waits_since: Option<Instant>,
     /// The keys that are down, by their numbers, and what each meant when it went down.
     held: Vec<(u8, Key)>,
     layout_event: Option<u8>,
@@ -251,6 +255,7 @@ impl Window {
             pastes_to: None,
             is_paused: false,
             later: VecDeque::new(),
+            waits_since: None,
             held: Vec::new(),
             layout_event,
             is_hidden: false,
@@ -435,18 +440,29 @@ impl Window {
 
     /// Puts what is on the clipboard in the field that has the focus. If another app has it, that takes a while.
     fn paste<S>(&mut self, runtime: &mut Runtime<S>) {
-        // One that is still on its way has kept the keys waiting for as long as they do, and they don't wait again.
-        let is_late = self.clipboard.is_pasting();
         match self.clipboard.paste(&mut self.connection) {
             Some(text) => runtime.paste(&text),
-            None => (self.pastes_to, self.is_paused) = (runtime.pastes_to(), !is_late),
+            None => {
+                self.pastes_to = runtime.pastes_to();
+                self.waits_since = self.waits_since.or(Some(Instant::now()));
+                self.is_paused = self.patience() > 0.0;
+            }
         }
+    }
+
+    /// The seconds that the keys still wait for a paste.
+    fn patience(&self) -> f32 {
+        let waited = self.waits_since.map_or(0.0, |since| since.elapsed().as_secs_f32());
+        self.clipboard.patience().min(LONGEST - waited)
     }
 
     /// Goes on with what a person did after a paste, once that is there or has taken too long.
     fn end_pause(&mut self) {
         self.is_paused = false;
         let later = std::mem::take(&mut self.later);
+        if later.is_empty() {
+            self.waits_since = None;
+        }
         self.connection.put_back(later);
     }
 
@@ -457,8 +473,10 @@ impl Window {
         if self.clipboard.time_left().is_some_and(|left| left <= 0.0) {
             self.clipboard.give_up(&mut self.connection);
         }
-        let patience = self.clipboard.patience();
-        if self.is_paused && patience <= 0.0 {
+        let patience = self.patience();
+        if !self.is_paused {
+            self.waits_since = None;
+        } else if patience <= 0.0 {
             self.end_pause();
         }
         if self.is_paused { Some(patience) } else { self.clipboard.time_left() }
@@ -583,6 +601,7 @@ impl Window {
                     runtime.paste_to(self.pastes_to, &text);
                 }
                 if self.is_paused && !self.clipboard.is_pasting() {
+                    self.waits_since = None;
                     self.end_pause();
                 }
             }

@@ -71,9 +71,12 @@ STEPS = [
      [*FIELD_HEADLESS, "paste newer", "key Tab"]),
     ("a paste that never comes", [lambda other: other.offer(None), *FIELD, ["key", "--delay", "0", "ctrl+v", "y", "Tab"]],
      [*FIELD_HEADLESS, "type y", "key Tab"]),
-    # However often it is asked for, the keys wait only once.
+    # However often it is asked for, the keys wait three seconds in all.
     ("many pastes that never come", [lambda other: other.offer(None), *FIELD, ["key", "--delay", "0", *["ctrl+v"] * 20, "z", "Tab"]],
      [*FIELD_HEADLESS, "type z", "key Tab"]),
+    ("a second paste before the first has come", [
+        lambda other: other.offer({"UTF8_STRING": b"both"}, busy=1.4), *FIELD, ["key", "--delay", "0", "ctrl+v", "ctrl+v", "y", "Tab"]],
+     [*FIELD_HEADLESS, "paste both", "type y", "key Tab"]),
     # The keys don't wait that long, and the text still gets to the field that it was meant for.
     ("a paste that comes late", [lambda other: other.offer({"UTF8_STRING": b"late"}, wait=1.1), *FIELD, ["key", "--delay", "0", "ctrl+v", "y", "Tab"]],
      [*FIELD_HEADLESS, "type y", "paste late", "key Tab"]),
@@ -228,10 +231,11 @@ class Other(threading.Thread):
     def change(self, window, name, kind, size, data):
         self.send(18, 0, struct.pack("<IIIBxxxI", window, name, kind, size, len(data) * 8 // size) + data)
 
-    def offer(self, texts, tells=True, wait=0.0):
-        """Has the clipboard from now on, with these texts by their kinds. With None it never answers."""
+    def offer(self, texts, tells=True, wait=0.0, busy=0.0):
+        """Has the clipboard from now on, with these texts by their kinds. With None it never answers. It waits before each
+        answer, and is busy before the first."""
         app = Other()
-        app.texts, app.tells, app.wait = texts, tells, wait
+        app.texts, app.tells, app.wait, app.busy = texts, tells, wait, busy
         app.send(22, 0, struct.pack("<III", app.window, app.atom("CLIPBOARD"), 0))
         # An answer to a last question shows that the server has read all of it.
         app.atom("sent")
@@ -244,7 +248,8 @@ class Other(threading.Thread):
                 continue
             texts = {self.atom(name): text for name, text in self.texts.items()}
             text = texts.get(kind)
-            time.sleep(self.wait)
+            time.sleep(self.busy + self.wait)
+            self.busy = 0
             if kind == self.atom("TARGETS") and self.tells:
                 self.change(window, name, 4, 32, struct.pack(f"<{len(texts)}I", *texts))
             elif text is None:
@@ -470,7 +475,7 @@ def serve(folder, size):
 
 def same(name, folder, want):
     """Whether the window comes to look like this."""
-    for _ in range(60):
+    for _ in range(100):
         got = screen(folder / "Xvfb_screen0", len(want[0]) // 3, len(want))
         if got == want:
             break
