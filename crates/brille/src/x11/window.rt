@@ -33,6 +33,7 @@ const FOCUS_IN: u8 = 9;
 const FOCUS_OUT: u8 = 10;
 const EXPOSE: u8 = 12;
 const VISIBILITY: u8 = 15;
+const DESTROY: u8 = 17;
 const UNMAP: u8 = 18;
 const CONFIGURE: u8 = 22;
 const PROPERTY: u8 = 28;
@@ -543,6 +544,7 @@ impl Window {
                 runtime.release_button();
                 runtime.pointer_leave();
             }
+            DESTROY => return Err(String::from("another app destroyed the window")),
             // One that another app sent has nothing new if it is a window manager's, and is wrong otherwise.
             CONFIGURE if !event.is_sent() => {
                 self.take_size(((event.short(20) as u32).clamp(1, LARGEST), (event.short(22) as u32).clamp(1, LARGEST)));

@@ -513,8 +513,11 @@ def main():
         print(f"{'ok     ' if is_ours else 'FAILED '} the desktop's pointer")
         other.change(other.root, other.atom("RESOURCE_MANAGER"), 31, 8, b"")
         failed |= not has_size("the size after another scale", shown, "488x560")
-        other.close()
-        status |= window.wait(5)
+        # Not the way in which a window manager closes one, which asks the app.
+        run("xdotool", "windowclose", shown)
+        is_gone = window.wait(5) == 1
+        failed |= not is_gone
+        print(f"{'ok     ' if is_gone else 'FAILED '} a window that another app destroys")
         sys.exit(1 if failed or status else 0)
     finally:
         if window and window.poll() is None:
