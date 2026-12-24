@@ -156,6 +156,8 @@ impl Request {
 /// What the server said of itself when the connection was made.
 pub struct Setup {
     pub root: u32,
+    /// The root of the first screen, where the desktop's settings for all of them are.
+    pub first_root: u32,
     pub visual: u32,
     /// The size of the screen, or of all of them together, in pixels.
     pub width: u16,
@@ -182,11 +184,11 @@ pub struct Connection {
     pub is_seen: bool,
 }
 
-/// The host and the number of a display, from a name such as `:0` or `there:10.0`.
-fn read_name(name: &str) -> Option<(String, u16)> {
+/// The host and the number of a display, and that of its screen, from a name such as `:0` or `there:10.0`.
+fn read_name(name: &str) -> Option<(String, u16, u8)> {
     let (host, rest) = name.rsplit_once(':')?;
-    let number = rest.split('.').next()?.parse::<u16>().ok()?;
-    Some((host.to_string(), number))
+    let (number, screen) = rest.split_once('.').unwrap_or((rest, "0"));
+    Some((host.to_string(), number.parse::<u16>().ok()?, screen.parse::<u8>().ok()?))
 }
 
 /// What this computer is called on its network.
@@ -236,7 +238,7 @@ impl Connection {
     /// Opens the display that `DISPLAY` names.
     pub fn open() -> Result<Connection, String> {
         let name = env::var("DISPLAY").map_err(|_| "DISPLAY isn't set, so there is no X11 or XWayland display".to_string())?;
-        let (host, number) = read_name(&name).ok_or(format!("DISPLAY is {name}, which isn't like :0"))?;
+        let (host, number, screen) = read_name(&name).ok_or(format!("DISPLAY is {name}, which isn't like :0"))?;
         let mut stream = if host.is_empty() || host == "unix" {
             let path = format!("/tmp/.X11-unix/X{number}");
             Stream::Local(UnixStream::connect(&path).map_err(|e| format!("can't connect to {path}: {e}"))?)
@@ -266,7 +268,7 @@ impl Connection {
             return Err(format!("the display refused: {}", reason.trim()));
         }
         head.bytes.clear();
-        let setup = read_setup(&body)?;
+        let setup = read_setup(&body, screen)?;
         let mut connection = Connection {
             stream,
             outgoing: Vec::new(),
@@ -529,7 +531,7 @@ impl Connection {
 impl Connection {
     /// One to nobody, for requests of up to this many bytes.
     pub fn to_nobody(longest: usize) -> Connection {
-        let setup = Setup { root: 1, visual: 0, width: 0, height: 0, first_key: 8, last_key: 8, longest };
+        let setup = Setup { root: 1, first_root: 1, visual: 0, width: 0, height: 0, first_key: 8, last_key: 8, longest };
         let stream = Stream::Local(UnixStream::pair().unwrap().0);
         let (outgoing, incoming, waiting) = (Vec::new(), Vec::new(), VecDeque::new());
         Connection { stream, outgoing, incoming, waiting, next_id: 100, sent: 0, setup, fences: 0, is_seen: false }
@@ -560,8 +562,8 @@ fn read_exactly(stream: &mut Stream, count: usize) -> Result<Vec<u8>, String> {
     Ok(bytes)
 }
 
-/// Finds a way to show 24-bit colors with 8 bits for each, which every display of today has.
-fn read_setup(body: &Packet) -> Result<Setup, String> {
+/// Finds a way to show 24-bit colors with 8 bits for each on this screen, which every display of today has.
+fn read_setup(body: &Packet, number: u8) -> Result<Setup, String> {
     let vendor = (body.short(16) as usize + 3) / 4 * 4;
     let formats = body.byte(21) as usize;
     let is_little_endian = body.byte(22) == 0;
@@ -574,7 +576,19 @@ fn read_setup(body: &Packet) -> Result<Setup, String> {
         return Err("the display doesn't take pixels of 32 little-endian bits".to_string());
     }
 
-    let screen = 32 + vendor + formats * 8;
+    if number >= body.byte(20) {
+        return Err(format!("the display has no screen {number}"));
+    }
+    let first = 32 + vendor + formats * 8;
+    let mut screen = first;
+    for _ in 0..number {
+        // Each screen ends with its depths, and each of those with its visuals.
+        let mut at = screen + 40;
+        for _ in 0..body.byte(screen + 39) {
+            at += 8 + body.short(at + 2) as usize * 24;
+        }
+        screen = at;
+    }
     let mut at = screen + 40;
     for _ in 0..body.byte(screen + 39) {
         let depth = body.byte(at);
@@ -586,6 +600,7 @@ fn read_setup(body: &Packet) -> Result<Setup, String> {
             if depth == 24 && is_direct && body.long(visual + 8) == 0xff0000 && body.long(visual + 16) == 0xff {
                 return Ok(Setup {
                     root: body.long(screen),
+                    first_root: body.long(first),
                     visual: body.long(visual),
                     width: body.short(screen + 20),
                     height: body.short(screen + 22),
@@ -607,10 +622,32 @@ mod tests {
 
     #[test]
     fn display_names() {
-        assert_eq!(read_name(":0"), Some(("".to_string(), 0)));
-        assert_eq!(read_name("localhost:10.0"), Some(("localhost".to_string(), 10)));
+        assert_eq!(read_name(":0"), Some(("".to_string(), 0, 0)));
+        assert_eq!(read_name("localhost:10.1"), Some(("localhost".to_string(), 10, 1)));
         assert_eq!(read_name("here"), None);
         assert_eq!(read_name(":x"), None);
+        assert_eq!(read_name(":0.x"), None);
+    }
+
+    #[test]
+    fn a_display_can_have_several_screens() {
+        // Two of them, one kind of pixels, and no name.
+        let mut bytes = vec![0; 32];
+        bytes[20..22].copy_from_slice(&[2, 1]);
+        bytes.extend_from_slice(&[24, 32, 32, 0, 0, 0, 0, 0]);
+        for (root, depths) in [(5, 2), (6, 1)] {
+            let mut screen = vec![0; 40];
+            screen[0] = root;
+            screen[39] = depths;
+            for _ in 0..depths {
+                screen.extend_from_slice(&[24, 0, 1, 0, 0, 0, 0, 0]);
+                screen.extend_from_slice(&longs(&[70, 4, 0xff0000, 0xff00, 0xff, 0]));
+            }
+            bytes.extend_from_slice(&screen);
+        }
+        let body = Packet { bytes };
+        assert_eq!([0, 1].map(|number| read_setup(&body, number).map(|setup| (setup.first_root, setup.root)).ok()), [Some((5, 5)), Some((5, 6))]);
+        assert!(read_setup(&body, 2).is_err());
     }
 
     #[test]

@@ -218,7 +218,7 @@ impl Window {
                 .long(colormap),
         );
         // To hear when the desktop's settings change.
-        connection.send(Request::new(CHANGE_WINDOW, 0).long(root).long(0x800).long(0x400000));
+        connection.send(Request::new(CHANGE_WINDOW, 0).long(connection.setup.first_root).long(0x800).long(0x400000));
         // No events about copies, since the pixmap has all that is copied.
         connection.send(Request::new(CREATE_CONTEXT, 0).long(context).long(id).long(0x10000).long(0));
         let cursors = Cursors::new(&mut connection, scale);
@@ -574,7 +574,7 @@ impl Window {
                 answer.extend_from_slice(event.bytes.get(8..32).unwrap_or(&[]));
                 self.tell_manager(&answer);
             }
-            PROPERTY if event.long(4) == self.connection.setup.root && event.long(8) == RESOURCE_MANAGER => self.follow_desktop()?,
+            PROPERTY if event.long(4) == self.connection.setup.first_root && event.long(8) == RESOURCE_MANAGER => self.follow_desktop()?,
             PROPERTY if event.long(4) == self.id && [self.atoms.state, self.atoms.old_state].contains(&event.long(8)) => self.read_state()?,
             MAPPING => self.keyboard = read_keyboard(&mut self.connection)?,
             kind if Some(kind) == self.layout_event => self.keyboard = read_keyboard(&mut self.connection)?,

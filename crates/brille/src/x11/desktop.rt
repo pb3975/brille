@@ -32,7 +32,7 @@ pub fn read_scale(connection: &mut Connection) -> f32 {
 
 /// One of the desktop's settings.
 pub fn setting(connection: &mut Connection, name: &str) -> Option<String> {
-    let bytes = connection.property(connection.setup.root, RESOURCE_MANAGER, STRING);
+    let bytes = connection.property(connection.setup.first_root, RESOURCE_MANAGER, STRING);
     let text = String::from_utf8_lossy(&bytes).to_string();
     text.lines().find_map(|line| Some(line.strip_prefix(name)?.strip_prefix(':')?.trim().to_string()))
 }
