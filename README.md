@@ -75,13 +75,40 @@ These were made to find out what Brille can't do, and most of what they lacked i
 
 ## Setting up
 
-You need x86-64 Linux with AVX2, 16 GiB of memory, about 10 GB of disk, network access, Bash, gcc, GNU coreutils, and [Bazel](https://bazel.build) or Bazelisk. Building Rattle's compiler, which is done once, also needs [rustup](https://rustup.rs) and 32 GiB of memory.
+Everything here is for x86-64 Linux and a processor with AVX2, which Intel's Core have since 2013 and all of AMD's Ryzen do. Without it, the programs end with "Illegal instruction".
 
-1. Put a copy of Rattle in `.toolchain/rattle-src`, and [build its compiler](https://github.com/anthropics/rattle/blob/main/rattle/README.md#building-from-source), which makes `.toolchain/rattle-src/rattle/build/rattle`. Rattle's own estimate is four to six hours on 12 cores. If you have that compiler already, copy it there instead. Brille was made with Rattle at commit `3237c14`.
+**To try it**, download the gallery, the monitor and the six apps. They are proved, and each is one file that needs no other:
+
+```sh
+curl -LO https://github.com/pb3975/brille/releases/download/v0.1.0/brille-0.1.0-x86_64-linux.tar.gz
+tar -xzf brille-0.1.0-x86_64-linux.tar.gz
+brille-0.1.0-x86_64-linux/gallery
+```
+
+**To build with it**, get the source and a compiler that is ready to use. That takes Bash, git, curl, zstd and a download of 44 MB:
+
+```sh
+git clone https://github.com/pb3975/brille.git && cd brille
+tools/get-rattle.sh
+tools/build.sh examples/gallery && build/dev/gallery
+```
+
+**To prove it too**, get what that needs, 0.5 GB more, and start Bazel. It also takes gcc:
+
+```sh
+tools/get-rattle.sh --proofs
+tools/bazel.sh test //...
+```
+
+On 4 threads of a Ryzen 9 9955HX that took 24 minutes, and it fits into 16 GB of memory. It takes 26 GB of disk in all. `//apps/adder/...` instead of `//...` proves one app and what is below it, which is much less. `tools/bazel.sh clean --expunge` gives most of the disk back.
+
+Rattle has no official builds, so the compiler is one that we made from its commit `3237c14`, unmodified. Anthropic neither made nor checked it. The script refuses a file whose SHA-256 isn't the one that it names. It also has Bazel take the proofs of Rattle's standard library as checked, since we checked them for that commit. `tools/bazel.sh test --define checked=off //...` checks these too. That took 46 minutes, while the computer was busy with other work.
+
+**To trust none of that**, make the compiler yourself, once. This needs [rustup](https://rustup.rs) and 32 GB of memory:
+
+1. Clone [Rattle](https://github.com/anthropics/rattle) into `.toolchain/rattle-src`, at commit `3237c14`, and [build its compiler](https://github.com/anthropics/rattle/blob/main/rattle/README.md#building-from-source), which makes `.toolchain/rattle-src/rattle/build/rattle`. Rattle's own estimate is four to six hours on 12 cores. If your system's coreutils aren't GNU's, as on recent Ubuntu, put GNU's first in the `PATH`.
 2. Link it to where the scripts look: `mkdir -p .toolchain/bin && ln -s ../rattle-src/rattle/build/rattle .toolchain/bin/rattle`
-3. Run `tools/library.sh`, which builds Rattle's standard library, with no proofs. It took under 3 minutes on 32 cores.
-
-If your system's coreutils aren't GNU's, as on recent Ubuntu, put links to GNU's in `.toolchain/gnubin`. `tools/bazel.sh` uses them.
+3. Run `tools/library.sh`, which builds Rattle's standard library, with no proofs. It took under 3 minutes on 32 cores. This and the proofs need [Bazelisk](https://bazel.build/install/bazelisk), installed as `bazel`.
 
 ## Building
 
@@ -91,7 +118,7 @@ If your system's coreutils aren't GNU's, as on recent Ubuntu, put links to GNU's
 | `tools/build.sh --o3 examples/gallery` | The same, optimized, in `build/o3` |
 | `tools/test.sh` | Runs the tests, with no proofs |
 | `tools/window_test.py` | Uses `build/dev/gallery` in a real X11 window, and compares every pixel with a headless run. Build that first. Needs Xvfb and xdotool |
-| `tools/bazel.sh test //...` | Proves everything, Rattle's standard library too, then builds it and runs the tests |
+| `tools/bazel.sh test //...` | Proves everything, then builds it and runs the tests. `//apps/adder/...` is one app and what is below it |
 
 Run them from the root of the clone. Use the first while you work, and the last for what you ship. A proved program is at `bazel-bin/examples/gallery/gallery`. Give your own app's rule `o3 = True`, as the examples have, since painting takes twice as long without it.
 
@@ -178,7 +205,7 @@ Usually far less is redrawn, since only the areas that changed are. An app where
 
 ## Problems
 
-If something is wrong, please [open an issue](https://github.com/pb3975/brille/issues). A `--script` that shows it helps most, or what `--tree` prints. If it is about the window itself, say which desktop you use and at which scale.
+If something is wrong, please [open an issue](https://github.com/pb3975/brille/issues), or see [SECURITY.md](SECURITY.md) for a hole. A `--script` that shows it helps most, or what `--tree` prints. If it is about the window itself, say which desktop you use and at which scale.
 
 ## License
 
