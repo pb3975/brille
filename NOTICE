@@ -9,7 +9,7 @@ Inter, Copyright (c) 2016 The Inter Project Authors (https://github.com/rsms/int
 JetBrains Mono, Copyright 2020 The JetBrains Mono Project Authors (https://github.com/JetBrains/JetBrainsMono)
 
 Brille turns outlines into pixels in crates/paint/src/outline.rt, which follows raster.rs of font-rs, under the Apache
-License 2.0. It was changed, and says how:
+License 2.0. It was changed, and says how. The main author of font-rs is Raph Levien:
 font-rs, Copyright 2015 Google Inc. All rights reserved. (https://github.com/raphlinus/font-rs)
 
 Brille reads Huffman codes in crates/paint/src/flate.rt, which follows puff.c. It is an altered version, and not the
