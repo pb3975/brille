@@ -30,16 +30,30 @@ done
 # Every crate below one, dependencies first, as the compiler takes them.
 declare -A named made
 visit() {
-  [ -e "$1/BUILD.bazel" ] || stop "there is no $1/BUILD.bazel in $PWD"
-  local dep name names=core,std
+  local dep label name names=core,std
   name=$(crate_name "$1")
   [ -n "$name" ] || stop "$1/BUILD.bazel has no line with only a name, such as: name = \"hello\","
   [ "${named[$name]:-$1}" = "$1" ] || same_name "$1" "${named[$name]}"
   [ -z "${named[$name]:-}" ] || return 0
   named[$name]=$1
-  for dep in $(crate_deps "$1"); do visit "$dep"; names+=,$(crate_name "$dep"); done
+  for label in $(crate_labels "$1"); do
+    dep=$(label_folder "$1" "$label")
+    [ -e "$dep/BUILD.bazel" ] || stop "$1/BUILD.bazel needs \"$label\", but there is no $dep/BUILD.bazel"
+    visit "$dep"
+    check_label "$1" "$label" "$dep"
+    names+=,$(crate_name "$dep")
+  done
   folders+=("$1")
   crates+=("$name=$(crate_root "$1"),$names")
+}
+
+# check_label CRATE LABEL FOLDER: stops where Bazel would. Without a colon, a label means the crate named like its folder.
+check_label() {
+  local name folder=${2%%:*} label
+  name=$(crate_name "$3")
+  if [ "${folder##*/}" = "$name" ]; then label=$folder; else label=$folder:$name; fi
+  [ "$2" = "$label" ] || [ "$2" = "$folder:$name" ] || stop "$1/BUILD.bazel needs \"$2\", but the crate there is \"$label\""
+  ! is_program "$3" || stop "$1/BUILD.bazel needs \"$2\", but that is a rattle_binary. A crate for others is a rattle_library"
 }
 same_name() { stop "$1 and $2 are both crates named $(crate_name "$1"), so rename one"; }
 
@@ -81,6 +95,7 @@ one_crate() {
 for crate; do
   crate=$(no_option "$(realpath -m --relative-to=. -- "$crate")") crates=() folders=() named=()
   for name in "${library[@]}" ${tests:+harness}; do named[$name]="one of Rattle's"; done
+  [ -e "$crate/BUILD.bazel" ] || stop "there is no $crate/BUILD.bazel in $PWD"
   visit "$crate"
   name=$(crate_name "$crate")
   [ "${made[$name]:-$crate}" = "$crate" ] || same_name "$crate" "${made[$name]}"

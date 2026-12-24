@@ -27,12 +27,18 @@ no_option() { if [[ $1 == -* ]]; then echo "./$1"; else echo "$1"; fi; }
 crate_name() { sed -nE 's/^ *name = "([^"]*)",?$/\1/p' "$1/BUILD.bazel" | head -1; }
 crate_root() { if [ -e "$1/src/lib.rt" ]; then echo "$1/src/lib.rt"; else echo "$1/src/main.rt"; fi; }
 
-# The folders of what a crate depends on. `//x` is in the crate's own repository, and `@brille//x` in Brille.
-crate_deps() {
-  local label own=
-  [[ -z $brille || $1/ != "$brille"* ]] || own=$brille
-  sed -nE 's|^ *"((@brille)?//[^":]*)(:[^"]*)?",?$|\1|p' "$1/BUILD.bazel" | while read -r label; do
-    if [[ $label == @* ]]; then label=$brille${label#*//}; else label=$own${label#*//}; fi
-    no_option "${label:-.}"
-  done
+# Whether a crate's first rule makes a program, which no other crate can use.
+is_program() { [[ $(grep -m 1 -E '^rattle_(binary|library)\(' "$1/BUILD.bazel") == rattle_binary* ]]; }
+
+# The labels of what a crate depends on, as its BUILD.bazel has them.
+crate_labels() { sed -nE 's|^ *"((@brille)?//[^"]*)",?$|\1|p' "$1/BUILD.bazel"; }
+
+# label_folder CRATE LABEL: the folder. `//x` is in the crate's own repository, and `@brille//x` in Brille.
+label_folder() {
+  local folder=${2#*//}
+  folder=${folder%%:*}
+  if [[ $2 == @* || ( -n $brille && $1/ == "$brille"* ) ]]; then folder=$brille$folder; fi
+  no_option "${folder:-.}"
 }
+
+crate_deps() { local label; crate_labels "$1" | while read -r label; do label_folder "$1" "$label"; done; }
