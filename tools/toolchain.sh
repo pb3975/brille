@@ -1,3 +1,4 @@
+# shellcheck shell=bash disable=SC2034
 # Where the compiler and the standard library are. Every script here sources this.
 #
 # RATTLE is the compiler, and RATTLE_LIBRARY a folder with what `bazel build` makes of each library crate, such as

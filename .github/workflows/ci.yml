@@ -1,0 +1,95 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+# While the repository is private, its variable CI_RUNS_ON sends the jobs to our own runners. A public repository has to
+# use GitHub's: delete the variable then. The token is only needed while it is private, too.
+jobs:
+  test:
+    name: Build and test
+    runs-on: ${{ fromJSON(vars.CI_RUNS_ON || '"ubuntu-26.04"') }}
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Install Xvfb and xdotool, for the test in a real window
+        run: sudo apt-get update -qq && sudo apt-get install -y -qq --no-install-recommends xvfb xdotool shellcheck zstd > /dev/null
+      - name: Check the scripts
+        run: |
+          # Lists of files and options are meant to split.
+          shellcheck -x -S warning -e SC1007,SC2046,SC2207 tools/*.sh
+          python3 -m py_compile $(git ls-files '*.py')
+      - name: Get Rattle
+        run: tools/get-rattle.sh
+        env:
+          GH_TOKEN: ${{ github.event.repository.private && github.token || '' }}
+      # The largest gets the fastest code here, and all of them do in the job below.
+      - name: Build everything
+        run: |
+          tools/build.sh $(git ls-files 'examples/*BUILD.bazel' 'apps/*BUILD.bazel' 'bench/*BUILD.bazel' | xargs dirname | grep -v office)
+          tools/build.sh --o3 apps/folio
+      - name: Test
+        run: tools/test.sh
+      - name: Test in a real window
+        run: tools/window_test.py
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: failure()
+        with:
+          name: window-test
+          path: build/window-test
+          if-no-files-found: ignore
+
+  # Proves all of Brille, each app in a job of its own, since all at once take 26 GB of disk. A new app needs a line here.
+  # The proofs of Rattle's own library were checked once, when we packed the toolchain.
+  proofs:
+    name: Prove ${{ matrix.part }}
+    runs-on: ${{ fromJSON(vars.CI_RUNS_ON || '"ubuntu-26.04"') }}
+    timeout-minutes: 90
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { part: all but the apps, targets: "-- //... -//apps/..." }
+          - { part: Adder, targets: //apps/adder/... }
+          - { part: Folio, targets: //apps/folio/... //apps/office/... }
+          - { part: Helix, targets: //apps/helix/... }
+          - { part: Iris, targets: //apps/iris/... }
+          - { part: Sidewinder, targets: //apps/sidewinder/... }
+          - { part: Tally, targets: //apps/tally/... }
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Get Rattle, its source and its library's checked proofs
+        run: |
+          command -v zstd || { sudo apt-get update -qq && sudo apt-get install -y -qq --no-install-recommends zstd > /dev/null; }
+          tools/get-rattle.sh --proofs
+        env:
+          GH_TOKEN: ${{ github.event.repository.private && github.token || '' }}
+      # The largest proof takes 9 GB of memory if it is there, and Tally's job 17 GB of disk. GitHub's runners have 16 GB
+      # of memory and promise 14 of disk, but hold much that nobody here needs. Ours have 5 GB of memory.
+      - name: Make room in memory and on the disk if there is little
+        run: |
+          [ "$(df --output=avail -BG . | tail -1 | tr -dc 0-9)" -ge 25 ] || sudo rm -rf /usr/local/lib/android /usr/share/dotnet
+          if [ "$(awk '/^MemTotal/ { print $2 }' /proc/meminfo)" -lt 12000000 ]; then
+            sudo fallocate -l 5G "$RUNNER_TEMP/swap" && sudo chmod 600 "$RUNNER_TEMP/swap"
+            sudo mkswap "$RUNNER_TEMP/swap" && sudo swapon "$RUNNER_TEMP/swap"
+          fi
+          free -m && df -h .
+      - name: Prove
+        run: tools/bazel.sh test --curses=no --show_progress_rate_limit=30 ${{ matrix.targets }}
+      - name: Show the disk
+        if: always()
+        run: df -h .
