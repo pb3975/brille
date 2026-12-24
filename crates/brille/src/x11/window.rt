@@ -49,6 +49,8 @@ const WM_CLASS: u32 = 67;
 
 /// The time between frames while something moves, in seconds.
 const FRAME: f32 = 1.0 / 120.0;
+/// Changes of the window's size that follow each other within this many seconds are taken as one.
+const TOGETHER: f32 = 1.0;
 /// How far one notch of the wheel scrolls, in points.
 const NOTCH: f32 = 60.0;
 
@@ -82,6 +84,9 @@ struct Window {
     /// In pixels.
     width: u32,
     height: u32,
+    /// What these were before the last change, and when the size last changed.
+    before: (u32, u32),
+    resized: Instant,
     clipboard: Clipboard,
     /// What a person did while a paste waited for another app. The keys pressed after a paste have to act after it.
     later: VecDeque<Packet>,
@@ -201,6 +206,8 @@ impl Window {
             least,
             width,
             height,
+            before: (width, height),
+            resized: Instant::now(),
             clipboard,
             later: VecDeque::new(),
             held: Vec::new(),
@@ -249,9 +256,13 @@ impl Window {
         if scale == self.scale {
             return Ok(());
         }
-        let size = (self.width as f32 / self.scale, self.height as f32 / self.scale);
+        // GNOME and KDE have already made the window larger by themselves, just before they tell the scale.
+        let is_resized = self.resized.elapsed().as_secs_f32() < TOGETHER;
+        let (width, height) = if is_resized { self.before } else { (self.width, self.height) };
+        let size = (width as f32 / self.scale, height as f32 / self.scale);
         self.scale = scale;
         let (width, height) = fit(&mut self.connection, size, self.least, scale)?;
+        (self.before, self.resized) = ((width, height), Instant::now());
         self.set_hints(width, height);
         self.connection.send(Request::new(CONFIGURE_WINDOW, 0).long(self.id).short(4 | 8).short(0).long(width).long(height));
         Ok(())
@@ -407,8 +418,14 @@ impl Window {
             }
             // One that another app sent has nothing new if it is a window manager's, and is wrong otherwise.
             CONFIGURE if !event.is_sent() => {
-                self.width = (event.short(20) as u32).clamp(1, LARGEST);
-                self.height = (event.short(22) as u32).clamp(1, LARGEST);
+                let size = ((event.short(20) as u32).clamp(1, LARGEST), (event.short(22) as u32).clamp(1, LARGEST));
+                if size != (self.width, self.height) {
+                    if self.resized.elapsed().as_secs_f32() > TOGETHER {
+                        self.before = (self.width, self.height);
+                    }
+                    self.resized = Instant::now();
+                    (self.width, self.height) = size;
+                }
             }
             CLIENT_MESSAGE if event.long(8) == self.atoms.protocols && event.long(12) == self.atoms.delete => {
                 self.is_closed = true;

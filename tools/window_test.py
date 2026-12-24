@@ -366,6 +366,13 @@ class Other(threading.Thread):
         numbers = struct.pack("<5I", self.atom(name), *numbers, *[0] * (4 - len(numbers)))
         self.send(25, 0, struct.pack("<II", window, 0) + struct.pack("<BBHII", 33, 32, 0, window, self.atom("WM_PROTOCOLS")) + numbers)
 
+    def enlarge(self):
+        """Gives the desktop a scale of 1.25, for which it resizes the window itself first, as some do."""
+        for window in gallery():
+            self.send(12, 0, struct.pack("<IHxxII", window, 4 | 8, 950, 775))
+        self.change(self.root, self.atom("RESOURCE_MANAGER"), 31, 8, b"Xft.dpi:\t120\n")
+        self.atom("sent")
+
     def close(self):
         """Asks the window to close."""
         for window in gallery():
@@ -387,6 +394,17 @@ def write_theme(folder):
 
 def gallery():
     return [int(window) for window in run("xdotool", "search", "--name", "Gallery").split()]
+
+
+def has_size(name, window, size):
+    """Whether the window comes to have this size."""
+    for _ in range(60):
+        got = run("xdotool", "getwindowgeometry", window).split()[-1]
+        if got == size:
+            break
+        time.sleep(0.05)
+    print(f"ok      {name}" if got == size else f"FAILED  {name}: it is {got}, and not {size}")
+    return got == size
 
 
 def serve(folder, size):
@@ -459,14 +477,21 @@ def main():
         status = window.wait(5)
         print("ok      closing" if status == 0 else f"FAILED  closing: status {status}")
 
-        other.divide()
         write_theme(folder)
         extra = {"DISPLAY": DISPLAY, "BRILLE_SCALE": "", "XCURSOR_PATH": str(folder)}
-        window = subprocess.Popen([program], env={k: v for k, v in os.environ.items() if not k.startswith("XCURSOR")} | extra)
+        env = {k: v for k, v in os.environ.items() if not k.startswith("XCURSOR")} | extra
+        window = subprocess.Popen([program], env=env)
         shown = run("xdotool", "search", "--sync", "--onlyvisible", "--name", "Gallery").split()[0]
-        size = run("xdotool", "getwindowgeometry", shown).split()[-1]
-        failed |= size != "492x560"
-        print("ok      a window on a small monitor" if size == "492x560" else f"FAILED  a window on a small monitor is {size}")
+        other.enlarge()
+        failed |= not has_size("a desktop that resizes windows for its scale", shown, "950x650")
+        other.close()
+        status |= window.wait(5)
+
+        other.change(other.root, other.atom("RESOURCE_MANAGER"), 31, 8, b"")
+        other.divide()
+        window = subprocess.Popen([program], env=env)
+        shown = run("xdotool", "search", "--sync", "--onlyvisible", "--name", "Gallery").split()[0]
+        failed |= not has_size("a window on a small monitor", shown, "492x560")
         # At a scale of 1.5 it can't get smaller than this.
         settings = b"Xcursor.size:\t21\nXcursor.theme:\ttest\nXft.dpi:\t144\n"
         other.change(other.root, other.atom("RESOURCE_MANAGER"), 31, 8, settings)
