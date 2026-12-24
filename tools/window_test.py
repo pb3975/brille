@@ -86,15 +86,15 @@ def run(name, *arguments, check=True):
     return done.stdout.strip()
 
 
-def screen(path):
+def screen(path, width=WIDTH, height=HEIGHT):
     """The window's pixels, as rows of RGB bytes, from Xvfb's framebuffer."""
     data = path.read_bytes()
     head = struct.unpack(">25I", data[:100])
     start, stride = head[0] + head[19] * 12, head[12]
     rows = []
-    for y in range(HEIGHT):
-        row = data[start + y * stride:start + y * stride + WIDTH * 4]
-        rgb = bytearray(WIDTH * 3)
+    for y in range(height):
+        row = data[start + y * stride:start + y * stride + width * 4]
+        rgb = bytearray(width * 3)
         rgb[0::3], rgb[1::3], rgb[2::3] = row[2::4], row[1::4], row[0::4]
         rows.append(bytes(rgb))
     return rows
@@ -136,7 +136,7 @@ def save(path, rows):
     """Writes rows of RGB bytes as a PNG."""
     def chunk(kind, data):
         return struct.pack(">I", len(data)) + kind + data + struct.pack(">I", zlib.crc32(kind + data))
-    head = struct.pack(">IIBBBBB", WIDTH, HEIGHT, 8, 2, 0, 0, 0)
+    head = struct.pack(">IIBBBBB", len(rows[0]) // 3, len(rows), 8, 2, 0, 0, 0)
     body = zlib.compress(b"".join(b"\0" + row for row in rows))
     path.write_bytes(b"\x89PNG\r\n\x1a\n" + chunk(b"IHDR", head) + chunk(b"IDAT", body) + chunk(b"IEND", b""))
 
@@ -312,6 +312,23 @@ def serve(folder, size):
     return server
 
 
+def same(name, folder, want):
+    """Whether the window comes to look like this."""
+    for _ in range(60):
+        got = screen(folder / "Xvfb_screen0", len(want[0]) // 3, len(want))
+        if got == want:
+            break
+        time.sleep(0.05)
+    wrong = [y for y in range(len(want)) if got[y] != want[y]]
+    if wrong:
+        out = HOME / "build/window-test"
+        out.mkdir(parents=True, exist_ok=True)
+        save(out / f"{name}, window.png", got)
+        save(out / f"{name}, headless.png", want)
+    print(f"{'ok     ' if not wrong else 'FAILED '} {name}" + (f": rows {wrong[0]} to {wrong[-1]} differ" if wrong else ""))
+    return not wrong
+
+
 def main():
     program = str(HOME / (sys.argv[1] if len(sys.argv) > 1 else "build/dev/gallery"))
     if not os.path.exists(program):
@@ -338,32 +355,25 @@ def main():
             (folder / "steps").write_text("\n".join(script))
             subprocess.run([program, "--script", str(folder / "steps"), "--snap", str(folder / "want.png")], check=True)
             want = picture(folder / "want.png")
-            for _ in range(60):
-                got = screen(folder / "Xvfb_screen0")
-                if got == want:
-                    break
-                time.sleep(0.05)
-            wrong = [y for y in range(HEIGHT) if got[y] != want[y]]
-            if wrong:
-                failed = True
-                out = HOME / "build/window-test"
-                out.mkdir(parents=True, exist_ok=True)
-                save(out / f"{name}, window.png", got)
-                save(out / f"{name}, headless.png", want)
-            print(f"{'ok     ' if not wrong else 'FAILED '} {name}" + (f": rows {wrong[0]} to {wrong[-1]} differ" if wrong else ""))
+            failed |= not same(name, folder, want)
         other.close()
         status = window.wait(5)
         print("ok      closing" if status == 0 else f"FAILED  closing: status {status}")
 
         other.divide()
-        window = subprocess.Popen([program], env=os.environ | {"DISPLAY": DISPLAY, "BRILLE_SCALE": "1"})
+        window = subprocess.Popen([program], env=os.environ | {"DISPLAY": DISPLAY, "BRILLE_SCALE": ""})
         shown = run("xdotool", "search", "--sync", "--onlyvisible", "--name", "Gallery").split()[0]
         size = run("xdotool", "getwindowgeometry", shown).split()[-1]
-        fits = size == "492x560"
-        print("ok      a window on a small monitor" if fits else f"FAILED  a window on a small monitor is {size}")
+        failed |= size != "492x560"
+        print("ok      a window on a small monitor" if size == "492x560" else f"FAILED  a window on a small monitor is {size}")
+        # At a scale of 1.5 it can't get smaller than this.
+        other.change(other.root, other.atom("RESOURCE_MANAGER"), 31, 8, b"Xcursor.size:\t24\nXft.dpi:\t144\n")
+        other.atom("sent")
+        subprocess.run([program, "--size", "420x360", "--scale", "1.5", "--snap", str(folder / "want.png")], check=True)
+        failed |= not same("another scale", folder, picture(folder / "want.png"))
         other.close()
         status |= window.wait(5)
-        sys.exit(1 if failed or status or not fits else 0)
+        sys.exit(1 if failed or status else 0)
     finally:
         if window and window.poll() is None:
             window.kill()

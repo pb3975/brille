@@ -5,7 +5,8 @@ use brille_kernel::span::Bounds;
 use std::env;
 
 const QUERY_POINTER: u8 = 38;
-const RESOURCE_MANAGER: u32 = 23;
+/// The property of the root window that has the desktop's settings, such as its text resolution.
+pub const RESOURCE_MANAGER: u32 = 23;
 
 /// What is left for the frame that the window manager puts around a window, in points.
 const FRAME: (f32, f32) = (8.0, 40.0);
@@ -30,9 +31,22 @@ pub fn read_scale(connection: &mut Connection) -> f32 {
     1.0
 }
 
-/// The most pixels that a new window should have, across and down: what is beside the panels of one monitor, without the
+/// The pixels of a window for its size in points: no more than there is room for, unless the app needs that.
+pub fn fit(connection: &mut Connection, size: (f32, f32), least: (f32, f32), scale: f32) -> Result<(u32, u32), String> {
+    let room = read_room(connection, scale)?;
+    let (width, height) = to_pixels(size, scale);
+    let (narrow, low) = to_pixels(least, scale);
+    Ok((width.min(room.0).max(narrow), height.min(room.1).max(low)))
+}
+
+pub fn to_pixels(size: (f32, f32), scale: f32) -> (u32, u32) {
+    let pixels = |points: f32| (points * scale).round().max(1.0).min(16384.0) as u32;
+    (pixels(size.0), pixels(size.1))
+}
+
+/// The most pixels that a window should have, across and down: what is beside the panels of one monitor, without the
 /// window's frame.
-pub fn read_room(connection: &mut Connection, scale: f32) -> Result<(u32, u32), String> {
+fn read_room(connection: &mut Connection, scale: f32) -> Result<(u32, u32), String> {
     let root = connection.setup.root;
     let screen = Bounds::new(0, 0, connection.setup.width as i32, connection.setup.height as i32);
     let mut room = read_monitor(connection).unwrap_or(screen);

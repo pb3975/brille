@@ -5,7 +5,7 @@ use super::super::input::{Button, Cursor, Key};
 use super::super::runtime::{Env, Runtime};
 use super::clipboard::Clipboard;
 use super::connection::{ATOM, Connection, Packet, Request, STRING, longs};
-use super::desktop::{read_room, read_scale};
+use super::desktop::{RESOURCE_MANAGER, fit, read_scale, to_pixels};
 use super::keyboard::Keyboard;
 use brille_kernel::span::Bounds;
 use brille_paint::Fonts;
@@ -16,6 +16,7 @@ use std::time::Instant;
 const CREATE_WINDOW: u8 = 1;
 const CHANGE_WINDOW: u8 = 2;
 const MAP_WINDOW: u8 = 8;
+const CONFIGURE_WINDOW: u8 = 12;
 const OPEN_FONT: u8 = 45;
 const CREATE_CONTEXT: u8 = 55;
 const PUT_IMAGE: u8 = 72;
@@ -34,6 +35,7 @@ const FOCUS_OUT: u8 = 10;
 const EXPOSE: u8 = 12;
 const UNMAP: u8 = 18;
 const CONFIGURE: u8 = 22;
+const PROPERTY: u8 = 28;
 const CLIENT_MESSAGE: u8 = 33;
 const MAPPING: u8 = 34;
 
@@ -65,6 +67,10 @@ struct Window {
     cursors: [u32; SHAPES.len()],
     cursor: Cursor,
     scale: f32,
+    /// Whether the command line says the scale, so that the desktop's doesn't matter.
+    is_scale_given: bool,
+    /// The least size of the window, in points.
+    least: (f32, f32),
     /// In pixels.
     width: u32,
     height: u32,
@@ -157,6 +163,7 @@ fn make_cursors(connection: &mut Connection) -> [u32; SHAPES.len()] {
 impl Window {
     fn open(title: &str, size: (f32, f32), least: (f32, f32), scale: Option<f32>, ground: u32) -> Result<Window, String> {
         let mut connection = Connection::open()?;
+        let is_scale_given = scale.is_some();
         let scale = scale.unwrap_or_else(|| read_scale(&mut connection));
         let atoms = Atoms {
             protocols: connection.atom("WM_PROTOCOLS")?,
@@ -167,10 +174,7 @@ impl Window {
         let keyboard = read_keyboard(&mut connection)?;
         let layout_event = repeat_without_release(&mut connection)?;
 
-        let pixels = |points: f32| (points * scale).round().max(1.0).min(16384.0) as u32;
-        // No larger than its room, unless the app needs that.
-        let (across, down) = read_room(&mut connection, scale)?;
-        let (width, height) = (pixels(size.0).min(across.max(pixels(least.0))), pixels(size.1).min(down.max(pixels(least.1))));
+        let (width, height) = fit(&mut connection, size, least, scale)?;
         let (id, colormap, context) = (connection.new_id(), connection.new_id(), connection.new_id());
         let (root, visual) = (connection.setup.root, connection.setup.visual);
         connection.send(Request::new(CREATE_COLORMAP, 0).long(colormap).long(root).long(visual));
@@ -195,6 +199,8 @@ impl Window {
                 .long(events)
                 .long(colormap),
         );
+        // To hear when the desktop's settings change.
+        connection.send(Request::new(CHANGE_WINDOW, 0).long(root).long(0x800).long(0x400000));
         // No events about copies, since there are none.
         connection.send(Request::new(CREATE_CONTEXT, 0).long(context).long(id).long(0x10000).long(0));
         let cursors = make_cursors(&mut connection);
@@ -209,6 +215,8 @@ impl Window {
             cursors,
             cursor: Cursor::Arrow,
             scale,
+            is_scale_given,
+            least,
             width,
             height,
             clipboard,
@@ -220,14 +228,7 @@ impl Window {
         window.set_title(title);
         window.set_property(WM_CLASS, STRING, 8, format!("{}\0{title}\0", title.to_lowercase()).as_bytes());
         window.set_property(window.atoms.protocols, ATOM, 32, &longs(&[window.atoms.delete]));
-        // The size that the program chose, and the least size.
-        let mut hints = [0; 18];
-        hints[0] = 8 | 16;
-        hints[3] = width;
-        hints[4] = height;
-        hints[5] = pixels(least.0);
-        hints[6] = pixels(least.1);
-        window.set_property(WM_NORMAL_HINTS, WM_SIZE_HINTS, 32, &longs(&hints));
+        window.set_hints(width, height);
         let arrow = window.cursors[0];
         window.connection.send(Request::new(CHANGE_WINDOW, 0).long(id).long(0x4000).long(arrow));
         window.connection.send(Request::new(MAP_WINDOW, 0).long(id));
@@ -238,6 +239,30 @@ impl Window {
     fn set_title(&mut self, title: &str) {
         self.set_property(WM_NAME, STRING, 8, title.as_bytes());
         self.set_property(self.atoms.net_name, self.atoms.utf8, 8, title.as_bytes());
+    }
+
+    /// Tells the window manager the size that the program chose, and the least size.
+    fn set_hints(&mut self, width: u32, height: u32) {
+        let mut hints = [0; 18];
+        hints[0] = 8 | 16;
+        hints[3] = width;
+        hints[4] = height;
+        (hints[5], hints[6]) = to_pixels(self.least, self.scale);
+        self.set_property(WM_NORMAL_HINTS, WM_SIZE_HINTS, 32, &longs(&hints));
+    }
+
+    /// Goes along when the desktop gets another scale. The window keeps its size in points if there is room.
+    fn follow_scale(&mut self) -> Result<(), String> {
+        let scale = read_scale(&mut self.connection);
+        if self.is_scale_given || scale == self.scale {
+            return Ok(());
+        }
+        let size = (self.width as f32 / self.scale, self.height as f32 / self.scale);
+        self.scale = scale;
+        let (width, height) = fit(&mut self.connection, size, self.least, scale)?;
+        self.set_hints(width, height);
+        self.connection.send(Request::new(CONFIGURE_WINDOW, 0).long(self.id).short(4 | 8).short(0).long(width).long(height));
+        Ok(())
     }
 
     fn set_property(&mut self, name: u32, kind: u32, format: u8, data: &[u8]) {
@@ -389,6 +414,7 @@ impl Window {
             CLIENT_MESSAGE if event.long(8) == self.atoms.protocols && event.long(12) == self.atoms.delete => {
                 self.is_closed = true;
             }
+            PROPERTY if event.long(4) == self.connection.setup.root && event.long(8) == RESOURCE_MANAGER => self.follow_scale()?,
             MAPPING => self.keyboard = read_keyboard(&mut self.connection)?,
             kind if Some(kind) == self.layout_event => self.keyboard = read_keyboard(&mut self.connection)?,
             _ => {

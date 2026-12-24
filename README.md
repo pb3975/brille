@@ -120,7 +120,7 @@ build/dev/gallery --scene dialog --snap dialog.png       # a state that the app 
 build/dev/gallery --script steps.txt                     # click, type, drag, wait, expect
 ```
 
-The clock is simulated, so the same script gives the same pixels each time. `--help` lists every option and step. `--size`, `--scale`, `--scene`, `--light` and `--dark` work for a window too. Without `--scale`, a window goes by the variable `BRILLE_SCALE`, or else by the desktop's `Xft.dpi`. In a test, [`Runtime`](crates/brille/src/runtime.rt) does the same from code, as in [the kit's tests](crates/kit/src/tests.rt).
+The clock is simulated, so the same script gives the same pixels each time. `--help` lists every option and step. `--size`, `--scale`, `--scene`, `--light` and `--dark` work for a window too. Without `--scale`, a window goes by the variable `BRILLE_SCALE`, or else by the desktop's `Xft.dpi`, also when that changes. In a test, [`Runtime`](crates/brille/src/runtime.rt) does the same from code, as in [the kit's tests](crates/kit/src/tests.rt).
 
 ## What is proved
 
