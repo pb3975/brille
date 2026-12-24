@@ -50,6 +50,9 @@ pub fn slider<S: 'static, F: Fn(&mut S, f32) + 'static>(
         .focusable(true).cursor(Cursor::Hand)
         .on_drag(move |s: &mut S, d: Drag| drag(s, held(from + d.x * length, from, to, step)))
         .on_key(move |s: &mut S, press: KeyPress, _: &mut Tx| {
+            if press.mods.ctrl || press.mods.alt {
+                return false;
+            }
             let to_value = match press.key {
                 Key::Left | Key::Down => value - key_step,
                 Key::Right | Key::Up => value + key_step,
@@ -88,6 +91,9 @@ pub fn stepper<S: 'static, F: Fn(&mut S, i64) + 'static>(cx: &Cx, key: &str, lab
     row().key(key).role("spinbutton").label(label).h(32.0).px(2.0).items_center().radius(radius::CONTROL).fill(t.control)
         .fit()
         .on_key(move |s: &mut S, press: KeyPress, _: &mut Tx| {
+            if press.mods.ctrl || press.mods.alt {
+                return false;
+            }
             let by = match press.key {
                 Key::Up | Key::Right => 1,
                 Key::Down | Key::Left => -1,

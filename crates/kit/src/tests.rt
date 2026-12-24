@@ -142,6 +142,29 @@ fn a_stepper_stops_at_its_range() {
 }
 
 #[test]
+fn an_app_hears_the_arrow_keys_with_ctrl_and_alt() {
+    fn view(heard: &u32, cx: &Cx) -> El<u32> {
+        col().full()
+            .child(slider(cx, "slider", "Slider", 0.5, 0.0..=1.0, 0.1, |_: &mut u32, _| panic!("it moved")))
+            .child(stepper(cx, "stepper", "Stepper", 5, 0..=9, |_: &mut u32, _| panic!("it changed")))
+            .child(segmented(cx, "size", &["S", "M", "L"], 1, |_: &mut u32, _| panic!("it chose")))
+            .on_key(|heard: &mut u32, press: KeyPress, _: &mut Tx| {
+                *heard += u32::from(press.key == Key::Left);
+                press.key == Key::Left
+            })
+    }
+    let mut r = Runtime::new(0, view, (400.0, 300.0), Env { is_dark: true, scale: 1.0 });
+    for key in ["slider", "stepper/less", "stepper/more", "size/0", "size/1"] {
+        press(&mut r, Key::Tab);
+        assert_eq!(r.focused().as_deref(), Some(key));
+        for mods in [Mods { ctrl: true, ..Mods::NONE }, Mods { alt: true, ..Mods::NONE }] {
+            r.key(KeyPress { key: Key::Left, mods });
+        }
+    }
+    assert_eq!(r.state, 10);
+}
+
+#[test]
 fn a_select_works_from_the_keyboard() {
     let mut r = start();
     r.click("region");
