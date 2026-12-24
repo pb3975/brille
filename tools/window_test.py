@@ -486,9 +486,16 @@ def main():
         is_told = other.check_who()
         failed |= not is_told
         print(f"{'ok     ' if is_told else 'FAILED '} whose window it is, and that it answers")
+        # What a person did before closing it comes first, and here that waits for a paste.
+        other.offer(None)
+        run("xdotool", "key", "ctrl+v")
         other.close()
+        time.sleep(0.5)
+        is_early = window.poll() is not None
         status = window.wait(5)
-        print("ok      closing" if status == 0 else f"FAILED  closing: status {status}")
+        failed |= is_early
+        print("FAILED  closing: it didn't wait for what came before" if is_early else
+              "ok      closing" if status == 0 else f"FAILED  closing: status {status}")
 
         write_theme(folder)
         extra = {"DISPLAY": DISPLAY, "BRILLE_SCALE": "", "XCURSOR_PATH": str(folder)}

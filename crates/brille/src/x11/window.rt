@@ -109,7 +109,7 @@ struct Window {
     clipboard: Clipboard,
     /// What had the focus when a paste began, which gets the text even if it comes late.
     pastes_to: Option<u64>,
-    /// Whether keys and the pointer wait for a paste, since what a person does after it has to act after it.
+    /// Whether keys, the pointer and closing wait for a paste, since what a person does after it has to act after it.
     is_paused: bool,
     /// What waits.
     later: VecDeque<Packet>,
@@ -460,7 +460,10 @@ impl Window {
     }
 
     fn handle<S>(&mut self, event: Packet, runtime: &mut Runtime<S>, exposed: &mut Vec<Bounds>) -> Result<(), String> {
-        if self.is_paused && (KEY_PRESS..=FOCUS_OUT).contains(&event.kind()) {
+        let is_about_window = event.kind() == CLIENT_MESSAGE && event.long(8) == self.atoms.protocols;
+        let is_close = is_about_window && event.long(12) == self.atoms.delete;
+        // Closing waits too, or else the app would find nothing unsaved while what was typed is still here.
+        if self.is_paused && (is_close || (KEY_PRESS..=FOCUS_OUT).contains(&event.kind())) {
             self.later.push_back(event);
             return Ok(());
         }
@@ -555,11 +558,11 @@ impl Window {
             CONFIGURE if !event.is_sent() => {
                 self.take_size(((event.short(20) as u32).clamp(1, LARGEST), (event.short(22) as u32).clamp(1, LARGEST)));
             }
-            CLIENT_MESSAGE if event.long(8) == self.atoms.protocols && event.long(12) == self.atoms.delete => {
+            CLIENT_MESSAGE if is_close => {
                 (self.is_closed, self.closed_at) = (true, event.long(16));
             }
             // The window manager asks whether the app still answers, and hears so from the same event at the root.
-            CLIENT_MESSAGE if event.long(8) == self.atoms.protocols && event.long(12) == self.atoms.ping => {
+            CLIENT_MESSAGE if is_about_window && event.long(12) == self.atoms.ping => {
                 let root = self.connection.setup.root;
                 let mut answer = longs(&[event.long(0), root]);
                 answer.extend_from_slice(event.bytes.get(8..32).unwrap_or(&[]));
