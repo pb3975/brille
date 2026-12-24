@@ -383,12 +383,17 @@ impl Connection {
     fn wait_for_fences(&mut self) -> Result<(), String> {
         self.flush()?;
         while self.fences > 0 {
-            while let Some(packet) = self.cut()? {
-                self.sort(packet);
-            }
+            self.sort_all()?;
             if self.fences > 0 {
                 self.fill(None, None)?;
             }
+        }
+        Ok(())
+    }
+
+    fn sort_all(&mut self) -> Result<(), String> {
+        while let Some(packet) = self.cut()? {
+            self.sort(packet);
         }
         Ok(())
     }
@@ -405,12 +410,11 @@ impl Connection {
     /// Takes in what has come, after waiting up to this long if nothing has and nobody wakes the app.
     pub fn wait(&mut self, seconds: Option<f32>, waker: Option<&Waker>) -> Result<(), String> {
         self.flush()?;
+        // An event that came right behind an answer is here already.
+        self.sort_all()?;
         let limit = if self.waiting.is_empty() { seconds } else { Some(0.0) };
         self.fill(limit, waker)?;
-        while let Some(packet) = self.cut()? {
-            self.sort(packet);
-        }
-        Ok(())
+        self.sort_all()
     }
 
     pub fn next_event(&mut self) -> Option<Packet> {
