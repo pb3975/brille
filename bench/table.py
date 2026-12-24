@@ -90,7 +90,7 @@ def main():
                     print(f"| {label}, {words} | {' | '.join(map(cell, some))} |")
         print()
     counts = sorted({len(some) for some in found.values()})
-    print(f"Each number is the median of {' or '.join(map(str, counts))} runs.")
+    print(f"Each number is the median of {' or '.join(map(str, counts))} run{'s' * (counts != [1])}.")
     if busy:
         print(f"{len(busy)} runs began while the computer was busy, so these times don't count: {' '.join(busy)}")
 

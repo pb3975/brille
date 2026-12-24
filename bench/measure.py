@@ -128,7 +128,7 @@ def about():
         f"Brille {commit}, {'not proved' if a.unproved else 'proved'}",
         f"Rune {COMMITS['rune']}, {output('rustc', '--version', cwd=a.rune)}",
         f"GPUI {COMMITS['gpui']}, {output('rustc', '--version', cwd=a.gpui)}",
-        f"{a.runs} runs of {a.frames} frames each, after {WARM} that don't count",
+        f"{a.runs} run{'s' * (a.runs != 1)} of {a.frames} frames, after {WARM} that don't count",
     ]) + "\n"
 
 
