@@ -876,6 +876,45 @@ fn a_view_knows_whether_the_window_has_the_keyboard() {
 }
 
 #[test]
+fn a_game_pauses_when_its_window_loses_the_keyboard() {
+    #[derive(Default)]
+    struct Game {
+        steps: u32,
+        is_paused: std::cell::Cell<bool>,
+    }
+    fn view(s: &Game, cx: &Cx) -> El<Game> {
+        if !cx.is_active() {
+            s.is_paused.set(true);
+        }
+        text(if s.is_paused.get() { "Paused" } else { "" }).on_key(|s: &mut Game, _, _: &mut Tx| {
+            s.is_paused.set(false);
+            true
+        })
+    }
+    let mut r = show(Game::default(), view);
+    r.on_frame(|s: &mut Game, _| {
+        let is_running = !s.is_paused.get();
+        s.steps += is_running as u32;
+        is_running
+    });
+    let run = |r: &mut Runtime<Game>| ((0..5).map(|_| r.frame(0.01).is_moving).collect::<Vec<_>>(), r.state.steps);
+    assert_eq!(run(&mut r), (vec![true; 5], 5));
+    // Nothing else happens, and it comes to rest.
+    r.set_active(false);
+    assert_eq!(run(&mut r), (vec![false; 5], 5));
+    assert!(r.find_text("Paused").is_some());
+    // It waits for a key, and goes on with the first one.
+    r.set_active(true);
+    assert_eq!(run(&mut r), (vec![false; 5], 5));
+    press(&mut r, Key::Char('a'));
+    assert_eq!(run(&mut r), (vec![true; 5], 10));
+    // A window that is minimized has no frame before it is back.
+    r.set_active(false);
+    r.set_active(true);
+    assert_eq!(run(&mut r), (vec![false; 5], 10));
+}
+
+#[test]
 fn a_picture_is_the_same_as_the_canvas() {
     let fonts = Rc::new(Fonts::new());
     let draw = |p: &mut Painter| {

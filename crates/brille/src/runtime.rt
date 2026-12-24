@@ -79,7 +79,11 @@ impl Cx {
     }
 
     /// Whether the window has the keyboard, for a caret that shows where keys go although nothing has the focus. The view
-    /// runs again when this changes.
+    /// runs again when this changes, and `App::on_frame` gets another frame.
+    ///
+    /// A game pauses with it: keep `is_paused` in a `Cell`, say `if !cx.is_active() { s.is_paused.set(true) }` in the
+    /// view, and give false from `on_frame` while it is set. Then a key that goes on takes it back. The view has to do this,
+    /// since `on_frame` doesn't run while the window is minimized. It is false until the window first gets the keyboard.
     pub fn is_active(&self) -> bool {
         self.focus.set(Focus { is_asked: true, ..self.focus.get() });
         self.focus.get().is_active
