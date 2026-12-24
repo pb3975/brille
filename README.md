@@ -27,7 +27,7 @@ struct Counter {
 fn view(s: &Counter, cx: &Cx) -> El<Counter> {
     let buttons = row().gap(8.0)
         .child(button(cx, "Reset").disabled(s.count == 0).on_press(|s: &mut Counter| s.count = 0))
-        .child(primary(cx, "Add one").on_press(|s: &mut Counter| s.count += 1));
+        .child(primary(cx, "Add one").key("add").on_press(|s: &mut Counter| s.count += 1));
     col().full().center().gap(16.0).fill(cx.theme.bg)
         .child(text(&s.count.to_string()).font(type_::DISPLAY))
         .child(buttons)

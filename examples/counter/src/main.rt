@@ -1,0 +1,37 @@
+#![dialect(Rust)]
+
+use brille::tok::type_;
+use brille::{App, Cx, El, col, row, text};
+use brille_kit::{button, primary};
+
+#[derive(Default)]
+struct Counter {
+    count: i64,
+}
+
+fn view(s: &Counter, cx: &Cx) -> El<Counter> {
+    let buttons = row().gap(8.0)
+        .child(button(cx, "Reset").disabled(s.count == 0).on_press(|s: &mut Counter| s.count = 0))
+        .child(primary(cx, "Add one").key("add").on_press(|s: &mut Counter| s.count += 1));
+    col().full().center().gap(16.0).fill(cx.theme.bg)
+        .child(text(&s.count.to_string()).font(type_::DISPLAY))
+        .child(buttons)
+}
+
+fn main() -> u8 {
+    App::new("Counter", (320.0, 200.0), Counter::default(), view).run()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{Counter, view};
+    use brille::{Env, Runtime};
+
+    #[test]
+    fn a_press_adds_one() {
+        let mut app = Runtime::new(Counter::default(), view, (320.0, 200.0), Env { is_dark: true, scale: 1.0 });
+        app.click("add");
+        assert_eq!(app.state.count, 1);
+        assert!(app.shows("1"));
+    }
+}
