@@ -153,8 +153,8 @@ Usually far less is redrawn, since only the areas that changed are. An app where
 
 ## Limits
 
-- **X11 only.** On a Wayland desktop it needs XWayland. So far it has been tested on Xvfb, a virtual display, and not on a real desktop or under a window manager.
-- **One window** for each app.
+- **X11 only.** On a Wayland desktop it needs XWayland. So far it has only been tested without a screen: on Xvfb, a virtual display, and in scripted sessions of GNOME, KDE, Sway, i3, Openbox and the window managers of Xfce and MATE.
+- **One window** for each app, with no icon of its own.
 - **Text** covers most languages of Europe: Latin letters, modern Greek, and the Cyrillic of Russian, Ukrainian and their neighbors. Vietnamese and Kazakh, for example, show boxes. The faces are Inter and JetBrains Mono, with no italic. An app can bring faces of its own, as Folio and Tally do. A letter that a face lacks shows as a box, and isn't looked for in another.
 - **Typing**: accents can be typed with dead keys. There is no input method and no Compose key, so Chinese, Japanese and Korean can't be typed.
 - **Keyboard layouts** can be switched while an app runs, but only the first two that are set up. With the third one on, the first one's letters come.
@@ -167,7 +167,7 @@ Usually far less is redrawn, since only the areas that changed are. An app where
 - **The clipboard** takes text only. A paste takes the first 64 MB of it, and a field, which is a single line, the first megabyte. What an app copied is gone when it closes, unless the desktop keeps it.
 - **Rounded clips** don't nest: only the innermost one rounds its corners.
 - **Elements can't animate out**, only in.
-- **Frames** are limited to 120 a second by a clock, and aren't in step with the screen's refresh.
+- **Frames** are limited to 120 a second by a clock, and aren't in step with the screen's refresh. There are none while a window is minimized. One that is covered or on another workspace goes on drawing if the desktop doesn't say so: KDE doesn't for either, and GNOME doesn't for a covered one.
 - **Accessibility**: elements have roles and labels, which `--tree` prints, but screen readers don't get them.
 
 ## Problems
