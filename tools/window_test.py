@@ -63,6 +63,13 @@ STEPS = [
      [*FIELD_HEADLESS, "paste " + LONG + "x", "key Tab"]),
     ("a paste that never comes", [lambda other: other.offer(None), *FIELD, ["key", "--delay", "0", "ctrl+v", "y", "Tab"]],
      [*FIELD_HEADLESS, "type y", "key Tab"]),
+    # The keys don't wait that long, and the text still gets to the field that it was meant for.
+    ("a paste that comes late", [lambda other: other.offer({"UTF8_STRING": b"late"}, wait=1.1), *FIELD, ["key", "--delay", "0", "ctrl+v", "y", "Tab"]],
+     [*FIELD_HEADLESS, "type y", "paste late", "key Tab"]),
+    ("a paste while another one is still on its way", [
+        lambda other: other.offer({"UTF8_STRING": LONG.encode()}, wait=0.7), *FIELD, ["key", "ctrl+v"], lambda other: time.sleep(3.2),
+        lambda other: other.offer({"UTF8_STRING": LONG[::-1].encode()}, wait=0.1), ["key", "ctrl+v"], ["key", "Tab"]],
+     [*FIELD_HEADLESS, "paste " + LONG[::-1], "key Tab"]),
     # Nothing is drawn meanwhile, and all of it is there afterwards.
     ("keys while the window is covered", [
         *FIELD, lambda other: other.cover(), ["type", "covered"], ["key", "Tab"], lambda other: other.uncover()],

@@ -974,14 +974,27 @@ impl<S> Runtime<S> {
     /// Puts text from the clipboard in the field that has the focus, or gives it to the nearest `on_paste`.
     pub fn paste(&mut self, text: &str) {
         self.settle();
-        if let Some(i) = self.core.focused_field() {
+        self.paste_to(self.core.focus, text);
+    }
+
+    /// The same for what had the focus when the text was asked for. If that is gone by now, nobody gets the text.
+    pub(crate) fn paste_to(&mut self, id: Option<u64>, text: &str) {
+        self.settle();
+        let place = match id {
+            Some(id) => find(&self.core.nodes, id),
+            None => Some(self.core.ground()),
+        };
+        let Some(place) = place else {
+            return;
+        };
+        if self.core.nodes[place].is_field() {
             let mut end = text.len().min(LONGEST_LINE);
             while !text.is_char_boundary(end) {
                 end -= 1;
             }
-            self.edit(i, |edit| edit.insert(&text[..end]));
+            self.edit(place, |edit| edit.insert(&text[..end]));
         } else {
-            let mut at = Some(self.core.focused().unwrap_or(self.core.ground()));
+            let mut at = Some(place);
             while let Some(i) = at {
                 if let Some(run) = self.handlers[i].paste.clone() {
                     let mut tx = Tx::new();

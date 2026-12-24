@@ -88,7 +88,11 @@ struct Window {
     before: (u32, u32),
     resized: Instant,
     clipboard: Clipboard,
-    /// What a person did while a paste waited for another app. The keys pressed after a paste have to act after it.
+    /// What had the focus when a paste began, which gets the text even if it comes late.
+    pastes_to: Option<u64>,
+    /// Whether keys and the pointer wait for a paste, since what a person does after it has to act after it.
+    is_paused: bool,
+    /// What waits.
     later: VecDeque<Packet>,
     /// The keys that are down, by their numbers, and what each meant when it went down.
     held: Vec<(u8, Key)>,
@@ -209,6 +213,8 @@ impl Window {
             before: (width, height),
             resized: Instant::now(),
             clipboard,
+            pastes_to: None,
+            is_paused: false,
             later: VecDeque::new(),
             held: Vec::new(),
             layout_event,
@@ -312,21 +318,35 @@ impl Window {
         self.connection.send(Request::new(CHANGE_WINDOW, 0).long(self.id).long(0x4000).long(id));
     }
 
-    /// Puts what is on the clipboard in the field that has the focus. If another app has it, that waits.
+    /// Puts what is on the clipboard in the field that has the focus. If another app has it, that takes a while.
     fn paste<S>(&mut self, runtime: &mut Runtime<S>) {
-        if let Some(text) = self.clipboard.paste(&mut self.connection) {
-            runtime.paste(&text);
+        match self.clipboard.paste(&mut self.connection) {
+            Some(text) => runtime.paste(&text),
+            None => (self.pastes_to, self.is_paused) = (runtime.core.focus, true),
         }
     }
 
-    /// Goes on with what a person did after a paste, once that is there or won't come.
-    fn end_paste(&mut self) {
+    /// Goes on with what a person did after a paste, once that is there or has taken too long.
+    fn end_pause(&mut self) {
+        self.is_paused = false;
         let later = std::mem::take(&mut self.later);
         self.connection.put_back(later);
     }
 
+    /// Looks whether a paste has taken too long, and gives the seconds until it has to look again.
+    fn check_paste(&mut self) -> Option<f32> {
+        if self.clipboard.time_left().is_some_and(|left| left <= 0.0) {
+            self.clipboard.give_up(&mut self.connection);
+        }
+        let patience = self.clipboard.patience();
+        if self.is_paused && patience <= 0.0 {
+            self.end_pause();
+        }
+        if self.is_paused { Some(patience) } else { self.clipboard.time_left() }
+    }
+
     fn handle<S>(&mut self, event: Packet, runtime: &mut Runtime<S>, exposed: &mut Vec<Bounds>) -> Result<(), String> {
-        if self.clipboard.patience().is_some() && (KEY_PRESS..=FOCUS_OUT).contains(&event.kind()) {
+        if self.is_paused && (KEY_PRESS..=FOCUS_OUT).contains(&event.kind()) {
             self.later.push_back(event);
             return Ok(());
         }
@@ -449,10 +469,10 @@ impl Window {
             kind if Some(kind) == self.layout_event => self.keyboard = read_keyboard(&mut self.connection)?,
             _ => {
                 if let Some(text) = self.clipboard.hear(&mut self.connection, &event) {
-                    runtime.paste(&text);
+                    runtime.paste_to(self.pastes_to, &text);
                 }
-                if self.clipboard.patience().is_none() {
-                    self.end_paste();
+                if self.is_paused && !self.clipboard.is_pasting() {
+                    self.end_pause();
                 }
             }
         }
@@ -466,7 +486,7 @@ impl Window {
         if let Some(text) = runtime.take_copied() {
             self.clipboard.copy(&mut self.connection, text);
         }
-        if self.clipboard.patience().is_none() && runtime.take_pastes() {
+        if !self.is_paused && runtime.take_pastes() {
             self.paste(runtime);
         }
         if let Some(title) = runtime.take_title() {
@@ -541,10 +561,7 @@ pub fn run<S>(app: App<S>) -> Result<(), String> {
         if let Some(last_move) = moved.take() {
             window.handle(last_move, &mut runtime, &mut exposed)?;
         }
-        if window.clipboard.patience() == Some(0.0) {
-            window.clipboard.give_up();
-            window.end_paste();
-        }
+        let paste_wait = window.check_paste();
         if let (true, Some(ask)) = (window.is_closed, on_close) {
             window.is_closed = runtime.may_close(ask);
         }
@@ -579,12 +596,12 @@ pub fn run<S>(app: App<S>) -> Result<(), String> {
         }
 
         wait = if !is_shown {
-            timers.next().into_iter().chain(window.clipboard.patience()).reduce(f32::min)
+            timers.next().into_iter().chain(paste_wait).reduce(f32::min)
         } else if pulse.is_moving || !is_due {
             // If the server is what this waits for, its answer ends the wait sooner.
             Some(if window.connection.fences > 0 { FRAME } else { until_due(drawn).max(until_due(ticked)).max(0.001) })
         } else {
-            pulse.wake_in.into_iter().chain(timers.next()).chain(window.clipboard.patience()).reduce(f32::min)
+            pulse.wake_in.into_iter().chain(timers.next()).chain(paste_wait).reduce(f32::min)
         };
     }
 }
