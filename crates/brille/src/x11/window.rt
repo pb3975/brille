@@ -1,7 +1,7 @@
 //! The window and its loop.
 
 use super::super::app::{App, Timers};
-use super::super::input::{Button, Cursor, Key};
+use super::super::input::{Button, Cursor, Key, KeyPress};
 use super::super::runtime::{Env, Runtime};
 use super::clipboard::Clipboard;
 use super::connection::{ATOM, CREATE_CONTEXT, CREATE_PIXMAP, Connection, FREE_PIXMAP, Packet, Request, STRING, host_name, longs, numbers, to_latin1};
@@ -486,7 +486,7 @@ impl Window {
                     if !self.held.contains(&(event.byte(1), press.key)) {
                         self.held.push((event.byte(1), press.key));
                     }
-                    if press.mods.ctrl && press.key == Key::Char('v') {
+                    if press == KeyPress::PASTE {
                         self.paste(runtime);
                     } else {
                         runtime.key(press);

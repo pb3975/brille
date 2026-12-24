@@ -412,7 +412,7 @@ fn step<S>(session: &mut Session<S>, line: &str) -> Result<(), String> {
         }
         "key" => {
             let press = key_press(rest).ok_or(format!("there is no key {rest}"))?;
-            if press.mods.ctrl && press.key == Key::Char('v') {
+            if press == KeyPress::PASTE {
                 session.runtime.paste(&session.clipboard);
             } else {
                 session.runtime.key(press);
@@ -463,7 +463,9 @@ fn step<S>(session: &mut Session<S>, line: &str) -> Result<(), String> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use super::super::el::el;
+    use super::super::el::{El, col, el, text_input};
+    use super::super::runtime::Cx;
+    use super::super::edit::TextEdit;
 
     fn read(arguments: &[&str]) -> Result<Options, String> {
         Options::read(arguments.iter().map(|a| a.to_string()).collect())
@@ -501,6 +503,32 @@ mod tests {
             assert_eq!(key_press(name), Some(KeyPress { key: Key::Char('z'), mods: Mods { shift: true, ctrl: true, alt: false } }));
         }
         assert_eq!(key_press("Z"), Some(KeyPress { key: Key::Char('Z'), mods: Mods::NONE }));
+    }
+
+    #[test]
+    fn an_app_can_have_its_own_use_for_ctrl_shift_v() {
+        #[derive(Default)]
+        struct State {
+            name: TextEdit,
+            has_own: bool,
+            heard: u32,
+        }
+        fn view(s: &State, _: &Cx) -> El<State> {
+            col().child(text_input(&s.name).key("name").autofocus().on_edit(|s: &mut State| &mut s.name)).on_key(|s: &mut State, press, _: &mut Tx| {
+                s.heard += (press.key == Key::Char('v')) as u32;
+                s.has_own
+            })
+        }
+        let types = |name: &str, has_own: bool| {
+            let runtime = Runtime::new(State { has_own, ..State::default() }, view, (100.0, 100.0), Env { is_dark: true, scale: 1.0 });
+            let mut session = Session { runtime, timers: Timers::new(Vec::new()), clipboard: "text".to_string(), on_close: None, is_closed: false };
+            step(&mut session, &format!("key {name}")).unwrap();
+            session.share_clipboard();
+            (session.runtime.state.name.text().to_string(), session.runtime.state.heard)
+        };
+        assert_eq!(types("ctrl+v", true), ("text".to_string(), 0));
+        assert_eq!(types("ctrl+shift+v", true), (String::new(), 1));
+        assert_eq!(types("ctrl+shift+v", false), ("text".to_string(), 1));
     }
 
     #[test]

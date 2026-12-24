@@ -83,6 +83,9 @@ pub struct KeyPress {
 }
 
 impl KeyPress {
+    /// Ctrl+V. The window and scripts take it for themselves, and an app hears of the text instead.
+    pub(crate) const PASTE: KeyPress = KeyPress { key: Key::Char('v'), mods: Mods::CTRL };
+
     /// What a keyboard or a script makes, by the rule above.
     pub(crate) fn of(key: Key, mods: Mods) -> KeyPress {
         let key = match key {
