@@ -559,6 +559,21 @@ fn a_menu_bar_by_pointer_and_by_keys() {
 }
 
 #[test]
+fn keys_leave_a_menu_that_has_nothing_to_pick() {
+    fn view(s: &Menus, cx: &Cx) -> El<Menus> {
+        let one = |is_off: bool| vec![MenuItem::new("One", "").off(is_off)];
+        let menus = [("File", one(false)), ("Edit", one(true)), ("View", one(false))];
+        col().full().child(menu_bar(cx, "menu", &menus, s.open, |s: &mut Menus, open| s.open = open, |_: &mut Menus, _, _, _: &mut Tx| {}))
+    }
+    let mut r = Runtime::new(Menus::default(), view, (400.0, 300.0), Env { is_dark: true, scale: 1.0 });
+    r.click("menu/0");
+    for (key, open) in [(Key::Right, 1), (Key::Right, 2), (Key::Left, 1), (Key::Left, 0), (Key::Left, 2), (Key::Right, 0)] {
+        press(&mut r, key);
+        assert_eq!(r.state.open, Some(open));
+    }
+}
+
+#[test]
 fn keys_leave_a_menu_where_the_pointer_rests() {
     let mut r = start_menus(600.0, 400.0);
     r.click("menu/0");
