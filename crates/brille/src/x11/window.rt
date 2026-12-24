@@ -51,6 +51,8 @@ const WM_CLASS: u32 = 67;
 const FRAME: f32 = 1.0 / 120.0;
 /// Changes of the window's size that follow each other within this many seconds are taken as one.
 const TOGETHER: f32 = 1.0;
+/// How long the window manager has for a size that the window asked for, before it asks once more.
+const AGAIN: f32 = 0.4;
 /// How far one notch of the wheel scrolls, in points.
 const NOTCH: f32 = 60.0;
 
@@ -63,6 +65,8 @@ struct Atoms {
     state: u32,
     hidden: u32,
     old_state: u32,
+    /// The states in which the window manager decides on the size.
+    spread: [u32; 3],
 }
 
 struct Window {
@@ -84,9 +88,20 @@ struct Window {
     /// In pixels.
     width: u32,
     height: u32,
-    /// What these were before the last change, and when the size last changed.
-    before: (u32, u32),
+    /// The size that the app or a person wants, in points. The window is smaller if the screen has no room for that.
+    wished: (f32, f32),
+    /// What this was before the last changes, and when the last of them came.
+    before: (f32, f32),
     resized: Instant,
+    /// The size that the window last asked for or got from a person, in pixels, and when it asked.
+    asked: (u32, u32),
+    asked_at: Instant,
+    /// Whether the window looks if it got that.
+    asks_again: bool,
+    /// Whether the window is maximized, fills the screen or half of it.
+    is_spread: bool,
+    /// Whether the window asks for a size once it isn't that any more.
+    asks_later: bool,
     clipboard: Clipboard,
     /// What had the focus when a paste began, which gets the text even if it comes late.
     pastes_to: Option<u64>,
@@ -159,6 +174,11 @@ impl Window {
             state: connection.atom("_NET_WM_STATE")?,
             hidden: connection.atom("_NET_WM_STATE_HIDDEN")?,
             old_state: connection.atom("WM_STATE")?,
+            spread: [
+                connection.atom("_NET_WM_STATE_MAXIMIZED_HORZ")?,
+                connection.atom("_NET_WM_STATE_MAXIMIZED_VERT")?,
+                connection.atom("_NET_WM_STATE_FULLSCREEN")?,
+            ],
         };
         let keyboard = read_keyboard(&mut connection)?;
         let layout_event = repeat_without_release(&mut connection)?;
@@ -210,8 +230,14 @@ impl Window {
             least,
             width,
             height,
-            before: (width, height),
+            wished: size,
+            before: size,
             resized: Instant::now(),
+            asked: (width, height),
+            asked_at: Instant::now(),
+            asks_again: false,
+            is_spread: false,
+            asks_later: false,
             clipboard,
             pastes_to: None,
             is_paused: false,
@@ -252,8 +278,7 @@ impl Window {
         self.set_property(WM_NORMAL_HINTS, WM_SIZE_HINTS, 32, &longs(&hints));
     }
 
-    /// Goes along when the desktop gets another cursor theme or scale. The window keeps its size in points if there is
-    /// room.
+    /// Goes along when the desktop gets another cursor theme or scale.
     fn follow_desktop(&mut self) -> Result<(), String> {
         let scale = if self.is_scale_given { self.scale } else { read_scale(&mut self.connection) };
         self.cursors.follow(&mut self.connection, scale);
@@ -262,15 +287,81 @@ impl Window {
             return Ok(());
         }
         // GNOME and KDE have already made the window larger by themselves, just before they tell the scale.
-        let is_resized = self.resized.elapsed().as_secs_f32() < TOGETHER;
-        let (width, height) = if is_resized { self.before } else { (self.width, self.height) };
-        let size = (width as f32 / self.scale, height as f32 / self.scale);
+        if self.resized.elapsed().as_secs_f32() < TOGETHER {
+            self.wished = self.before;
+        }
         self.scale = scale;
-        let ((width, height), least) = fit(&mut self.connection, size, self.least, scale, false)?;
-        (self.before, self.resized) = ((width, height), Instant::now());
-        self.set_hints((width, height), least);
-        self.connection.send(Request::new(CONFIGURE_WINDOW, 0).long(self.id).short(4 | 8).short(0).long(width).long(height));
+        self.ask_for_size()
+    }
+
+    /// Asks for the size that the window should have at this scale. One that is maximized keeps its size for now.
+    fn ask_for_size(&mut self) -> Result<(), String> {
+        let (size, least) = fit(&mut self.connection, self.wished, self.least, self.scale, false)?;
+        self.set_hints(size, least);
+        self.asks_later = self.is_spread;
+        if !self.is_spread {
+            (self.asked, self.asked_at, self.asks_again) = (size, Instant::now(), true);
+            self.configure(size);
+        }
         Ok(())
+    }
+
+    fn configure(&mut self, size: (u32, u32)) {
+        self.connection.send(Request::new(CONFIGURE_WINDOW, 0).long(self.id).short(4 | 8).short(0).long(size.0).long(size.1));
+    }
+
+    /// Looks whether the window got the size that it asked for, and gives the seconds until it can tell.
+    fn check_size(&mut self) -> Option<f32> {
+        if !self.asks_again {
+            return None;
+        }
+        let left = AGAIN - self.asked_at.elapsed().as_secs_f32();
+        if left > 0.0 {
+            return Some(left);
+        }
+        self.asks_again = false;
+        if (self.width, self.height) != self.asked && !self.is_spread {
+            // GNOME can get its scale mixed up with the window's. If it believes that the window has this size already,
+            // it does nothing, so it first gets another one to do.
+            self.asked_at = Instant::now();
+            self.configure((self.asked.0 + 1, self.asked.1 + 1));
+            self.configure(self.asked);
+        }
+        None
+    }
+
+    /// The window has this size now, in pixels.
+    fn take_size(&mut self, size: (u32, u32)) {
+        if size == (self.width, self.height) {
+            return;
+        }
+        (self.width, self.height) = size;
+        // What the window manager makes of a size that was asked for isn't a wish, even if it is less.
+        let is_answer = size == self.asked || self.asked_at.elapsed().as_secs_f32() < TOGETHER;
+        if !self.is_spread && !is_answer {
+            if self.resized.elapsed().as_secs_f32() > TOGETHER {
+                self.before = self.wished;
+            }
+            self.wished = (size.0 as f32 / self.scale, size.1 as f32 / self.scale);
+            self.resized = Instant::now();
+            self.asked = size;
+        }
+    }
+
+    /// The window manager has changed the window's state.
+    fn read_state(&mut self) -> Result<(), String> {
+        const ICONIC: u32 = 3;
+        let states = numbers(&self.connection.property(self.id, self.atoms.state, ATOM));
+        // GNOME says only with the older one that a window is on another workspace.
+        let old_state = numbers(&self.connection.property(self.id, self.atoms.old_state, 0));
+        self.is_hidden = states.contains(&self.atoms.hidden) || old_state.first() == Some(&ICONIC);
+        let was_spread = self.is_spread;
+        self.is_spread = states.iter().any(|state| self.atoms.spread.contains(state));
+        if self.is_spread && !was_spread && self.resized.elapsed().as_secs_f32() < TOGETHER {
+            // The size may have come before the state.
+            self.wished = self.before;
+        }
+        if self.asks_later && !self.is_spread { self.ask_for_size() } else { Ok(()) }
     }
 
     fn set_property(&mut self, name: u32, kind: u32, format: u8, data: &[u8]) {
@@ -437,14 +528,7 @@ impl Window {
             }
             // One that another app sent has nothing new if it is a window manager's, and is wrong otherwise.
             CONFIGURE if !event.is_sent() => {
-                let size = ((event.short(20) as u32).clamp(1, LARGEST), (event.short(22) as u32).clamp(1, LARGEST));
-                if size != (self.width, self.height) {
-                    if self.resized.elapsed().as_secs_f32() > TOGETHER {
-                        self.before = (self.width, self.height);
-                    }
-                    self.resized = Instant::now();
-                    (self.width, self.height) = size;
-                }
+                self.take_size(((event.short(20) as u32).clamp(1, LARGEST), (event.short(22) as u32).clamp(1, LARGEST)));
             }
             CLIENT_MESSAGE if event.long(8) == self.atoms.protocols && event.long(12) == self.atoms.delete => {
                 self.is_closed = true;
@@ -457,13 +541,7 @@ impl Window {
                 self.connection.send_event(root, 0x80000 | 0x100000, &answer);
             }
             PROPERTY if event.long(4) == self.connection.setup.root && event.long(8) == RESOURCE_MANAGER => self.follow_desktop()?,
-            PROPERTY if event.long(4) == self.id && [self.atoms.state, self.atoms.old_state].contains(&event.long(8)) => {
-                const ICONIC: u32 = 3;
-                let states = numbers(&self.connection.property(self.id, self.atoms.state, ATOM));
-                // GNOME says only with the older one that a window is on another workspace.
-                let old_state = numbers(&self.connection.property(self.id, self.atoms.old_state, 0));
-                self.is_hidden = states.contains(&self.atoms.hidden) || old_state.first() == Some(&ICONIC);
-            }
+            PROPERTY if event.long(4) == self.id && [self.atoms.state, self.atoms.old_state].contains(&event.long(8)) => self.read_state()?,
             MAPPING => self.keyboard = read_keyboard(&mut self.connection)?,
             kind if Some(kind) == self.layout_event => self.keyboard = read_keyboard(&mut self.connection)?,
             _ => {
@@ -560,7 +638,7 @@ pub fn run<S>(app: App<S>) -> Result<(), String> {
         if let Some(last_move) = moved.take() {
             window.handle(last_move, &mut runtime, &mut exposed)?;
         }
-        let paste_wait = window.check_paste();
+        let window_wait = window.check_paste().into_iter().chain(window.check_size()).reduce(f32::min);
         if let (true, Some(ask)) = (window.is_closed, on_close) {
             window.is_closed = runtime.may_close(ask);
         }
@@ -595,12 +673,12 @@ pub fn run<S>(app: App<S>) -> Result<(), String> {
         }
 
         wait = if !is_shown {
-            timers.next().into_iter().chain(paste_wait).reduce(f32::min)
+            timers.next().into_iter().chain(window_wait).reduce(f32::min)
         } else if pulse.is_moving || !is_due {
             // If the server is what this waits for, its answer ends the wait sooner.
             Some(if window.connection.fences > 0 { FRAME } else { until_due(drawn).max(until_due(ticked)).max(0.001) })
         } else {
-            pulse.wake_in.into_iter().chain(timers.next()).chain(paste_wait).reduce(f32::min)
+            pulse.wake_in.into_iter().chain(timers.next()).chain(window_wait).reduce(f32::min)
         };
     }
 }

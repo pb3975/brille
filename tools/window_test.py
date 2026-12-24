@@ -511,6 +511,8 @@ def main():
         is_ours = other.pointer() == ((20, 20, 3, 4), bytes([20, 0, 0, 255]) * 400)
         failed |= not is_ours
         print(f"{'ok     ' if is_ours else 'FAILED '} the desktop's pointer")
+        other.change(other.root, other.atom("RESOURCE_MANAGER"), 31, 8, b"")
+        failed |= not has_size("the size after another scale", shown, "488x560")
         other.close()
         status |= window.wait(5)
         sys.exit(1 if failed or status else 0)
