@@ -77,6 +77,8 @@ pub struct Core {
     rested: f64,
     pub pressed: Option<u64>,
     pub focus: Option<u64>,
+    /// Whether the window itself has the keyboard. If not, no caret shows.
+    pub is_active: bool,
     /// Whether to draw the focus: after a key, but not after a click.
     pub shows_focus: bool,
     /// The elements that hold the focus while they are shown, each with what had it before. The last one has it now.
@@ -162,6 +164,7 @@ impl Core {
             rested: 0.0,
             pressed: None,
             focus: None,
+            is_active: true,
             shows_focus: false,
             modals: Vec::new(),
             touched: 0.0,
@@ -403,7 +406,7 @@ impl Core {
     /// When something next changes by itself: the caret blinks, or help appears.
     pub fn wake_in(&self) -> Option<f32> {
         let mut soonest: Option<f32> = None;
-        if self.focused_field().is_some() {
+        if self.is_active && self.focused_field().is_some() {
             let phase = ((self.time - self.touched) % BLINK as f64) as f32;
             soonest = Some((BLINK - phase).max(0.001));
         }
@@ -842,7 +845,7 @@ impl Core {
             self.push_glyphs(font, &shown, left, top, color.fade(opacity), clip, out);
         }
         let is_lit = ((self.time - self.touched) % ((BLINK * 2.0) as f64)) < (BLINK as f64);
-        if is_focused && is_lit {
+        if self.is_active && is_focused && is_lit {
             let thick = (1.5 * scale).round().max(1.0);
             let x = (at(field.caret) * scale).round();
             let rect = Rect::new(x, ((top + 1.0) * scale).round(), thick, ((font.line - 2.0) * scale).round());

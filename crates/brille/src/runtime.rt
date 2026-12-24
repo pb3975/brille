@@ -65,7 +65,7 @@ impl Cx {
     }
 
     /// Whether the element with this key has the keyboard's focus, as for a canvas that draws a caret. The view runs
-    /// again when the focus moves.
+    /// again when the focus moves. Nothing has it while another window does.
     pub fn has_focus(&self, key: &str) -> bool {
         self.focus.set(Focus { is_asked: true, ..self.focus.get() });
         self.focus.get().id == Some(key_id(key))
@@ -255,7 +255,7 @@ impl<S> Runtime<S> {
     }
 
     fn focus_now(&self) -> Focus {
-        Focus { id: self.core.focus, is_field: self.core.focused_field().is_some(), is_asked: false }
+        Focus { id: self.core.focus.filter(|_| self.core.is_active), is_field: self.core.focused_field().is_some(), is_asked: false }
     }
 
     /// Notes the sizes that the view asked for, and whether any isn't what it was told.
@@ -1103,6 +1103,23 @@ impl<S> Runtime<S> {
             self.key_up(key);
         }
         self.mods = Mods::NONE;
+    }
+
+    /// Says whether the window has the keyboard. When another gets it, an open menu closes, but not a dialog, which waits
+    /// for an answer.
+    pub fn set_active(&mut self, is_active: bool) {
+        if is_active == self.core.is_active {
+            return;
+        }
+        self.settle();
+        self.core.is_active = is_active;
+        self.core.touched = self.core.time;
+        let holds_floating = |i: &usize| (*i..self.core.nodes[*i].end).any(|n| self.core.nodes[n].is_floating());
+        if let Some(i) = self.top().filter(|i| !is_active && holds_floating(i)) {
+            self.dismiss(i);
+        }
+        self.settle();
+        self.show();
     }
 
     fn take_key(&mut self, press: KeyPress) -> bool {

@@ -1145,6 +1145,25 @@ fn escape_closes_what_is_on_top_and_the_focus_goes_back() {
 }
 
 #[test]
+fn a_menu_closes_when_another_window_gets_the_keyboard() {
+    fn view(open: &(bool, bool), _: &Cx) -> El<(bool, bool)> {
+        let list = || col().key("list").size(50.0, 20.0).anchored("face", Side::Below, Align::Start, 0.0).modal()
+            .on_dismiss(|s: &mut (bool, bool)| s.1 = false);
+        let dialog = |has_list: bool| col().key("dialog").size(90.0, 90.0).absolute(0.0, 0.0).modal().on_dismiss(|s: &mut (bool, bool)| s.0 = false)
+            .child(el().key("face").size(10.0, 10.0)).maybe(has_list.then(list));
+        col().full().maybe(open.0.then(|| dialog(open.1)))
+    }
+    let mut r = show((true, true), view);
+    r.set_active(true);
+    assert_eq!(r.state, (true, true));
+    r.set_active(false);
+    assert_eq!(r.state, (true, false));
+    r.set_active(true);
+    r.set_active(false);
+    assert_eq!(r.state, (true, false));
+}
+
+#[test]
 fn what_is_behind_a_dialog_gets_the_focus_once_that_closes() {
     /// How many of a dialog and the menu in it are open.
     fn layered(open: &u32, _: &Cx) -> El<u32> {
@@ -1256,6 +1275,21 @@ fn the_caret_blinks_as_calmly_after_days() {
         }
         assert!(wakes < 25, "{hours} hours: {wakes}");
     }
+}
+
+#[test]
+fn without_the_keyboard_no_caret_shows() {
+    let mut r = new_form();
+    r.click("name");
+    r.set_active(false);
+    r.render();
+    let bare = r.pixels().clone();
+    assert_eq!(r.frame(0.1).wake_in, None);
+    r.set_active(true);
+    r.render();
+    assert!(!same_pixels(&bare, r.pixels()));
+    assert!(r.frame(0.1).wake_in.is_some());
+    assert_eq!(r.focused().as_deref(), Some("name"));
 }
 
 #[test]

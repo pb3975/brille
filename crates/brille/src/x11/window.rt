@@ -31,6 +31,7 @@ const BUTTON_RELEASE: u8 = 5;
 const MOTION: u8 = 6;
 const ENTER: u8 = 7;
 const LEAVE: u8 = 8;
+const FOCUS_IN: u8 = 9;
 const FOCUS_OUT: u8 = 10;
 const EXPOSE: u8 = 12;
 const VISIBILITY: u8 = 15;
@@ -354,6 +355,7 @@ impl Window {
         }
         match event.kind() {
             KEY_PRESS => {
+                runtime.set_active(true);
                 if let Some(press) = self.keyboard.next(event.byte(1), event.short(28)) {
                     // A key that repeats has another name once Shift goes down, and comes up under both.
                     if !self.held.contains(&(event.byte(1), press.key)) {
@@ -402,10 +404,15 @@ impl Window {
             }
             MOTION | ENTER => runtime.pointer_move(x, y),
             LEAVE => runtime.pointer_leave(),
+            FOCUS_IN => runtime.set_active(true),
             FOCUS_OUT => {
                 self.held.clear();
                 runtime.release_keys();
-                runtime.pointer_leave();
+                // A window manager also takes the keyboard for a moment, to see what a key of its own does.
+                const GRAB: u8 = 1;
+                if event.byte(8) != GRAB {
+                    runtime.set_active(false);
+                }
             }
             VISIBILITY => {
                 const COVERED: u8 = 2;
