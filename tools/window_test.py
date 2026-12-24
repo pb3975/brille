@@ -268,6 +268,19 @@ class Other(threading.Thread):
             self.send(25, 0, struct.pack("<II", window, 0) + struct.pack("<BBH3I16x", 29, 0, 0, 0, window, clipboard))
         self.atom("sent")
 
+    def divide(self):
+        """Makes the screen two monitors side by side, and puts a panel of 100 pixels at the top."""
+        randr = self.ask(98, 0, struct.pack("<Hxx", 5) + b"RANDR")[9]
+        self.ask(randr, 0, struct.pack("<II", 1, 5))
+        outputs = self.ask(randr, 25, struct.pack("<I", self.root))
+        crtcs, = struct.unpack("<H", outputs[16:18])
+        for x, name, own in (0, "left", outputs[32 + crtcs * 4:][:4]), (500, "right", b""):
+            size = struct.pack("<IBBHhhHHII", self.atom(name), 0, 0, len(own) // 4, x, 0, 500, 700, 100, 100)
+            self.send(randr, 43, struct.pack("<I", self.root) + size + own)
+        self.change(self.root, self.atom("_NET_WORKAREA"), 6, 32, struct.pack("<8I", 0, 0, 1, 1, 0, 100, 1000, 600))
+        self.change(self.root, self.atom("_NET_CURRENT_DESKTOP"), 6, 32, struct.pack("<I", 1))
+        self.atom("sent")
+
     def close(self):
         """Asks the window to close."""
         for window in gallery():
@@ -341,7 +354,16 @@ def main():
         other.close()
         status = window.wait(5)
         print("ok      closing" if status == 0 else f"FAILED  closing: status {status}")
-        sys.exit(1 if failed or status else 0)
+
+        other.divide()
+        window = subprocess.Popen([program], env=os.environ | {"DISPLAY": DISPLAY, "BRILLE_SCALE": "1"})
+        shown = run("xdotool", "search", "--sync", "--onlyvisible", "--name", "Gallery").split()[0]
+        size = run("xdotool", "getwindowgeometry", shown).split()[-1]
+        fits = size == "492x560"
+        print("ok      a window on a small monitor" if fits else f"FAILED  a window on a small monitor is {size}")
+        other.close()
+        status |= window.wait(5)
+        sys.exit(1 if failed or status or not fits else 0)
     finally:
         if window and window.poll() is None:
             window.kill()

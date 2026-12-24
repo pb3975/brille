@@ -12,6 +12,8 @@ use std::os::unix::net::UnixStream;
 
 const INTERN_ATOM: u8 = 16;
 const CHANGE_PROPERTY: u8 = 18;
+const GET_PROPERTY: u8 = 20;
+const QUERY_EXTENSION: u8 = 98;
 
 // Atoms that every display has.
 pub const ATOM: u32 = 4;
@@ -26,6 +28,11 @@ pub fn longs(values: &[u32]) -> Vec<u8> {
         bytes.extend_from_slice(&value.to_le_bytes());
     }
     bytes
+}
+
+/// The numbers in the bytes of a property.
+pub fn numbers(bytes: &[u8]) -> Vec<u32> {
+    bytes.chunks_exact(4).map(|c| u32::from_le_bytes([c[0], c[1], c[2], c[3]])).collect()
 }
 
 /// The encoding of a `STRING`, which lacks most characters.
@@ -255,6 +262,21 @@ impl Connection {
     pub fn atom(&mut self, name: &str) -> Result<u32, String> {
         let request = Request::new(INTERN_ATOM, 0).short(name.len() as u16).short(0).data(name.as_bytes());
         Ok(self.ask(request)?.long(8))
+    }
+
+    /// What requests to an extension start with, and the first of its events, if the display has it.
+    pub fn extension(&mut self, name: &str) -> Result<Option<(u8, u8)>, String> {
+        let reply = self.ask(Request::new(QUERY_EXTENSION, 0).short(name.len() as u16).short(0).data(name.as_bytes()))?;
+        Ok((reply.byte(8) != 0).then(|| (reply.byte(9), reply.byte(10))))
+    }
+
+    /// The first 64 KB of a window's property. It is empty if there is none of this kind, where zero is any.
+    pub fn property(&mut self, window: u32, name: u32, kind: u32) -> Vec<u8> {
+        let Ok(reply) = self.ask(Request::new(GET_PROPERTY, 0).long(window).long(name).long(kind).long(0).long(16384)) else {
+            return Vec::new();
+        };
+        let length = reply.long(16) as usize * (reply.byte(1) as usize / 8);
+        reply.bytes.get(32..32 + length).unwrap_or(&[]).to_vec()
     }
 
     /// The bytes that fit into one request beside what else is in it.

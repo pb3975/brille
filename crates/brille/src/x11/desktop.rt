@@ -1,0 +1,81 @@
+//! What the desktop says of itself: how large things are, and how much room there is for a window.
+
+use super::connection::{Connection, Request, STRING, numbers};
+use brille_kernel::span::Bounds;
+use std::env;
+
+const QUERY_POINTER: u8 = 38;
+const RESOURCE_MANAGER: u32 = 23;
+
+/// What is left for the frame that the window manager puts around a window, in points.
+const FRAME: (f32, f32) = (8.0, 40.0);
+
+/// How many pixels a point has if `--scale` doesn't say: from `BRILLE_SCALE`, or else the desktop's text resolution.
+pub fn read_scale(connection: &mut Connection) -> f32 {
+    if let Some(scale) = env::var("BRILLE_SCALE").ok().and_then(|s| s.parse::<f32>().ok()) {
+        if scale >= 0.5 && scale <= 8.0 {
+            return scale;
+        }
+    }
+    let bytes = connection.property(connection.setup.root, RESOURCE_MANAGER, STRING);
+    let text = String::from_utf8_lossy(&bytes).to_string();
+    for line in text.lines() {
+        if let Some(value) = line.strip_prefix("Xft.dpi:") {
+            if let Ok(dpi) = value.trim().parse::<f32>() {
+                // To a quarter, so that thin lines are alike.
+                return (dpi / 96.0 * 4.0).round().max(4.0).min(16.0) / 4.0;
+            }
+        }
+    }
+    1.0
+}
+
+/// The most pixels that a new window should have, across and down: what is beside the panels of one monitor, without the
+/// window's frame.
+pub fn read_room(connection: &mut Connection, scale: f32) -> Result<(u32, u32), String> {
+    let root = connection.setup.root;
+    let screen = Bounds::new(0, 0, connection.setup.width as i32, connection.setup.height as i32);
+    let mut room = read_monitor(connection).unwrap_or(screen);
+    // For each desktop, its part of the screen.
+    let (areas, current) = (connection.atom("_NET_WORKAREA")?, connection.atom("_NET_CURRENT_DESKTOP")?);
+    let areas = numbers(&connection.property(root, areas, 0));
+    let current = numbers(&connection.property(root, current, 0)).first().copied().unwrap_or(0) as usize;
+    if let Some(area) = areas.chunks(4).nth(current).filter(|area| area.len() == 4) {
+        let free = room.clip(place(area[0] as i32, area[1] as i32, area[2], area[3]));
+        room = if free.is_empty() { room } else { free };
+    }
+    let less = |length: i32, frame: f32| (length - (frame * scale).round() as i32).max(1) as u32;
+    Ok((less(room.x.to - room.x.from, FRAME.0), less(room.y.to - room.y.from, FRAME.1)))
+}
+
+/// The monitor with the pointer, since new windows go there, or else the first one.
+fn read_monitor(connection: &mut Connection) -> Option<Bounds> {
+    let root = connection.setup.root;
+    let (randr, _) = connection.extension("RANDR").ok()??;
+    let version = connection.ask(Request::new(randr, 0).long(1).long(5)).ok()?;
+    if (version.long(8), version.long(12)) < (1, 5) {
+        return None;
+    }
+    let pointer = connection.ask(Request::new(QUERY_POINTER, 0).long(root)).ok()?;
+    let (x, y) = (pointer.short(16) as i16 as i32, pointer.short(18) as i16 as i32);
+    let reply = connection.ask(Request::new(randr, 42).long(root).long(1)).ok()?;
+    let mut first = None;
+    let mut at = 32;
+    while at + 24 <= reply.bytes.len() {
+        let across = (reply.short(at + 8) as i16 as i32, reply.short(at + 12) as u32);
+        let down = (reply.short(at + 10) as i16 as i32, reply.short(at + 14) as u32);
+        let monitor = place(across.0, down.0, across.1, down.1);
+        if monitor.contains(x, y) {
+            return Some(monitor);
+        }
+        first = first.or(Some(monitor).filter(|m| !m.is_empty()));
+        // Each has a list of the outputs that show it.
+        at += 24 + reply.short(at + 6) as usize * 4;
+    }
+    first
+}
+
+fn place(x: i32, y: i32, width: u32, height: u32) -> Bounds {
+    let end = |from: i32, length: u32| from.saturating_add(length.min(65535) as i32);
+    Bounds::new(x, y, end(x, width), end(y, height))
+}

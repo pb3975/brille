@@ -3,7 +3,7 @@
 //! A text that is too long for one request goes in parts. Each is put in a property, and the next one follows once the
 //! other side has deleted it. An empty one is the last.
 
-use super::connection::{ATOM, Connection, Packet, Request, STRING, longs, to_latin1};
+use super::connection::{ATOM, Connection, Packet, Request, STRING, longs, numbers, to_latin1};
 use std::rc::Rc;
 use std::time::Instant;
 
@@ -151,9 +151,8 @@ impl Clipboard {
         paste.heard = Instant::now();
         if kind == self.atoms.targets {
             // An app that doesn't tell its kinds may have any of them.
-            if !bytes.is_empty() {
-                paste.kinds.retain(|kind| bytes.chunks(4).any(|c| c == &kind.to_le_bytes()[..]));
-            }
+            let known = numbers(&bytes);
+            paste.kinds.retain(|kind| known.is_empty() || known.contains(kind));
         } else if found == self.atoms.incr {
             paste.parts = Some((0, Vec::new()));
             return None;

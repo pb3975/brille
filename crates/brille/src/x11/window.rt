@@ -5,24 +5,22 @@ use super::super::input::{Button, Cursor, Key};
 use super::super::runtime::{Env, Runtime};
 use super::clipboard::Clipboard;
 use super::connection::{ATOM, Connection, Packet, Request, STRING, longs};
+use super::desktop::{read_room, read_scale};
 use super::keyboard::Keyboard;
 use brille_kernel::span::Bounds;
 use brille_paint::Fonts;
 use std::collections::VecDeque;
-use std::env;
 use std::rc::Rc;
 use std::time::Instant;
 
 const CREATE_WINDOW: u8 = 1;
 const CHANGE_WINDOW: u8 = 2;
 const MAP_WINDOW: u8 = 8;
-const GET_PROPERTY: u8 = 20;
 const OPEN_FONT: u8 = 45;
 const CREATE_CONTEXT: u8 = 55;
 const PUT_IMAGE: u8 = 72;
 const CREATE_COLORMAP: u8 = 78;
 const CREATE_GLYPH_CURSOR: u8 = 94;
-const QUERY_EXTENSION: u8 = 98;
 const GET_KEYBOARD_MAPPING: u8 = 101;
 
 const KEY_PRESS: u8 = 2;
@@ -40,7 +38,6 @@ const CLIENT_MESSAGE: u8 = 33;
 const MAPPING: u8 = 34;
 
 // Atoms that every display has.
-const RESOURCE_MANAGER: u32 = 23;
 const WM_NAME: u32 = 39;
 const WM_NORMAL_HINTS: u32 = 40;
 const WM_SIZE_HINTS: u32 = 41;
@@ -89,30 +86,6 @@ fn held_bit(button: Button) -> u16 {
     }
 }
 
-/// How many pixels a point has if `--scale` doesn't say: from `BRILLE_SCALE`, or else the desktop's text resolution.
-fn read_scale(connection: &mut Connection) -> f32 {
-    if let Some(scale) = env::var("BRILLE_SCALE").ok().and_then(|s| s.parse::<f32>().ok()) {
-        if scale >= 0.5 && scale <= 8.0 {
-            return scale;
-        }
-    }
-    let request = Request::new(GET_PROPERTY, 0).long(connection.setup.root).long(RESOURCE_MANAGER).long(STRING).long(0).long(16384);
-    let Ok(reply) = connection.ask(request) else {
-        return 1.0;
-    };
-    let length = reply.long(16) as usize;
-    let text = String::from_utf8_lossy(reply.bytes.get(32..32 + length).unwrap_or(&[])).to_string();
-    for line in text.lines() {
-        if let Some(value) = line.strip_prefix("Xft.dpi:") {
-            if let Ok(dpi) = value.trim().parse::<f32>() {
-                // To a quarter, so that thin lines are alike.
-                return (dpi / 96.0 * 4.0).round().max(4.0).min(16.0) / 4.0;
-            }
-        }
-    }
-    1.0
-}
-
 fn read_keyboard(connection: &mut Connection) -> Result<Keyboard, String> {
     let (first, last) = (connection.setup.first_key, connection.setup.last_key);
     let count = last.saturating_sub(first).saturating_add(1);
@@ -129,12 +102,9 @@ fn read_keyboard(connection: &mut Connection) -> Result<Keyboard, String> {
 /// Asks the display to repeat a key that is held by its presses alone. Otherwise each comes with a release, and a game
 /// would think that the key came up.
 fn repeat_without_release(connection: &mut Connection) -> Result<Option<u8>, String> {
-    let name = b"XKEYBOARD";
-    let extension = connection.ask(Request::new(QUERY_EXTENSION, 0).short(name.len() as u16).short(0).data(name))?;
-    if extension.byte(8) == 0 {
+    let Some((opcode, event)) = connection.extension("XKEYBOARD")? else {
         return Ok(None);
-    }
-    let (opcode, event) = (extension.byte(9), extension.byte(10));
+    };
     // Version 1.0 for the core keyboard.
     if connection.ask(Request::new(opcode, 0).short(1).short(0))?.byte(1) == 0 {
         return Ok(None);
@@ -198,8 +168,8 @@ impl Window {
         let layout_event = repeat_without_release(&mut connection)?;
 
         let pixels = |points: f32| (points * scale).round().max(1.0).min(16384.0) as u32;
-        // No larger than the screen, unless the app needs that.
-        let (across, down) = (connection.setup.width as u32, connection.setup.height as u32);
+        // No larger than its room, unless the app needs that.
+        let (across, down) = read_room(&mut connection, scale)?;
         let (width, height) = (pixels(size.0).min(across.max(pixels(least.0))), pixels(size.1).min(down.max(pixels(least.1))));
         let (id, colormap, context) = (connection.new_id(), connection.new_id(), connection.new_id());
         let (root, visual) = (connection.setup.root, connection.setup.visual);
