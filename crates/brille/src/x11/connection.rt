@@ -16,6 +16,9 @@ const INTERN_ATOM: u8 = 16;
 const CHANGE_PROPERTY: u8 = 18;
 const GET_PROPERTY: u8 = 20;
 const SEND_EVENT: u8 = 25;
+pub const CREATE_PIXMAP: u8 = 53;
+pub const FREE_PIXMAP: u8 = 54;
+pub const CREATE_CONTEXT: u8 = 55;
 const PUT_IMAGE: u8 = 72;
 const QUERY_EXTENSION: u8 = 98;
 

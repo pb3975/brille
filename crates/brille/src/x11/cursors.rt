@@ -1,7 +1,7 @@
 //! What the pointer looks like: the shapes of the desktop's cursor theme, or else those that every display has.
 
 use super::super::input::Cursor;
-use super::connection::{Connection, Request, numbers};
+use super::connection::{CREATE_CONTEXT, CREATE_PIXMAP, Connection, FREE_PIXMAP, Request, numbers};
 use super::desktop::setting;
 use brille_kernel::span::Bounds;
 use std::env;
@@ -9,9 +9,6 @@ use std::fs;
 use std::io::Read;
 
 const OPEN_FONT: u8 = 45;
-const CREATE_PIXMAP: u8 = 53;
-const FREE_PIXMAP: u8 = 54;
-const CREATE_CONTEXT: u8 = 55;
 const FREE_CONTEXT: u8 = 60;
 const CREATE_GLYPH_CURSOR: u8 = 94;
 const FREE_CURSOR: u8 = 95;

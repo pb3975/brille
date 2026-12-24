@@ -4,7 +4,7 @@ use super::super::app::{App, Timers};
 use super::super::input::{Button, Cursor, Key};
 use super::super::runtime::{Env, Runtime};
 use super::clipboard::Clipboard;
-use super::connection::{ATOM, Connection, Packet, Request, STRING, host_name, longs, numbers, to_latin1};
+use super::connection::{ATOM, CREATE_CONTEXT, CREATE_PIXMAP, Connection, FREE_PIXMAP, Packet, Request, STRING, host_name, longs, numbers, to_latin1};
 use super::cursors::Cursors;
 use super::desktop::{RESOURCE_MANAGER, fit, read_scale, to_pixels};
 use super::keyboard::Keyboard;
@@ -18,7 +18,7 @@ const CREATE_WINDOW: u8 = 1;
 const CHANGE_WINDOW: u8 = 2;
 const MAP_WINDOW: u8 = 8;
 const CONFIGURE_WINDOW: u8 = 12;
-const CREATE_CONTEXT: u8 = 55;
+const COPY_AREA: u8 = 62;
 const CREATE_COLORMAP: u8 = 78;
 const GET_KEYBOARD_MAPPING: u8 = 101;
 
@@ -66,6 +66,9 @@ struct Window {
     connection: Connection,
     id: u32,
     context: u32,
+    /// Has the pixels of the last frame, and is as large as that.
+    pixmap: u32,
+    pixmap_size: Bounds,
     atoms: Atoms,
     keyboard: Keyboard,
     cursors: Cursors,
@@ -176,7 +179,7 @@ impl Window {
         );
         // To hear when the desktop's settings change.
         connection.send(Request::new(CHANGE_WINDOW, 0).long(root).long(0x800).long(0x400000));
-        // No events about copies, since there are none.
+        // No events about copies, since the pixmap has all that is copied.
         connection.send(Request::new(CREATE_CONTEXT, 0).long(context).long(id).long(0x10000).long(0));
         let cursors = Cursors::new(&mut connection, scale);
         let clipboard = Clipboard::new(&mut connection, id)?;
@@ -185,6 +188,8 @@ impl Window {
             connection,
             id,
             context,
+            pixmap: 0,
+            pixmap_size: Bounds::new(0, 0, 0, 0),
             atoms,
             keyboard,
             cursors,
@@ -254,13 +259,31 @@ impl Window {
         self.connection.set_property(self.id, name, kind, format, data);
     }
 
-    /// Sends the pixels of an area.
-    fn put<S>(&mut self, runtime: &Runtime<S>, area: Bounds) {
+    /// Shows a frame, of which these areas are new, and those that lost their pixels.
+    fn show<S>(&mut self, runtime: &Runtime<S>, mut areas: Vec<Bounds>, exposed: Vec<Bounds>) {
         let pixels = runtime.pixels();
-        let area = area.clip(pixels.bounds());
-        if !area.is_empty() {
+        let size = pixels.bounds();
+        if self.pixmap_size != size {
+            if self.pixmap != 0 {
+                self.connection.send(Request::new(FREE_PIXMAP, 0).long(self.pixmap));
+            }
+            self.pixmap = self.connection.new_id();
+            self.pixmap_size = size;
+            let (width, height) = (size.x.to as u16, size.y.to as u16);
+            self.connection.send(Request::new(CREATE_PIXMAP, 24).long(self.pixmap).long(self.id).short(width).short(height));
+            areas = vec![size];
+        }
+        let inside = |areas: Vec<Bounds>| areas.into_iter().map(|a| a.clip(size)).filter(|a| !a.is_empty()).collect::<Vec<_>>();
+        let areas = inside(areas);
+        for area in &areas {
             let (left, right) = (area.x.from as usize, area.x.to as usize);
-            self.connection.put_pixels(self.id, self.context, 24, area, |y| &pixels.row(y)[left..right]);
+            self.connection.put_pixels(self.pixmap, self.context, 24, *area, |y| &pixels.row(y)[left..right]);
+        }
+        for area in areas.into_iter().chain(inside(exposed)) {
+            let (x, y) = (area.x.from as u16, area.y.from as u16);
+            let (width, height) = (area.x.to as u16 - x, area.y.to as u16 - y);
+            let copy = Request::new(COPY_AREA, 0).long(self.pixmap).long(self.id).long(self.context);
+            self.connection.send(copy.short(x).short(y).short(x).short(y).short(width).short(height));
         }
     }
 
@@ -521,12 +544,9 @@ pub fn run<S>(app: App<S>) -> Result<(), String> {
         // quick doesn't get more frames than a screen shows.
         let is_due = window.connection.fences == 0 && until_due(drawn) == 0.0;
         if is_shown && is_due {
-            let mut areas = runtime.render();
-            areas.append(&mut exposed);
-            if !areas.is_empty() {
-                for area in areas {
-                    window.put(&runtime, area);
-                }
+            let areas = runtime.render();
+            if !areas.is_empty() || !exposed.is_empty() {
+                window.show(&runtime, areas, exposed);
                 window.connection.fence(window.id);
                 drawn = Some(now);
             }
