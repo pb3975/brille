@@ -21,6 +21,10 @@ const SUPER: u16 = 64;
 /// The key to the right of the space bar, on most layouts but the American.
 const ALT_GR: u16 = 128;
 
+/// The rows of an American keyboard, from the lowest one up: the number of the first key, which is the same on all PCs, and
+/// the letters.
+const AMERICAN: [(u8, &str); 3] = [(52, "zxcvbnm"), (38, "asdfghjkl"), (24, "qwertyuiop")];
+
 impl Keyboard {
     fn symbol(&self, code: u8, column: usize) -> u32 {
         if code < self.first || column >= self.per_key {
@@ -86,12 +90,19 @@ impl Keyboard {
 
         // Ctrl+C is the same key while a Greek or Cyrillic layout is on.
         if has(CONTROL) && !(0x20..0x7f).contains(&symbol) {
-            let latin = self.symbol(code, 0);
-            if (0x61..0x7b).contains(&latin) {
-                symbol = latin;
-            }
+            symbol = self.latin(code).unwrap_or(symbol);
         }
         symbol
+    }
+
+    /// The Latin letter of a key, for shortcuts. If neither layout has such letters, it is that of an American keyboard.
+    fn latin(&self, code: u8) -> Option<u32> {
+        let own = |code: u8| [0, 2].iter().map(|column| self.symbol(code, *column)).find(|symbol| (0x61..0x7b).contains(symbol));
+        if (0..=u8::MAX).any(|code| own(code).is_some()) {
+            return own(code);
+        }
+        let (first, letters) = AMERICAN.iter().find(|row| code >= row.0)?;
+        letters.as_bytes().get((code - first) as usize).map(|letter| *letter as u32)
     }
 
     /// What a press means by itself, given the state of the other keys. A key such as Control means nothing.
@@ -304,10 +315,14 @@ mod tests {
 
     #[test]
     fn shortcuts_work_in_any_script() {
-        // The key of `c` with `с` in its second layout.
-        let k = Keyboard { first: 8, per_key: 4, symbols: vec![0x63, 0x43, 0x6d3, 0x6f3], accent: None };
-        assert_eq!(k.read(8, 1 << 13).unwrap().key, Key::Char('с'));
-        assert_eq!(k.read(8, 1 << 13 | CONTROL).unwrap().key, Key::Char('c'));
+        // The key of `c`, with `с` in the second layout, in the first and in the only one, and that to the right of `l`.
+        let second = |symbols: Vec<u32>| Keyboard { first: 54, per_key: 4, symbols, accent: None };
+        for (k, group) in [(second(vec![0x63, 0x43, 0x6d3, 0x6f3]), 1 << 13), (second(vec![0x6d3, 0x6f3, 0x63, 0x43]), 0), (second(vec![0x6d3, 0x6f3, 0, 0]), 0)] {
+            assert_eq!(k.read(54, group).unwrap().key, Key::Char('с'));
+            assert_eq!(k.read(54, group | CONTROL).unwrap().key, Key::Char('c'));
+        }
+        let k = Keyboard { first: 47, per_key: 2, symbols: vec![0x6d6, 0x6f6], accent: None };
+        assert_eq!(k.read(47, CONTROL).unwrap().key, Key::Char('ж'));
     }
 
     #[test]
