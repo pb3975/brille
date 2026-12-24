@@ -4,7 +4,7 @@ A native UI library for [Rattle](https://github.com/anthropics/rattle), in the s
 
 ![A system monitor made with Brille](docs/images/monitor.png)
 
-Brille is written in Rattle from the pixels up. It draws the shapes and the text itself, and talks to the X11 display over a socket, so there is no C library, no browser and no GPU code under it. A finished app is one static file, of 1.4 MB for the gallery.
+Brille is written in Rattle from the pixels up. It draws the shapes and the text itself, and talks to the X11 display over a socket, so there is no C library, no browser and no GPU code under it. A finished app is one static file, of 1.5 MB for the gallery.
 
 Rattle's prover checks every crate, for memory safety at least. See [what is proved](#what-is-proved), and what isn't.
 
