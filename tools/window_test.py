@@ -61,6 +61,13 @@ STEPS = [
      [*FIELD_HEADLESS, "paste " + LONG + "x", "key Tab"]),
     ("a paste that never comes", [lambda other: other.offer(None), *FIELD, ["key", "--delay", "0", "ctrl+v", "y", "Tab"]],
      [*FIELD_HEADLESS, "type y", "key Tab"]),
+    # Nothing is drawn meanwhile, and all of it is there afterwards.
+    ("keys while the window is covered", [
+        *FIELD, lambda other: other.cover(), ["type", "covered"], ["key", "Tab"], lambda other: other.uncover()],
+     [*FIELD_HEADLESS, "type covered", "key Tab"]),
+    ("keys while the window is minimized", [
+        *FIELD, lambda other: other.hide("_NET_WM_STATE_HIDDEN"), ["type", "minimized"], ["key", "Tab"], lambda other: other.hide()],
+     [*FIELD_HEADLESS, "type minimized", "key Tab"]),
     ("an app that asks for pastes to do harm", [*FIELD, ["key", "ctrl+c"], lambda other: other.ask_for_harm(), ["type", "z"], ["key", "Tab"]],
      [*FIELD_HEADLESS, "type z", "key Tab"]),
 ]
@@ -258,6 +265,41 @@ class Other(threading.Thread):
                 sys.exit(f"the clipboard has {got and len(got)} bytes as {kind}, and not {len(text)}")
             time.sleep(0.05)
 
+    def cover(self):
+        self.lid = self.window + 1
+        # Placed by hand, in front of all.
+        self.send(1, 0, struct.pack("<IIhhHHHHIII", self.lid, self.root, 0, 0, 1000, 700, 0, 0, 0, 0x200, 1))
+        self.send(8, 0, struct.pack("<I", self.lid))
+        self.start_watch()
+
+    def uncover(self):
+        self.end_watch()
+        self.send(4, 0, struct.pack("<I", self.lid))
+        self.atom("sent")
+
+    def hide(self, *states):
+        """Says that the window is minimized, or that it no longer is."""
+        if not states:
+            self.end_watch()
+        for window in gallery():
+            self.change(window, self.atom("_NET_WM_STATE"), 4, 32, struct.pack(f"<{len(states)}I", *map(self.atom, states)))
+        if states:
+            self.start_watch()
+
+    def start_watch(self):
+        self.atom("sent")
+        time.sleep(0.2)
+        self.written = self.count_written()
+
+    def end_watch(self):
+        time.sleep(0.6)
+        written = self.count_written() - self.written
+        if written > 1000:
+            sys.exit(f"the window sent {written} bytes while nothing of it could be seen")
+
+    def count_written(self):
+        return int(pathlib.Path(f"/proc/{self.app.pid}/io").read_text().split("wchar: ")[1].split()[0])
+
     def ask_for_harm(self):
         """Says that the window itself and the root ask for the clipboard, and that the window lost it."""
         clipboard, name = self.atom("CLIPBOARD"), self.atom("WM_NAME")
@@ -342,6 +384,7 @@ def main():
         # With no window manager, keys go to where the pointer is unless a window has the focus.
         run("xdotool", "windowfocus", "--sync", shown)
         script, failed, other = [], False, Other()
+        other.app = window
         for name, live, headless in STEPS:
             for step in live:
                 if callable(step):

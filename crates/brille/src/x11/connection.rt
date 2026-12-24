@@ -10,6 +10,7 @@ use std::os::fd::AsRawFd;
 use std::os::linux;
 use std::os::unix::net::UnixStream;
 
+const GET_WINDOW_ATTRIBUTES: u8 = 3;
 const INTERN_ATOM: u8 = 16;
 const CHANGE_PROPERTY: u8 = 18;
 const GET_PROPERTY: u8 = 20;
@@ -158,6 +159,8 @@ pub struct Connection {
     pub setup: Setup,
     /// Fences that the server hasn't answered yet.
     pub fences: u32,
+    /// Whether any of the window can be seen. An answer to a fence can end this, and only an event can start it.
+    pub is_seen: bool,
 }
 
 /// The host and the number of a display, from a name such as `:0` or `there:10.0`.
@@ -249,6 +252,7 @@ impl Connection {
             sent: 0,
             setup,
             fences: 0,
+            is_seen: false,
         })
     }
 
@@ -395,10 +399,10 @@ impl Connection {
         }
     }
 
-    /// Asks for an answer that comes only once the server has done all that was sent before.
-    pub fn fence(&mut self) {
-        const GET_INPUT_FOCUS: u8 = 43;
-        self.send(Request::new(GET_INPUT_FOCUS, 0));
+    /// Asks for an answer that comes only once the server has done all that was sent before. It also tells whether the
+    /// window is still there to be seen, since no event says that the frame around it was taken away with a workspace.
+    pub fn fence(&mut self, window: u32) {
+        self.send(Request::new(GET_WINDOW_ATTRIBUTES, 0).long(window));
         self.fences += 1;
     }
 
@@ -420,11 +424,16 @@ impl Connection {
         Ok(())
     }
 
-    /// Outside `ask`, every reply is a fence's. An error is of a request that needs no answer, and is ignored.
+    /// Outside `ask`, every reply is a fence's. An error is so too if the window is gone, and otherwise it is of a request
+    /// that needs no answer, and is ignored.
     fn sort(&mut self, packet: Packet) {
+        const VIEWABLE: u8 = 2;
         match packet.byte(0) {
-            0 => {}
-            1 => self.fences = self.fences.saturating_sub(1),
+            0 if packet.byte(10) != GET_WINDOW_ATTRIBUTES => {}
+            0 | 1 => {
+                self.fences = self.fences.saturating_sub(1);
+                self.is_seen &= packet.byte(0) == 1 && packet.byte(26) == VIEWABLE;
+            }
             _ => self.waiting.push_back(packet),
         }
     }

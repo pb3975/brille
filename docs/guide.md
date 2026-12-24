@@ -60,7 +60,7 @@ Give a `key` to every element that a test, a script or a person's focus has to f
 
 ## Things that move
 
-For an interface, use `.motion(spring)` and `.enter(..)`, and nothing else. For a game or a simulation, `App::on_frame(|s, dt| ..)` runs before each frame, and gives whether there is more to come. The window draws at most 120 frames a second. A simulation has to give the same result at any rate, so step it by a fixed time, and keep the rest of `dt` for the next frame.
+For an interface, use `.motion(spring)` and `.enter(..)`, and nothing else. For a game or a simulation, `App::on_frame(|s, dt| ..)` runs before each frame, and gives whether there is more to come. The window draws at most 120 frames a second, and none while it is minimized or covered. What has to go on then belongs in a timer or a thread. A simulation has to give the same result at any rate, so step it by a fixed time, and keep the rest of `dt` for the next frame.
 
 For keys that are held, note them in `on_key` and forget them in `on_key_up`. A held key repeats, so `on_key` comes several times.
 

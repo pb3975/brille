@@ -4,7 +4,7 @@ use super::super::app::{App, Timers};
 use super::super::input::{Button, Cursor, Key};
 use super::super::runtime::{Env, Runtime};
 use super::clipboard::Clipboard;
-use super::connection::{ATOM, Connection, Packet, Request, STRING, longs};
+use super::connection::{ATOM, Connection, Packet, Request, STRING, longs, numbers};
 use super::desktop::{RESOURCE_MANAGER, fit, read_scale, to_pixels};
 use super::keyboard::Keyboard;
 use brille_kernel::span::Bounds;
@@ -33,6 +33,7 @@ const ENTER: u8 = 7;
 const LEAVE: u8 = 8;
 const FOCUS_OUT: u8 = 10;
 const EXPOSE: u8 = 12;
+const VISIBILITY: u8 = 15;
 const UNMAP: u8 = 18;
 const CONFIGURE: u8 = 22;
 const PROPERTY: u8 = 28;
@@ -55,6 +56,8 @@ struct Atoms {
     delete: u32,
     utf8: u32,
     net_name: u32,
+    state: u32,
+    hidden: u32,
 }
 
 struct Window {
@@ -80,6 +83,8 @@ struct Window {
     /// The keys that are down, by their numbers, and what each meant when it went down.
     held: Vec<(u8, Key)>,
     layout_event: Option<u8>,
+    /// The window manager says so, as of a window that is minimized.
+    is_hidden: bool,
     is_closed: bool,
 }
 
@@ -170,6 +175,8 @@ impl Window {
             delete: connection.atom("WM_DELETE_WINDOW")?,
             utf8: connection.atom("UTF8_STRING")?,
             net_name: connection.atom("_NET_WM_NAME")?,
+            state: connection.atom("_NET_WM_STATE")?,
+            hidden: connection.atom("_NET_WM_STATE_HIDDEN")?,
         };
         let keyboard = read_keyboard(&mut connection)?;
         let layout_event = repeat_without_release(&mut connection)?;
@@ -180,7 +187,7 @@ impl Window {
         connection.send(Request::new(CREATE_COLORMAP, 0).long(colormap).long(root).long(visual));
 
         // The ground's color, no border, the old pixels kept in place while resizing, the events, and the colormap.
-        let events: u32 = 1 | 2 | 4 | 8 | 0x10 | 0x20 | 0x40 | 0x8000 | 0x20000 | 0x200000 | 0x400000;
+        let events: u32 = 1 | 2 | 4 | 8 | 0x10 | 0x20 | 0x40 | 0x8000 | 0x10000 | 0x20000 | 0x200000 | 0x400000;
         connection.send(
             Request::new(CREATE_WINDOW, 24)
                 .long(id)
@@ -223,6 +230,7 @@ impl Window {
             later: VecDeque::new(),
             held: Vec::new(),
             layout_event,
+            is_hidden: false,
             is_closed: false,
         };
         window.set_title(title);
@@ -399,11 +407,17 @@ impl Window {
                 runtime.release_keys();
                 runtime.pointer_leave();
             }
+            VISIBILITY => {
+                const COVERED: u8 = 2;
+                self.connection.is_seen = event.byte(8) != COVERED;
+            }
             EXPOSE => {
+                self.connection.is_seen = true;
                 let (x, y) = (event.short(8) as i32, event.short(10) as i32);
                 exposed.push(Bounds::new(x, y, x + event.short(12) as i32, y + event.short(14) as i32));
             }
             UNMAP => {
+                self.connection.is_seen = false;
                 runtime.release_button();
                 runtime.pointer_leave();
             }
@@ -415,6 +429,10 @@ impl Window {
                 self.is_closed = true;
             }
             PROPERTY if event.long(4) == self.connection.setup.root && event.long(8) == RESOURCE_MANAGER => self.follow_scale()?,
+            PROPERTY if event.long(4) == self.id && event.long(8) == self.atoms.state => {
+                let states = numbers(&self.connection.property(self.id, self.atoms.state, ATOM));
+                self.is_hidden = states.contains(&self.atoms.hidden);
+            }
             MAPPING => self.keyboard = read_keyboard(&mut self.connection)?,
             kind if Some(kind) == self.layout_event => self.keyboard = read_keyboard(&mut self.connection)?,
             _ => {
@@ -472,7 +490,8 @@ pub fn run<S>(app: App<S>) -> Result<(), String> {
     let mut last = Instant::now();
     let mut timers = Timers::new(timers);
     let mut wait: Option<f32> = Some(0.0);
-    let mut is_mapped = false;
+    // While nothing of the window can be seen, nothing is drawn and nothing moves. Timers and wakers go on.
+    let mut is_shown = false;
     let mut drawn: Option<Instant> = None;
     let mut ticked: Option<Instant> = None;
     loop {
@@ -482,7 +501,7 @@ pub fn run<S>(app: App<S>) -> Result<(), String> {
         let now = Instant::now();
         let dt = now.duration_since(last).as_secs_f32();
         last = now;
-        let tick = if until_due(ticked) == 0.0 {
+        let tick = if is_shown && until_due(ticked) == 0.0 {
             let tick = ticked.map_or(dt, |at| now.duration_since(at).as_secs_f32());
             ticked = Some(now);
             Some(tick)
@@ -527,18 +546,22 @@ pub fn run<S>(app: App<S>) -> Result<(), String> {
 
         let pulse = runtime.frame(0.0);
         window.set_cursor(runtime.cursor());
-        is_mapped |= !exposed.is_empty();
+        let was_shown = is_shown;
+        is_shown = window.connection.is_seen && !window.is_hidden;
+        if is_shown && !was_shown {
+            runtime.invalidate();
+        }
         // While the server is still drawing the last frame, another would only wait behind it. And a server that is
         // quick doesn't get more frames than a screen shows.
         let is_due = window.connection.fences == 0 && until_due(drawn) == 0.0;
-        if is_mapped && is_due {
+        if is_shown && is_due {
             let mut areas = runtime.render();
             areas.append(&mut exposed);
             if !areas.is_empty() {
                 for area in areas {
                     window.put(&runtime, area);
                 }
-                window.connection.fence();
+                window.connection.fence(window.id);
                 drawn = Some(now);
             }
         } else if !exposed.is_empty() {
@@ -546,7 +569,9 @@ pub fn run<S>(app: App<S>) -> Result<(), String> {
             runtime.invalidate();
         }
 
-        wait = if pulse.is_moving || !is_due {
+        wait = if !is_shown {
+            timers.next().into_iter().chain(window.clipboard.patience()).reduce(f32::min)
+        } else if pulse.is_moving || !is_due {
             // If the server is what this waits for, its answer ends the wait sooner.
             Some(if window.connection.fences > 0 { FRAME } else { until_due(drawn).max(until_due(ticked)).max(0.001) })
         } else {

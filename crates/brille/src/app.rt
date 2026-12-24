@@ -132,7 +132,8 @@ impl<S> App<S> {
     }
 
     /// Runs this before each frame, with the seconds since the last one, for a game or a simulation. It gives whether
-    /// anything still moves. Once it doesn't, the app sleeps, and the next event wakes it.
+    /// anything still moves. Once it doesn't, the app sleeps, and the next event wakes it. A window that can't be seen has
+    /// no frames, and only timers and wakers go on.
     pub fn on_frame(mut self, run: fn(&mut S, f32) -> bool) -> Self {
         self.on_frame = Some(run);
         self
