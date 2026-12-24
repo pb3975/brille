@@ -61,7 +61,7 @@ fn view(s: &State, _: &Cx) -> El<State> {
 }
 
 fn main() -> u8 {
-    let mut r = Runtime::new(new_state(true), view, (1280.0, 820.0), Env { is_dark: true, scale: 2.0 });
+    let mut r = Runtime::new(new_state(true), view, (1280.0, 1300.0), Env { is_dark: true, scale: 2.0 });
     r.finish_motion();
     r.render();
     let _ = std::fs::write("build/cards.png", png::encode(r.pixels()));

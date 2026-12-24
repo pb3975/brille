@@ -28,6 +28,97 @@ index f5e01406..b6b991a8 100644
      "examples/hello",
      "examples/hello-400k",
      "examples/hello-floor",
+diff --git a/crates/rune-devtools/src/tooling/headless/capture.rs b/crates/rune-devtools/src/tooling/headless/capture.rs
+index 56f85a9b..ec63a443 100644
+--- a/crates/rune-devtools/src/tooling/headless/capture.rs
++++ b/crates/rune-devtools/src/tooling/headless/capture.rs
+@@ -725,6 +725,13 @@ impl HeadlessLoop<'_> {
+         if v.is_empty() { 0.0 } else { v[((v.len() - 1) as f64 * p).round() as usize] }
+     };
+     if !state.cpu_ms.is_empty() {
++        if std::env::var_os("CPU_SAMPLES").is_some() {
++            assert!(state.cpu.is_some() && state.gpu.is_none());
++            eprintln!("CpuPainter {}x{} {} frames",state.wp,state.hp,state.cpu_ms.len());
++            for ms in state.cpu_ms.iter().skip(240) {
++                println!("C {ms:.9}");
++            }
++        }
+         let mut sorted = state.cpu_ms.clone();
+         #[cfg(feature = "frame-profile")]
+         state.profile.report();
+diff --git a/crates/rune-devtools/src/tooling/headless/frame/host.rs b/crates/rune-devtools/src/tooling/headless/frame/host.rs
+index 466db5dd..e77817b3 100644
+--- a/crates/rune-devtools/src/tooling/headless/frame/host.rs
++++ b/crates/rune-devtools/src/tooling/headless/frame/host.rs
+@@ -570,6 +570,10 @@ impl ErasedFrame<'_, '_, '_> {
+         let decode_ms = self.app.rt_mut().paint.take_video_decode_ms();
+         let ui_ms = (ms - decode_ms).max(0.0);
+         s.idle &= !info.animating;
++        if s.cpu.is_some() && s.args.frames.is_some() {
++            assert_eq!(s.target_rendered_frame, Some(self.k));
++            assert_eq!((s.wp,s.hp), (2560,2600));
++        }
+         s.cpu_ms.push(ui_ms);
+         if self.k > 0 {
+             if info.animating { s.anim_ms.push(ui_ms) } else { s.rest_ms.push(ui_ms) }
+diff --git a/crates/rune-host/src/app/headless_stepper/stepper.rs b/crates/rune-host/src/app/headless_stepper/stepper.rs
+index 4c14d166..f47d7af9 100644
+--- a/crates/rune-host/src/app/headless_stepper/stepper.rs
++++ b/crates/rune-host/src/app/headless_stepper/stepper.rs
+@@ -122,6 +122,11 @@ pub use stub::HeadlessStepper;
+ 
+ #[cfg(any(feature = "tooling", feature = "devtools", all(debug_assertions, feature = "json"), test, feature = "test-hooks"))]
+ impl<S: 'static> HeadlessStepper<S> {
++    /// Consume both host timestamps from exactly one submitted frame.
++    pub fn cards_times(&self) -> (std::time::Instant, std::time::Instant) {
++        render::CARDS_TIMES.with(|t| t.take().unwrap())
++    }
++
+     /// Creates a new deterministic headless stepper, using the app's [`App::with_gpu`] device if
+     /// installed or creating a fresh headless [`Gpu`] device.
+     pub fn new(mut app: App<S>, config: HeadlessStepperConfig) -> Result<Self, String> {
+diff --git a/crates/rune-host/src/app/headless_stepper/stepper/render.rs b/crates/rune-host/src/app/headless_stepper/stepper/render.rs
+index 0f66d2c3..2c9a5ee5 100644
+--- a/crates/rune-host/src/app/headless_stepper/stepper/render.rs
++++ b/crates/rune-host/src/app/headless_stepper/stepper/render.rs
+@@ -246,7 +246,11 @@ use super::resolve_stepper_capture_plan;
+         None
+     };
+ 
+-    let copied_to_target = if has_acquired && !hdr_encode {
++    static SKIP_COPY: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
++    let copied_to_target = if *SKIP_COPY.get_or_init(|| std::env::var_os("SNAP").is_none()) {
++        assert!(!has_acquired && !want_cpu_sink && capture_batch.is_none());
++        false
++    } else if has_acquired && !hdr_encode {
+         if want_cpu_sink {
+             encoder.copy_texture_to_texture(
+                 out_texture.as_image_copy(),
+@@ -343,6 +347,12 @@ use super::resolve_stepper_capture_plan;
+     {
+         let _submit = StageGuard::enter(FrameStage::Submit);
+         let _ = renderer.submit(&gpu.queue, args.encoder);
++        let submitted = std::time::Instant::now();
++        static WAIT: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
++        if *WAIT.get_or_init(|| std::env::var_os("WAIT").is_some()) {
++            rune_gpu::health::poll(&gpu.device, rune_gpu::PollType::wait_indefinitely()).unwrap();
++        }
++        CARDS_TIMES.with(|t| assert!(t.replace(Some((submitted, std::time::Instant::now()))).is_none()));
+     }
+     let submit_ms = sanitize_ms(submit_start.elapsed().as_secs_f64() * 1000.0);
+     let encode_ms = sanitize_ms(args.upload_ms + args.encode_start.elapsed().as_secs_f64() * 1000.0);
+@@ -648,4 +658,9 @@ use super::resolve_stepper_capture_plan;
+     }
+     *sink_frame_index += 1;
+     Ok(())
+-}
+\ No newline at end of file
++}
++
++thread_local! {
++    pub(super) static CARDS_TIMES: std::cell::Cell<Option<(std::time::Instant, std::time::Instant)>> =
++        const { std::cell::Cell::new(None) };
++}
 diff --git a/examples/cards/Cargo.toml b/examples/cards/Cargo.toml
 new file mode 100644
 index 00000000..c1dda5bb
@@ -47,10 +138,10 @@ index 00000000..c1dda5bb
 +workspace = true
 diff --git a/examples/cards/src/main.rs b/examples/cards/src/main.rs
 new file mode 100644
-index 00000000..f24bbc46
+index 00000000..ede784a2
 --- /dev/null
 +++ b/examples/cards/src/main.rs
-@@ -0,0 +1,67 @@
+@@ -0,0 +1,120 @@
 +//! 48 cards, the scene of `perf-bench`'s `static_repaint`. `cards` counts in every badge each frame, and with
 +//! CARDS=one only in the first. `--frames N` runs N frames with no window; `cards list` times the frame up to its draw list.
 +use rune::{AppSpec, Color, Cx, El, Env, Runtime, TextStyle, col, el, row, text};
@@ -97,24 +188,77 @@ index 00000000..f24bbc46
 +
 +fn main() {
 +    if std::env::args().nth(1).as_deref() == Some("list") {
-+        let mut rt = Runtime::new(State::new(), view, (1280.0, 820.0), Env { system_dark: true, scale: 2.0 });
-+        for _ in 0..240 { rt.frame(1.0 / 120.0); }
-+        let mut painted = rt.paint_rect_at_scale([0.0, 0.0, 1280.0, 820.0], 2.0).unwrap();
-+        let mut times = Vec::new();
-+        for _ in 0..3000 {
++        let mut rt = Runtime::new(State::new(), view, (1280.0, 1300.0), Env { system_dark: true, scale: 2.0 });
++        rt.frame(1.0 / 120.0);
++        let mut painted = rt.paint_rect_at_scale([0.0, 0.0, 1280.0, 1300.0], 2.0).unwrap();
++        let paced = std::env::var_os("PACED").is_some();
++        let epoch = std::time::Instant::now();
++        let mut times = Vec::with_capacity(1000);
++        for i in 0..1240 {
++            if paced {
++                let deadline = epoch + std::time::Duration::from_secs_f64(i as f64 / 120.);
++                std::thread::sleep(deadline.saturating_duration_since(std::time::Instant::now()));
++            }
 +            let start = std::time::Instant::now();
 +            rt.state.step();
 +            rt.invalidate();
 +            rt.frame(1.0 / 120.0);
-+            rt.paint_rect_at_scale_into([0.0, 0.0, 1280.0, 820.0], 2.0, &mut painted).unwrap();
-+            times.push(start.elapsed().as_secs_f64() * 1e3);
++            rt.paint_rect_at_scale_into([0.0, 0.0, 1280.0, 1300.0], 2.0, &mut painted).unwrap();
++            if i >= 240 { times.push((start.duration_since(epoch),start.elapsed())); }
 +        }
-+        times.sort_by(f64::total_cmp);
-+        println!("rune list: median {:.3} ms, p95 {:.3} ms, {} instances", times[1500], times[2850], painted.instances.len());
++        eprintln!("Rune list {} instances",painted.instances.len());
++        for (t,d) in times { println!("S {} {} 0 0", t.as_nanos(), d.as_nanos()); }
++        return;
++    }
++    if let Ok(n) = std::env::var("CARD_FRAMES") {
++        use std::time::{Instant,Duration};
++        let n: usize = n.parse().unwrap();
++        let paced = std::env::var_os("PACED").is_some();
++        let wait = std::env::var_os("WAIT").is_some();
++        let app = rune::App::new(AppSpec::new("Cards", (1280.0, 1300.0), State::new, view));
++        let mut runner = app.headless_stepper(rune::tooling::HeadlessStepperConfig {
++            scale: 2.0, fps: 120., gpu_timestamps: wait, ..Default::default()
++        }).unwrap();
++        let info = runner.gpu().adapter.get_info();
++        eprintln!("Rune adapter {info:?}, whole_frames_reason={:?}", runner.gpu().whole_frames_reason);
++        assert_eq!(format!("{:?}", info.backend), "Vulkan");
++        assert_eq!(format!("{:?}", info.device_type), "DiscreteGpu");
++        let warm = 240;
++        let mut samples = Vec::with_capacity(n);
++        let epoch = Instant::now();
++        for i in 0..warm+n {
++            if paced {
++                let deadline = epoch + Duration::from_secs_f64(i as f64/120.);
++                std::thread::sleep(deadline.saturating_duration_since(Instant::now()));
++            }
++            let start = Instant::now();
++            runner.state_mut().step();
++            runner.runtime_mut().invalidate();
++            let timing = runner.step_frame().unwrap();
++            let (submit,done) = runner.cards_times();
++            assert_eq!(timing.frame_index, i as u64);
++            assert_eq!(runner.state().tick, i+1);
++            assert!(timing.instance_count > 2000 && timing.extra_passes == 0);
++            let ns = if wait { (timing.gpu_ms.unwrap()*1e6) as u64 } else { 0 };
++            assert!(!wait || ns > 0);
++            if i >= warm {
++                samples.push((start.duration_since(epoch),submit.duration_since(start),ns,done.duration_since(start),timing.instance_count));
++            }
++        }
++        eprintln!("Rune GPU glyphs {}", runner.runtime().stats.glyphs);
++        if let Some(path) = std::env::var_os("SNAP") {
++            let image=runner.read_rgba_buffer().unwrap();
++            assert_eq!(image.size(),(2560,2600));
++            std::fs::write(path,image.bytes).unwrap();
++        }
++        eprintln!("frames={} instances={}..{} extra_passes=0",samples.len(), samples.iter().map(|s|s.4).min().unwrap(),samples.iter().map(|s|s.4).max().unwrap());
++        for (time,cpu,pass,total,_) in samples {
++            println!("S {} {} {} {}",time.as_nanos(),cpu.as_nanos(),pass,total.as_nanos());
++        }
 +        return;
 +    }
 +    rune::run(AppSpec::<State> {
 +        poll: Some(|s, _, _| { s.step(); true }),
-+        ..AppSpec::new("Cards", (1280.0, 820.0), State::new, view)
++        ..AppSpec::new("Cards", (1280.0, 1300.0), State::new, view)
 +    });
 +}

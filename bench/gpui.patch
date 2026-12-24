@@ -1,3 +1,72 @@
+diff --git a/crates/gpui/src/app/bench_context.rs b/crates/gpui/src/app/bench_context.rs
+index 1bcbbff..429a8f7 100644
+--- a/crates/gpui/src/app/bench_context.rs
++++ b/crates/gpui/src/app/bench_context.rs
+@@ -901,7 +901,64 @@ impl<'a, 'measurement> BenchAppContext<'a, 'measurement> {
+         });
+     }
+ 
++    #[doc(hidden)]
++    pub fn cards_submit(times: Option<(Instant, Instant)>) -> Option<(Instant, Instant)> {
++        thread_local! {
++            static TIMES: std::cell::Cell<Option<(Instant, Instant)>> = const { std::cell::Cell::new(None) };
++        }
++        TIMES.with(|v| v.replace(times))
++    }
++
+     fn bench_frames(&mut self, method: &str, mut step: impl FnMut()) {
++        if let Ok(n) = std::env::var("CARD_FRAMES") {
++            let n: usize = n.parse().unwrap();
++            let warm = 240;
++            let gpu = std::env::var_os("NO_GPU").is_none();
++            let paced = std::env::var_os("PACED").is_some();
++            let mut samples = Vec::with_capacity(n);
++            let bencher = self.take_bencher(method);
++            self.dispatch_pending_frames(|| true);
++            self.take_gpu_stats();
++            let epoch = Instant::now();
++            bencher.iter(|| {
++                for i in 0..warm+n {
++                    if paced {
++                        let deadline = epoch + Duration::from_secs_f64(i as f64/120.);
++                        std::thread::sleep(deadline.saturating_duration_since(Instant::now()));
++                    }
++                    self.dispatcher.run_ready_main_tasks_with(|| true, || {
++                        self.dispatch_pending_frames(|| true);
++                    });
++                    Self::cards_submit(None);
++                    let start = Instant::now();
++                    step();
++                    assert!(self.dispatch_pending_frames(|| true));
++                    let end = Instant::now();
++                    let (submit, done) = if gpu {
++                        Self::cards_submit(None).expect("no GPU draw")
++                    } else { (end, end) };
++                    if i >= warm {
++                        samples.push((start.duration_since(epoch), submit.duration_since(start), done.duration_since(start)));
++                    }
++                }
++            });
++            self.replace_bencher(bencher);
++            assert_eq!(samples.len(), n, "run with --test");
++            let mut stats = self.take_gpu_stats();
++            let times = if gpu {
++                assert_eq!(stats.len(), 1);
++                let s = stats.pop().unwrap();
++                assert_eq!(s.frame_times.len(), n+warm);
++                assert!(s.frame_times.iter().all(|time| !time.is_zero()));
++                eprintln!("GPU frames={} fragments={:?}..{:?}", s.frame_times.len(),
++                    s.fragment_shader_invocations.iter().min(), s.fragment_shader_invocations.iter().max());
++                s.frame_times
++            } else { vec![Duration::ZERO; n+warm] };
++            for ((time,cpu,total), pass) in samples.into_iter().zip(&times[warm..]) {
++                println!("S {} {} {} {}", time.as_nanos(), cpu.as_nanos(), pass.as_nanos(), total.as_nanos());
++            }
++            return;
++        }
+         let bencher = self.take_bencher(method);
+         let dispatcher = &self.dispatcher;
+         self.dispatch_pending_frames(|| true);
 diff --git a/crates/gpui_macros/src/bench.rs b/crates/gpui_macros/src/bench.rs
 index 1d3cc61..b435fd2 100644
 --- a/crates/gpui_macros/src/bench.rs
@@ -37,7 +106,7 @@ index e696df4..cd86134 100644
  harness = false
 diff --git a/crates/gpui_platform/benches/cards.rs b/crates/gpui_platform/benches/cards.rs
 new file mode 100644
-index 0000000..db312ab
+index 0000000..48e1457
 --- /dev/null
 +++ b/crates/gpui_platform/benches/cards.rs
 @@ -0,0 +1,76 @@
@@ -99,7 +168,7 @@ index 0000000..db312ab
 +        Cow::Borrowed(include_bytes!("../../../assets/fonts/ibm-plex-sans/IBMPlexSans-SemiBold.ttf").as_slice()),
 +    ])).expect("fonts");
 +    let mut window = cx.add_empty_window();
-+    window.simulate_resize(size(px(1280.), px(820.)));
++    window.simulate_resize(size(px(1280.), px(1300.)));
 +    let view = window.update(|window, cx| window.replace_root(cx, |_, _| Cards::new()));
 +    cx.run_until_idle();
 +    window.update(|window, _| {
@@ -117,3 +186,47 @@ index 0000000..db312ab
 +    targets = cards
 +}
 +gpui::bench_main!(benches);
+diff --git a/crates/gpui_renderer_wgpu/src/wgpu_renderer.rs b/crates/gpui_renderer_wgpu/src/wgpu_renderer.rs
+index 0e4b570..60af29e 100644
+--- a/crates/gpui_renderer_wgpu/src/wgpu_renderer.rs
++++ b/crates/gpui_renderer_wgpu/src/wgpu_renderer.rs
+@@ -2562,6 +2562,10 @@ impl WgpuHeadlessRenderer {
+         let observed_error_generation = context.errors().current_generation();
+         #[cfg(feature = "bench-support")]
+         let gpu_frame_profiler = GpuFrameProfiler::new(&context.device, &context.queue);
++        let info = context.adapter.get_info();
++        eprintln!("GPUI adapter {info:?}");
++        assert_eq!(info.backend, wgpu::Backend::Vulkan);
++        assert_eq!(info.device_type, wgpu::DeviceType::DiscreteGpu);
+         let atlas = Rc::new(WgpuAtlas::from_context(&context));
+         let core = WgpuRendererCore::new(
+             &context,
+@@ -2805,7 +2809,27 @@ impl gpui::PlatformHeadlessRenderer for WgpuHeadlessRenderer {
+     }
+ 
+     fn render_scene(&mut self, scene: &Scene, size: Size<DevicePixels>) -> anyhow::Result<()> {
+-        self.render(scene, size, true)
++        self.render(scene, size, true)?;
++        #[cfg(feature = "bench-support")]
++        {
++            let submitted = std::time::Instant::now();
++            static WAIT: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
++            if *WAIT.get_or_init(|| std::env::var_os("WAIT").is_some()) {
++                self.context.device.poll(wgpu::PollType::Wait {
++                    submission_index: None,
++                    timeout: Some(std::time::Duration::from_secs(10)),
++                })?;
++            }
++            gpui::BenchAppContext::cards_submit(Some((submitted,std::time::Instant::now())));
++            static SNAP: std::sync::OnceLock<Option<std::ffi::OsString>> = std::sync::OnceLock::new();
++            if let Some(path) = SNAP.get_or_init(|| std::env::var_os("SNAP")) {
++                if size.width.0 == 2560 && size.height.0 == 2600 && !std::path::Path::new(path).exists()
++                    && scene.primitive_counts().quads > 40 {
++                    std::fs::write(path, self.read_image()?.as_bytes())?;
++                }
++            }
++        }
++        Ok(())
+     }
+ 
+     fn sprite_atlas(&self) -> Rc<dyn gpui::PlatformAtlas> {
