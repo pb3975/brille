@@ -18,6 +18,7 @@ const CREATE_WINDOW: u8 = 1;
 const CHANGE_WINDOW: u8 = 2;
 const MAP_WINDOW: u8 = 8;
 const CONFIGURE_WINDOW: u8 = 12;
+const GET_INPUT_FOCUS: u8 = 43;
 const COPY_AREA: u8 = 62;
 const CREATE_COLORMAP: u8 = 78;
 const GET_KEYBOARD_MAPPING: u8 = 101;
@@ -614,6 +615,11 @@ pub fn run<S>(app: App<S>) -> Result<(), String> {
     if let Some((waker, run)) = &on_wake {
         runtime.on_wake(waker, *run);
     }
+    // Without a window manager, keys can go to whatever is under the pointer. Otherwise the window has to be given the
+    // focus, and hears of that.
+    const POINTER_ROOT: u32 = 1;
+    runtime.core.is_active = window.connection.ask(Request::new(GET_INPUT_FOCUS, 0))?.long(8) == POINTER_ROOT;
+    runtime.touch();
 
     let mut last = Instant::now();
     let mut timers = Timers::new(timers);
