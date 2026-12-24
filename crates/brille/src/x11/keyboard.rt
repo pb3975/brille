@@ -167,6 +167,7 @@ fn to_key(symbol: u32) -> Option<Key> {
         0xffad => Key::Char('-'),
         0xffae => Key::Char('.'),
         0xffaf => Key::Char('/'),
+        0xffbd => Key::Char('='),
         0x20ac => Key::Char('€'),
         // The first 256 are those of Latin-1, and any other character has its own number plus this one.
         0x20..=0x7e | 0xa0..=0xff => Key::Char(char::from_u32(symbol)?),
@@ -215,12 +216,13 @@ fn join(accent: u32, letter: char) -> char {
 
 /// The numbers that letters had before Unicode, which layouts still use: from the first, each with the next character.
 /// A space is a number without one.
-const OLD_LETTERS: [(u32, &str); 7] = [
+const OLD_LETTERS: [(u32, &str); 8] = [
     (0x1a1, "Ą˘Ł ĽŚ  ŠŞŤŹ ŽŻ ą˛ł ľśˇ šşťź˝žżŔ  Ă ĹĆ Č Ę Ě  ĎĐŃŇ  Ő  ŘŮ Ű  Ţ ŕ  ă ĺć č ę ě  ďđńň  ő  řů ű  ţ˙"),
     (0x2a1, "Ħ    Ĥ  İ ĞĴ    ħ    ĥ  ı ğĵ        ĊĈ              Ġ  Ĝ    ŬŜ      ċĉ              ġ  ĝ    ŭŝ"),
     (0x3a2, "ĸŖ ĨĻ   ĒĢŦ      ŗ ĩļ   ēģŧŊ ŋĀ      Į    Ė  Ī ŅŌĶ     Ų   ŨŪ ā      į    ė  ī ņōķ     ų   ũū"),
     (0x6a1, "ђѓёєѕіїјљњћќґўџ№ЂЃЁЄЅІЇЈЉЊЋЌҐЎЏюабцдефгхийклмнопярстужвьызшэщчъЮАБЦДЕФГХИЙКЛМНОПЯРСТУЖВЬЫЗШЭЩЧЪ"),
     (0x7a1, "ΆΈΉΊΪ ΌΎΫ Ώ  ΅― άέήίϊΐόύϋΰώ     ΑΒΓΔΕΖΗΘΙΚΛΜΝΞΟΠΡΣ ΤΥΦΧΨΩ       αβγδεζηθικλμνξοπρσςτυφχψω"),
+    (0x8bc, "≤≠≥∫∴∝∞  ∇  ∼≃   ⇔⇒≡      √   ⊂⊃∩∪∧∨               ∂      ƒ    ←↑→↓"),
     (0xaa9, "—– ␣ …‥⅓⅔⅕⅖⅗⅘⅙⅚℅  ‒⟨.⟩    ⅛⅜⅝⅞  ™☓ ◁▷○▯‘’“”℞‰′″ ✝ ▬◀▶●▮◦▫▭△▽☆•▪▲▼☜☞♣♦♥ ✠†‡✓✗♯♭♂♀☎⌕℗‸‚„"),
     (0x13bc, "ŒœŸ"),
 ];
@@ -319,7 +321,7 @@ mod tests {
 
     #[test]
     fn letters_have_old_numbers_too() {
-        for (symbol, c) in [(0x1b1, 'ą'), (0x1b3, 'ł'), (0x1ec, 'ě'), (0x2bb, 'ğ'), (0x3bf, 'ŋ'), (0x7e1, 'α'), (0x6c6, 'ф'), (0xafe, '„')] {
+        for (symbol, c) in [(0x1b1, 'ą'), (0x1b3, 'ł'), (0x1ec, 'ě'), (0x2bb, 'ğ'), (0x3bf, 'ŋ'), (0x7e1, 'α'), (0x6c6, 'ф'), (0x8bd, '≠'), (0x8fe, '↓'), (0xafe, '„'), (0xffbd, '=')] {
             assert_eq!(to_key(symbol), Some(Key::Char(c)), "{symbol:x}");
         }
         assert_eq!(to_key(0x1a4 + 0x1000), None);
