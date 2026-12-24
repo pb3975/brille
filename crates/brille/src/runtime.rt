@@ -82,6 +82,9 @@ impl Cx {
 /// other is shown as it is then.
 const MOST_VIEWS: u32 = 4;
 
+/// The bytes that a field takes of one paste. It is a single line, and slow when that is very long.
+const LONGEST_LINE: usize = 1 << 20;
+
 /// Seconds that pass at most between two calls of `App::on_frame`, as after the computer slept.
 const LONGEST_TICK: f32 = 0.1;
 
@@ -972,7 +975,11 @@ impl<S> Runtime<S> {
     pub fn paste(&mut self, text: &str) {
         self.settle();
         if let Some(i) = self.core.focused_field() {
-            self.edit(i, |edit| edit.insert(text));
+            let mut end = text.len().min(LONGEST_LINE);
+            while !text.is_char_boundary(end) {
+                end -= 1;
+            }
+            self.edit(i, |edit| edit.insert(&text[..end]));
         } else {
             let mut at = Some(self.core.focused().unwrap_or(self.core.ground()));
             while let Some(i) = at {

@@ -3,10 +3,12 @@
 use super::super::app::{App, Timers};
 use super::super::input::{Button, Cursor, Key};
 use super::super::runtime::{Env, Runtime};
-use super::connection::{Connection, Packet, Request};
+use super::clipboard::Clipboard;
+use super::connection::{ATOM, Connection, Packet, Request, STRING, longs};
 use super::keyboard::Keyboard;
 use brille_kernel::span::Bounds;
 use brille_paint::Fonts;
+use std::collections::VecDeque;
 use std::env;
 use std::rc::Rc;
 use std::time::Instant;
@@ -14,12 +16,7 @@ use std::time::Instant;
 const CREATE_WINDOW: u8 = 1;
 const CHANGE_WINDOW: u8 = 2;
 const MAP_WINDOW: u8 = 8;
-const INTERN_ATOM: u8 = 16;
-const CHANGE_PROPERTY: u8 = 18;
 const GET_PROPERTY: u8 = 20;
-const SET_SELECTION_OWNER: u8 = 22;
-const CONVERT_SELECTION: u8 = 24;
-const SEND_EVENT: u8 = 25;
 const OPEN_FONT: u8 = 45;
 const CREATE_CONTEXT: u8 = 55;
 const PUT_IMAGE: u8 = 72;
@@ -39,15 +36,11 @@ const FOCUS_OUT: u8 = 10;
 const EXPOSE: u8 = 12;
 const UNMAP: u8 = 18;
 const CONFIGURE: u8 = 22;
-const SELECTION_REQUEST: u8 = 30;
-const SELECTION: u8 = 31;
 const CLIENT_MESSAGE: u8 = 33;
 const MAPPING: u8 = 34;
 
 // Atoms that every display has.
-const ATOM: u32 = 4;
 const RESOURCE_MANAGER: u32 = 23;
-const STRING: u32 = 31;
 const WM_NAME: u32 = 39;
 const WM_NORMAL_HINTS: u32 = 40;
 const WM_SIZE_HINTS: u32 = 41;
@@ -57,16 +50,12 @@ const WM_CLASS: u32 = 67;
 const FRAME: f32 = 1.0 / 120.0;
 /// How far one notch of the wheel scrolls, in points.
 const NOTCH: f32 = 60.0;
-/// How long a paste waits for the app that owns the clipboard, in seconds.
-const PATIENCE: f32 = 0.5;
 
 struct Atoms {
     protocols: u32,
     delete: u32,
-    clipboard: u32,
     utf8: u32,
-    targets: u32,
-    pasted: u32,
+    net_name: u32,
 }
 
 struct Window {
@@ -82,12 +71,12 @@ struct Window {
     /// In pixels.
     width: u32,
     height: u32,
-    /// What this app copied, while it owns the clipboard.
-    copied: Option<String>,
+    clipboard: Clipboard,
+    /// What a person did while a paste waited for another app. The keys pressed after a paste have to act after it.
+    later: VecDeque<Packet>,
     /// The keys that are down, by their numbers, and what each meant when it went down.
     held: Vec<(u8, Key)>,
     layout_event: Option<u8>,
-    net_name: u32,
     is_closed: bool,
 }
 
@@ -98,19 +87,6 @@ fn held_bit(button: Button) -> u16 {
         Button::Middle => 0x200,
         Button::Right => 0x400,
     }
-}
-
-fn longs(values: &[u32]) -> Vec<u8> {
-    let mut bytes = Vec::with_capacity(values.len() * 4);
-    for value in values {
-        bytes.extend_from_slice(&value.to_le_bytes());
-    }
-    bytes
-}
-
-fn atom(connection: &mut Connection, name: &str) -> Result<u32, String> {
-    let request = Request::new(INTERN_ATOM, 0).short(name.len() as u16).short(0).data(name.as_bytes());
-    Ok(connection.ask(request)?.long(8))
 }
 
 /// How many pixels a point has if `--scale` doesn't say: from `BRILLE_SCALE`, or else the desktop's text resolution.
@@ -213,14 +189,11 @@ impl Window {
         let mut connection = Connection::open()?;
         let scale = scale.unwrap_or_else(|| read_scale(&mut connection));
         let atoms = Atoms {
-            protocols: atom(&mut connection, "WM_PROTOCOLS")?,
-            delete: atom(&mut connection, "WM_DELETE_WINDOW")?,
-            clipboard: atom(&mut connection, "CLIPBOARD")?,
-            utf8: atom(&mut connection, "UTF8_STRING")?,
-            targets: atom(&mut connection, "TARGETS")?,
-            pasted: atom(&mut connection, "BRILLE_PASTED")?,
+            protocols: connection.atom("WM_PROTOCOLS")?,
+            delete: connection.atom("WM_DELETE_WINDOW")?,
+            utf8: connection.atom("UTF8_STRING")?,
+            net_name: connection.atom("_NET_WM_NAME")?,
         };
-        let net_name = atom(&mut connection, "_NET_WM_NAME")?;
         let keyboard = read_keyboard(&mut connection)?;
         let layout_event = repeat_without_release(&mut connection)?;
 
@@ -233,7 +206,7 @@ impl Window {
         connection.send(Request::new(CREATE_COLORMAP, 0).long(colormap).long(root).long(visual));
 
         // The ground's color, no border, the old pixels kept in place while resizing, the events, and the colormap.
-        let events: u32 = 1 | 2 | 4 | 8 | 0x10 | 0x20 | 0x40 | 0x8000 | 0x20000 | 0x200000;
+        let events: u32 = 1 | 2 | 4 | 8 | 0x10 | 0x20 | 0x40 | 0x8000 | 0x20000 | 0x200000 | 0x400000;
         connection.send(
             Request::new(CREATE_WINDOW, 24)
                 .long(id)
@@ -255,6 +228,7 @@ impl Window {
         // No events about copies, since there are none.
         connection.send(Request::new(CREATE_CONTEXT, 0).long(context).long(id).long(0x10000).long(0));
         let cursors = make_cursors(&mut connection);
+        let clipboard = Clipboard::new(&mut connection, id)?;
 
         let mut window = Window {
             connection,
@@ -267,10 +241,10 @@ impl Window {
             scale,
             width,
             height,
-            copied: None,
+            clipboard,
+            later: VecDeque::new(),
             held: Vec::new(),
             layout_event,
-            net_name,
             is_closed: false,
         };
         window.set_title(title);
@@ -293,26 +267,11 @@ impl Window {
 
     fn set_title(&mut self, title: &str) {
         self.set_property(WM_NAME, STRING, 8, title.as_bytes());
-        self.set_property(self.net_name, self.atoms.utf8, 8, title.as_bytes());
+        self.set_property(self.atoms.net_name, self.atoms.utf8, 8, title.as_bytes());
     }
 
     fn set_property(&mut self, name: u32, kind: u32, format: u8, data: &[u8]) {
-        self.set_property_of(self.id, name, kind, format, data);
-    }
-
-    fn set_property_of(&mut self, window: u32, name: u32, kind: u32, format: u8, data: &[u8]) {
-        let count = data.len() as u32 / (format as u32 / 8);
-        self.connection.send(
-            Request::new(CHANGE_PROPERTY, 0)
-                .long(window)
-                .long(name)
-                .long(kind)
-                .byte(format)
-                .byte(0)
-                .short(0)
-                .long(count)
-                .data(data),
-        );
+        self.connection.set_property(self.id, name, kind, format, data);
     }
 
     /// Sends the pixels of an area, in as many requests as the display's limit asks for.
@@ -324,7 +283,7 @@ impl Window {
         }
         let (left, right) = (area.x.from as usize, area.x.to as usize);
         let across = right - left;
-        let rows = ((self.connection.setup.longest - 24) / (across * 4)).max(1);
+        let rows = (self.connection.most_data() / (across * 4)).max(1);
         let mut y = area.y.from as usize;
         let bottom = area.y.to as usize;
         while y < bottom {
@@ -361,79 +320,24 @@ impl Window {
         self.connection.send(Request::new(CHANGE_WINDOW, 0).long(self.id).long(0x4000).long(id));
     }
 
-    fn copy(&mut self, text: String) {
-        self.copied = Some(text);
-        self.connection.send(Request::new(SET_SELECTION_OWNER, 0).long(self.id).long(self.atoms.clipboard).long(0));
-    }
-
-    /// Puts what is on the clipboard in the field that has the focus.
-    ///
-    /// It waits for the clipboard's owner, so that the keys pressed after a paste act after it. The owner can be this
-    /// very window.
-    fn paste<S>(&mut self, runtime: &mut Runtime<S>) -> Result<(), String> {
-        self.ask_for_clipboard();
-        while let Some(event) = self.connection.wait_for([SELECTION, SELECTION_REQUEST], PATIENCE)? {
-            if event.kind() == SELECTION_REQUEST {
-                self.answer_clipboard(&event);
-                continue;
-            }
-            if event.long(20) != 0 {
-                if let Some(text) = self.read_clipboard()? {
-                    runtime.paste(&text);
-                }
-            }
-            break;
+    /// Puts what is on the clipboard in the field that has the focus. If another app has it, that waits.
+    fn paste<S>(&mut self, runtime: &mut Runtime<S>) {
+        if let Some(text) = self.clipboard.paste(&mut self.connection) {
+            runtime.paste(&text);
         }
-        Ok(())
     }
 
-    /// Asks whoever owns the clipboard to write it to a property of this window. An event says when it is there.
-    fn ask_for_clipboard(&mut self) {
-        self.connection.send(
-            Request::new(CONVERT_SELECTION, 0)
-                .long(self.id)
-                .long(self.atoms.clipboard)
-                .long(self.atoms.utf8)
-                .long(self.atoms.pasted)
-                .long(0),
-        );
+    /// Goes on with what a person did after a paste, once that is there or won't come.
+    fn end_paste(&mut self) {
+        let later = std::mem::take(&mut self.later);
+        self.connection.put_back(later);
     }
 
-    fn read_clipboard(&mut self) -> Result<Option<String>, String> {
-        // It is deleted once read. A text of a megabyte is as long as this goes.
-        let request = Request::new(GET_PROPERTY, 1).long(self.id).long(self.atoms.pasted).long(0).long(0).long(1 << 18);
-        let reply = self.connection.ask(request)?;
-        let kind = reply.long(8);
-        let length = reply.long(16) as usize;
-        let bytes = reply.bytes.get(32..32 + length).unwrap_or(&[]);
-        if kind == STRING {
-            // Latin-1, by the rules.
-            return Ok(Some(bytes.iter().map(|b| *b as char).collect()));
+    fn handle<S>(&mut self, event: Packet, runtime: &mut Runtime<S>, exposed: &mut Vec<Bounds>) -> Result<(), String> {
+        if self.clipboard.patience().is_some() && (KEY_PRESS..=FOCUS_OUT).contains(&event.kind()) {
+            self.later.push_back(event);
+            return Ok(());
         }
-        Ok((kind == self.atoms.utf8).then(|| String::from_utf8_lossy(bytes).to_string()))
-    }
-
-    /// Gives another app what this one copied.
-    fn answer_clipboard(&mut self, event: &Packet) {
-        let (time, requestor, selection, target) = (event.long(4), event.long(12), event.long(16), event.long(20));
-        // An old client leaves out the property, and means the target.
-        let property = if event.long(24) == 0 { target } else { event.long(24) };
-        let mut given = 0;
-        if let Some(text) = self.copied.clone() {
-            if target == self.atoms.targets {
-                let all = longs(&[self.atoms.targets, self.atoms.utf8, STRING]);
-                self.set_property_of(requestor, property, ATOM, 32, &all);
-                given = property;
-            } else if (target == self.atoms.utf8 || target == STRING) && text.len() + 24 < self.connection.setup.longest {
-                self.set_property_of(requestor, property, target, 8, text.as_bytes());
-                given = property;
-            }
-        }
-        let answer = longs(&[SELECTION as u32, time, requestor, selection, target, given, 0, 0]);
-        self.connection.send(Request::new(SEND_EVENT, 0).long(requestor).long(0).data(&answer));
-    }
-
-    fn handle<S>(&mut self, event: &Packet, runtime: &mut Runtime<S>, exposed: &mut Vec<Bounds>) -> Result<(), String> {
         let at = |i: usize| event.short(i) as i16 as f32;
         let (x, y) = ((at(24) + 0.5) / self.scale, (at(26) + 0.5) / self.scale);
         if [KEY_PRESS, KEY_RELEASE, BUTTON_PRESS, BUTTON_RELEASE, MOTION, ENTER, LEAVE].contains(&event.kind()) {
@@ -453,7 +357,7 @@ impl Window {
                         self.held.push((event.byte(1), press.key));
                     }
                     if press.mods.ctrl && press.key == Key::Char('v') {
-                        self.paste(runtime)?;
+                        self.paste(runtime);
                     } else {
                         runtime.key(press);
                     }
@@ -512,30 +416,36 @@ impl Window {
                 self.width = event.short(20) as u32;
                 self.height = event.short(22) as u32;
             }
-            SELECTION_REQUEST => self.answer_clipboard(event),
             CLIENT_MESSAGE if event.long(8) == self.atoms.protocols && event.long(12) == self.atoms.delete => {
                 self.is_closed = true;
             }
             MAPPING => self.keyboard = read_keyboard(&mut self.connection)?,
             kind if Some(kind) == self.layout_event => self.keyboard = read_keyboard(&mut self.connection)?,
-            _ => {}
+            _ => {
+                if let Some(text) = self.clipboard.hear(&mut self.connection, &event) {
+                    runtime.paste(&text);
+                }
+                if self.clipboard.patience().is_none() {
+                    self.end_paste();
+                }
+            }
         }
         // At once, since the next event may be a paste.
-        self.follow(runtime)
+        self.follow(runtime);
+        Ok(())
     }
 
     /// Does what handlers asked of the window.
-    fn follow<S>(&mut self, runtime: &mut Runtime<S>) -> Result<(), String> {
+    fn follow<S>(&mut self, runtime: &mut Runtime<S>) {
         if let Some(text) = runtime.take_copied() {
-            self.copy(text);
+            self.clipboard.copy(&mut self.connection, text);
         }
-        if runtime.take_pastes() {
-            self.paste(runtime)?;
+        if self.clipboard.patience().is_none() && runtime.take_pastes() {
+            self.paste(runtime);
         }
         if let Some(title) = runtime.take_title() {
             self.set_title(&title);
         }
-        Ok(())
     }
 }
 
@@ -597,12 +507,16 @@ pub fn run<S>(app: App<S>) -> Result<(), String> {
                 continue;
             }
             if let Some(last_move) = moved.take() {
-                window.handle(&last_move, &mut runtime, &mut exposed)?;
+                window.handle(last_move, &mut runtime, &mut exposed)?;
             }
-            window.handle(&event, &mut runtime, &mut exposed)?;
+            window.handle(event, &mut runtime, &mut exposed)?;
         }
         if let Some(last_move) = moved.take() {
-            window.handle(&last_move, &mut runtime, &mut exposed)?;
+            window.handle(last_move, &mut runtime, &mut exposed)?;
+        }
+        if window.clipboard.patience() == Some(0.0) {
+            window.clipboard.give_up();
+            window.end_paste();
         }
         if let (true, Some(ask)) = (window.is_closed, on_close) {
             window.is_closed = runtime.may_close(ask);
@@ -611,7 +525,7 @@ pub fn run<S>(app: App<S>) -> Result<(), String> {
             return Ok(());
         }
         // A timer, another thread or `on_close` may have asked for something too.
-        window.follow(&mut runtime)?;
+        window.follow(&mut runtime);
         let (width, height) = (window.width as f32 / window.scale, window.height as f32 / window.scale);
         runtime.resize(width, height, window.scale);
 
@@ -640,7 +554,7 @@ pub fn run<S>(app: App<S>) -> Result<(), String> {
             // If the server is what this waits for, its answer ends the wait sooner.
             Some(if window.connection.fences > 0 { FRAME } else { until_due(drawn).max(until_due(ticked)).max(0.001) })
         } else {
-            pulse.wake_in.into_iter().chain(timers.next()).reduce(f32::min)
+            pulse.wake_in.into_iter().chain(timers.next()).chain(window.clipboard.patience()).reduce(f32::min)
         };
     }
 }

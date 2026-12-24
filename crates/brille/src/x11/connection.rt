@@ -9,7 +9,29 @@ use std::net::TcpStream;
 use std::os::fd::AsRawFd;
 use std::os::linux;
 use std::os::unix::net::UnixStream;
-use std::time::Instant;
+
+const INTERN_ATOM: u8 = 16;
+const CHANGE_PROPERTY: u8 = 18;
+
+// Atoms that every display has.
+pub const ATOM: u32 = 4;
+pub const STRING: u32 = 31;
+
+/// The longest reply that is waited for, in bytes. Whatever this asks for is shorter.
+const LONGEST: usize = 16 << 20;
+
+pub fn longs(values: &[u32]) -> Vec<u8> {
+    let mut bytes = Vec::with_capacity(values.len() * 4);
+    for value in values {
+        bytes.extend_from_slice(&value.to_le_bytes());
+    }
+    bytes
+}
+
+/// The encoding of a `STRING`, which lacks most characters.
+pub fn to_latin1(text: &str) -> Vec<u8> {
+    text.chars().map(|c| if (c as u32) < 256 { c as u32 as u8 } else { b'?' }).collect()
+}
 
 enum Stream {
     Local(UnixStream),
@@ -226,8 +248,35 @@ impl Connection {
     /// A new name for a window or the like. An app makes a handful, so they don't run out.
     pub fn new_id(&mut self) -> u32 {
         let id = self.next_id;
-        self.next_id += 1;
+        self.next_id = id.wrapping_add(1);
         id
+    }
+
+    pub fn atom(&mut self, name: &str) -> Result<u32, String> {
+        let request = Request::new(INTERN_ATOM, 0).short(name.len() as u16).short(0).data(name.as_bytes());
+        Ok(self.ask(request)?.long(8))
+    }
+
+    /// The bytes that fit into one request beside what else is in it.
+    pub fn most_data(&self) -> usize {
+        self.setup.longest - 24
+    }
+
+    /// Writes a property of a window. What is longer than `most_data` is cut off.
+    pub fn set_property(&mut self, window: u32, name: u32, kind: u32, format: u8, data: &[u8]) {
+        let data = &data[..data.len().min(self.most_data())];
+        let count = data.len() as u32 / (format as u32 / 8);
+        self.send(
+            Request::new(CHANGE_PROPERTY, 0)
+                .long(window)
+                .long(name)
+                .long(kind)
+                .byte(format)
+                .byte(0)
+                .short(0)
+                .long(count)
+                .data(data),
+        );
     }
 
     /// Adds a request to those that `flush` sends.
@@ -246,9 +295,9 @@ impl Connection {
     }
 
     /// Cuts the next packet from the bytes that have come, if it is whole.
-    fn cut(&mut self) -> Option<Packet> {
+    fn cut(&mut self) -> Result<Option<Packet>, String> {
         if self.incoming.len() < 32 {
-            return None;
+            return Ok(None);
         }
         let kind = self.incoming[0];
         let mut length = 32;
@@ -256,12 +305,15 @@ impl Connection {
             let more = u32::from_le_bytes([self.incoming[4], self.incoming[5], self.incoming[6], self.incoming[7]]);
             length += more as usize * 4;
         }
+        if length > LONGEST {
+            return Err(format!("the display sends an answer of {length} bytes"));
+        }
         if self.incoming.len() < length {
-            return None;
+            return Ok(None);
         }
         let bytes = self.incoming[..length].to_vec();
         self.incoming.drain(..length);
-        Some(Packet { bytes })
+        Ok(Some(Packet { bytes }))
     }
 
     /// Waits until bytes come, for at most this long, and takes them. `None` waits as long as it takes. With a waker, it
@@ -308,7 +360,7 @@ impl Connection {
         let own = self.sent;
         self.flush()?;
         loop {
-            while let Some(packet) = self.cut() {
+            while let Some(packet) = self.cut()? {
                 match packet.byte(0) {
                     // An older request's, such as an answer to an app that is gone by now.
                     0 if packet.short(2) != own => {}
@@ -331,7 +383,7 @@ impl Connection {
     fn wait_for_fences(&mut self) -> Result<(), String> {
         self.flush()?;
         while self.fences > 0 {
-            while let Some(packet) = self.cut() {
+            while let Some(packet) = self.cut()? {
                 self.sort(packet);
             }
             if self.fences > 0 {
@@ -355,7 +407,7 @@ impl Connection {
         self.flush()?;
         let limit = if self.waiting.is_empty() { seconds } else { Some(0.0) };
         self.fill(limit, waker)?;
-        while let Some(packet) = self.cut() {
+        while let Some(packet) = self.cut()? {
             self.sort(packet);
         }
         Ok(())
@@ -365,24 +417,10 @@ impl Connection {
         self.waiting.pop_front()
     }
 
-    /// Waits up to this long for an event of one of two kinds. The events before it stay, in their order.
-    pub fn wait_for(&mut self, kinds: [u8; 2], seconds: f32) -> Result<Option<Packet>, String> {
-        self.flush()?;
-        let start = Instant::now();
-        loop {
-            while let Some(packet) = self.cut() {
-                self.sort(packet);
-            }
-            let found = self.waiting.iter().position(|event| event.kind() == kinds[0] || event.kind() == kinds[1]);
-            if let Some(i) = found {
-                return Ok(self.waiting.remove(i));
-            }
-            let left = seconds - start.elapsed().as_secs_f32();
-            if left <= 0.0 {
-                return Ok(None);
-            }
-            self.fill(Some(left), None)?;
-        }
+    /// Puts events back, to be the next ones again.
+    pub fn put_back(&mut self, mut events: VecDeque<Packet>) {
+        events.append(&mut self.waiting);
+        self.waiting = events;
     }
 }
 
@@ -431,7 +469,8 @@ fn read_setup(body: &Packet) -> Result<Setup, String> {
                     height: body.short(screen + 22),
                     first_key: body.byte(26),
                     last_key: body.byte(27),
-                    longest: body.short(18) as usize * 4,
+                    // No display takes less than 16 KB.
+                    longest: (body.short(18) as usize * 4).max(16384),
                 });
             }
         }

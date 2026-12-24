@@ -13,6 +13,7 @@ import struct
 import subprocess
 import sys
 import tempfile
+import threading
 import time
 import zlib
 
@@ -21,7 +22,11 @@ LOCAL = HOME / ".toolchain/x11/root/usr"
 DISPLAY = None  # Set by `serve`.
 WIDTH, HEIGHT = 760, 620
 
-# Each step does the same to the window and to the headless run.
+FIELD = [["mousemove", "300", "229"], ["click", "1"], ["key", "ctrl+a"]]
+FIELD_HEADLESS = ["move 300 229", "down 300 229", "up 300 229", "key ctrl+a"]
+LONG = "0123456789 \u00fc\u4e2d" * 20000
+
+# Each step does the same to the window and to the headless run. A function is something that another app does meanwhile.
 STEPS = [
     ("a click", [["mousemove", "335", "364"], ["click", "1"]], ["move 335 364", "down 335 364", "up 335 364"]),
     ("a drag", [["mousemove", "592", "416"], ["mousedown", "1"], ["mousemove", "500", "416"], ["mouseup", "1"]],
@@ -41,6 +46,23 @@ STEPS = [
                          ["key", "--delay", "0", "ctrl+a", "B", "ctrl+a", "ctrl+c", "End", "ctrl+v", "minus", "ctrl+v", "Tab"]],
      ["move 300 229", "down 300 229", "up 300 229", "key ctrl+a", "type B", "key ctrl+a", "key End", "paste B", "type -",
       "paste B", "key Tab"]),
+    ("a paste in Latin-1", [lambda other: other.offer({"STRING": "caf\u00e9".encode("latin-1")}), *FIELD, ["key", "ctrl+v"], ["key", "Tab"]],
+     [*FIELD_HEADLESS, "paste caf\u00e9", "key Tab"]),
+    ("a paste from an app that doesn't tell its kinds", [
+        lambda other: other.offer({"text/plain;charset=utf-8": "\u4e2d plain".encode()}, tells=False), *FIELD, ["key", "ctrl+v"], ["key", "Tab"]],
+     [*FIELD_HEADLESS, "paste \u4e2d plain", "key Tab"]),
+    # The keys after a paste wait for all of it.
+    ("a long paste, and keys right after it", [
+        lambda other: other.offer({"UTF8_STRING": LONG.encode()}, wait=0.1), *FIELD, ["key", "--delay", "0", "ctrl+v", "x", "Tab"]],
+     [*FIELD_HEADLESS, "paste " + LONG, "type x", "key Tab"]),
+    ("a long copy, for another app and for itself", [
+        *FIELD, ["key", "ctrl+c"], ["key", "Delete"], lambda other: other.expect("UTF8_STRING", (LONG + "x").encode()),
+        lambda other: other.expect("STRING", (LONG + "x").encode("latin-1", "replace")), ["key", "ctrl+v"], ["key", "Tab"]],
+     [*FIELD_HEADLESS, "paste " + LONG + "x", "key Tab"]),
+    ("a paste that never comes", [lambda other: other.offer(None), *FIELD, ["key", "--delay", "0", "ctrl+v", "y", "Tab"]],
+     [*FIELD_HEADLESS, "type y", "key Tab"]),
+    ("an app that asks for pastes to do harm", [*FIELD, ["key", "ctrl+c"], lambda other: other.ask_for_harm(), ["type", "z"], ["key", "Tab"]],
+     [*FIELD_HEADLESS, "type z", "key Tab"]),
 ]
 
 
@@ -119,30 +141,144 @@ def save(path, rows):
     path.write_bytes(b"\x89PNG\r\n\x1a\n" + chunk(b"IHDR", head) + chunk(b"IDAT", body) + chunk(b"IEND", b""))
 
 
-def close(title="Gallery"):
-    """Asks every window with a title to close, as a window manager would."""
-    link = socket.socket(socket.AF_UNIX)
-    link.connect(f"/tmp/.X11-unix/X{DISPLAY[1:]}")
+class Other(threading.Thread):
+    """Another app on the display. It can have the clipboard, ask for it, and ask a window to close as a window manager would."""
 
-    def read(size):
+    def __init__(self):
+        super().__init__(daemon=True)
+        self.link = socket.socket(socket.AF_UNIX)
+        self.link.connect(f"/tmp/.X11-unix/X{DISPLAY[1:]}")
+        self.link.sendall(struct.pack("<BxHHHHxx", 0x6C, 11, 0, 0, 0))
+        setup = self.take(struct.unpack("<6xH", self.take(8))[0] * 4)
+        (first,), (vendor,) = struct.unpack("<I", setup[4:8]), struct.unpack("<H", setup[16:18])
+        screen = 32 + (vendor + 3) // 4 * 4 + setup[21] * 8
+        self.root, self.window, self.events, self.sent, self.names = struct.unpack("<I", setup[screen:screen + 4])[0], first, [], 0, {}
+        # One pixel that is never shown, and tells when its properties change.
+        self.send(1, 0, struct.pack("<IIhhHHHHIII", self.window, self.root, 0, 0, 1, 1, 0, 0, 0, 0x800, 0x400000))
+
+    def take(self, size):
         data = b""
         while len(data) < size:
-            data += link.recv(size - len(data))
+            data += self.link.recv(size - len(data))
         return data
 
-    def atom(name):
-        padding = -len(name) % 4
-        link.sendall(struct.pack("<BBHHxx", 16, 0, 2 + (len(name) + padding) // 4, len(name)) + name + bytes(padding))
-        return struct.unpack("<8xI", read(32)[:12])[0]
+    def send(self, opcode, detail, data):
+        data += bytes(-len(data) % 4)
+        self.link.sendall(struct.pack("<BBH", opcode, detail, 1 + len(data) // 4) + data)
+        self.sent = self.sent + 1 & 0xFFFF
 
-    link.sendall(struct.pack("<BxHHHHxx", 0x6C, 11, 0, 0, 0))
-    read(struct.unpack("<6xH", read(8))[0] * 4)
-    protocols, delete = atom(b"WM_PROTOCOLS"), atom(b"WM_DELETE_WINDOW")
-    for window in run("xdotool", "search", "--name", title).split():
-        event = struct.pack("<BBHII5I", 33, 32, 0, int(window), protocols, delete, 0, 0, 0, 0)
-        link.sendall(struct.pack("<BBHII", 25, 0, 11, int(window), 0) + event)
-    # An answer to a last question shows that the server has read all of it.
-    atom(b"WM_PROTOCOLS")
+    def packet(self):
+        head = self.take(32)
+        return head + self.take(struct.unpack("<I", head[4:8])[0] * 4) if head[0] == 1 else head
+
+    def ask(self, opcode, detail, data):
+        self.send(opcode, detail, data)
+        while True:
+            packet = self.packet()
+            if packet[0] > 1:
+                self.events.append(packet)
+            elif struct.unpack("<H", packet[2:4])[0] == self.sent:
+                return packet
+
+    def atom(self, name):
+        if name not in self.names:
+            self.names[name] = struct.unpack("<I", self.ask(16, 0, struct.pack("<Hxx", len(name)) + name.encode())[8:12])[0]
+        return self.names[name]
+
+    def event(self, kind):
+        """Waits for the next event of a kind, and gives the numbers in it."""
+        while True:
+            packet = self.events.pop(0) if self.events else self.packet()
+            if packet[0] & 0x7F == kind:
+                return struct.unpack("<7I", packet[4:])
+
+    def change(self, window, name, kind, size, data):
+        self.send(18, 0, struct.pack("<IIIBxxxI", window, name, kind, size, len(data) * 8 // size) + data)
+
+    def offer(self, texts, tells=True, wait=0.0):
+        """Has the clipboard from now on, with these texts by their kinds. With None it never answers."""
+        app = Other()
+        app.texts, app.tells, app.wait = texts, tells, wait
+        app.send(22, 0, struct.pack("<III", app.window, app.atom("CLIPBOARD"), 0))
+        # An answer to a last question shows that the server has read all of it.
+        app.atom("sent")
+        app.start()
+
+    def run(self):
+        while True:
+            when, _, window, selection, kind, name, _ = self.event(30)
+            if self.texts is None:
+                continue
+            texts = {self.atom(name): text for name, text in self.texts.items()}
+            text = texts.get(kind)
+            time.sleep(self.wait)
+            if kind == self.atom("TARGETS") and self.tells:
+                self.change(window, name, 4, 32, struct.pack(f"<{len(texts)}I", *texts))
+            elif text is None:
+                name = 0
+            elif len(text) < 100000:
+                self.change(window, name, kind, 8, text)
+            else:
+                self.send(2, 0, struct.pack("<III", window, 0x800, 0x400000))
+                self.change(window, name, self.atom("INCR"), 32, struct.pack("<I", len(text)))
+            self.send(25, 0, struct.pack("<II", window, 0) + struct.pack("<BBH5I8x", 31, 0, 0, when, window, selection, kind, name))
+            for at in range(0, len(text) + 100000, 100000) if name and text and len(text) >= 100000 else []:
+                while True:
+                    changed, what, _, state, *_ = self.event(28)
+                    if (changed, what, state & 1) == (window, name, 1):
+                        break
+                time.sleep(self.wait)
+                self.change(window, name, kind, 8, text[at:at + 100000])
+
+    def read(self, kind):
+        """What the clipboard has of a kind, or None."""
+        wanted, place, incr = self.atom(kind), self.atom("TEST"), self.atom("INCR")
+        take = lambda: self.ask(20, 1, struct.pack("<IIIII", self.window, place, 0, 0, 1 << 22))
+        self.send(24, 0, struct.pack("<5I", self.window, self.atom("CLIPBOARD"), wanted, place, 0))
+        if self.event(31)[4] == 0:
+            return None
+        got = take()
+        found, _, length = struct.unpack("<III", got[8:20])
+        if found != incr:
+            return got[32:32 + length]
+        text = b""
+        while True:
+            # Only what is new, not what was deleted.
+            if self.event(28)[3] & 1 == 0:
+                got = take()
+                found, _, length = struct.unpack("<III", got[8:20])
+                if found and not length:
+                    return text
+                text += got[32:32 + length]
+
+    def expect(self, kind, text):
+        end = time.monotonic() + 5
+        while (got := self.read(kind)) != text:
+            if time.monotonic() > end:
+                sys.exit(f"the clipboard has {got and len(got)} bytes as {kind}, and not {len(text)}")
+            time.sleep(0.05)
+
+    def ask_for_harm(self):
+        """Says that the window itself and the root ask for the clipboard, and that the window lost it."""
+        clipboard, name = self.atom("CLIPBOARD"), self.atom("WM_NAME")
+        for window in gallery():
+            for asks in (window, self.root, 0, 0xFFFFFFFF):
+                event = struct.pack("<BBH6I4x", 30, 0, 0, 0, window, asks, clipboard, self.atom("UTF8_STRING"), name)
+                self.send(25, 0, struct.pack("<II", window, 0) + event)
+            self.send(25, 0, struct.pack("<II", window, 0) + struct.pack("<BBH3I16x", 29, 0, 0, 0, window, clipboard))
+        self.atom("sent")
+
+    def close(self):
+        """Asks the window to close."""
+        for window in gallery():
+            event = struct.pack("<BBHII5I", 33, 32, 0, window, self.atom("WM_PROTOCOLS"), self.atom("WM_DELETE_WINDOW"), 0, 0, 0, 0)
+            self.send(25, 0, struct.pack("<II", window, 0) + event)
+        # An answer to a last question shows that the server has read all of it.
+        self.atom("sent")
+
+
+def gallery():
+    return [int(window) for window in run("xdotool", "search", "--name", "Gallery").split()]
 
 
 def serve(folder, size):
@@ -175,10 +311,13 @@ def main():
         shown = run("xdotool", "search", "--sync", "--onlyvisible", "--name", "Gallery").split()[0]
         # With no window manager, keys go to where the pointer is unless a window has the focus.
         run("xdotool", "windowfocus", "--sync", shown)
-        script, failed = [], False
+        script, failed, other = [], False, Other()
         for name, live, headless in STEPS:
             for step in live:
-                run("xdotool", *[shown if part == "WINDOW" else part for part in step])
+                if callable(step):
+                    step(other)
+                else:
+                    run("xdotool", *[shown if part == "WINDOW" else part for part in step])
                 time.sleep(0.03)
             # Out of the window, so that neither the pointer nor what it hovers over is in the picture.
             run("xdotool", "mousemove", "900", "660")
@@ -199,7 +338,7 @@ def main():
                 save(out / f"{name}, window.png", got)
                 save(out / f"{name}, headless.png", want)
             print(f"{'ok     ' if not wrong else 'FAILED '} {name}" + (f": rows {wrong[0]} to {wrong[-1]} differ" if wrong else ""))
-        close()
+        other.close()
         status = window.wait(5)
         print("ok      closing" if status == 0 else f"FAILED  closing: status {status}")
         sys.exit(1 if failed or status else 0)

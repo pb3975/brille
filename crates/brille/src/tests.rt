@@ -305,6 +305,15 @@ fn a_field_takes_text_and_gives_it() {
 }
 
 #[test]
+fn a_field_takes_the_start_of_a_very_long_paste() {
+    let mut r = new_form();
+    r.click("name");
+    // The last of these characters would end after a megabyte.
+    r.paste(&"中".repeat(400_000));
+    assert_eq!(r.state.name.text().len(), (1 << 20) / 3 * 3);
+}
+
+#[test]
 fn a_secret_stays_one() {
     let mut r = new_form();
     r.click("secret");
