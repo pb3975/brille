@@ -200,6 +200,29 @@ fn a_drag_goes_on_outside_and_stays_in_range() {
 }
 
 #[test]
+fn a_button_that_came_up_unheard_ends_a_drag_and_presses_nothing() {
+    let mut r = show(Counts::default(), counters);
+    r.pointer_down(125.0, 10.0);
+    r.pointer_move(150.0, 10.0);
+    r.release_button();
+    r.pointer_move(180.0, 10.0);
+    assert_eq!(r.state.share, 0.5);
+    r.pointer_down(10.0, 10.0);
+    r.release_button();
+    assert_eq!(r.state.presses, 0);
+    // Nothing is left of it that the next click could end.
+    r.release_button();
+    r.click("a");
+    assert_eq!(r.state.presses, 1);
+
+    let mut r = show(Pad::default(), pad);
+    r.button_down(Button::Middle, 30.0, 50.0);
+    r.pointer_move(20.0, 60.0);
+    r.release_button();
+    assert_eq!(heard(&mut r), vec!["Down Middle 30,10 by 0,0 x1", "Move Middle 20,20 by -10,10 x1", "Up Middle 20,20 by -10,10 x1"]);
+}
+
+#[test]
 fn hover_comes_and_goes() {
     let mut r = show(Counts::default(), counters);
     r.pointer_move(120.0, 10.0);
@@ -279,6 +302,21 @@ fn a_field_takes_text_and_gives_it() {
     press(&mut r, Key::Enter);
     assert_eq!(r.state.sent.as_str(), "h\u{e9}llp me out");
     assert_eq!(r.focused().as_deref(), Some("secret"));
+}
+
+#[test]
+fn a_field_takes_the_start_of_a_very_long_paste() {
+    let mut r = new_form();
+    r.click("name");
+    // One more of these characters would end after 64 KB.
+    r.paste(&"中".repeat(30_000));
+    assert_eq!(r.state.name.text().len(), 65_535);
+    r.paste("中a");
+    assert_eq!(r.state.name.text().len(), 65_535);
+    // What is selected makes room.
+    ctrl(&mut r, 'a');
+    r.paste("short");
+    assert_eq!(r.state.name.text(), "short");
 }
 
 #[test]
@@ -1113,6 +1151,25 @@ fn escape_closes_what_is_on_top_and_the_focus_goes_back() {
 }
 
 #[test]
+fn a_menu_closes_when_another_window_gets_the_keyboard() {
+    fn view(open: &(bool, bool), _: &Cx) -> El<(bool, bool)> {
+        let list = || col().key("list").size(50.0, 20.0).anchored("face", Side::Below, Align::Start, 0.0).modal()
+            .on_dismiss(|s: &mut (bool, bool)| s.1 = false);
+        let dialog = |has_list: bool| col().key("dialog").size(90.0, 90.0).absolute(0.0, 0.0).modal().on_dismiss(|s: &mut (bool, bool)| s.0 = false)
+            .child(el().key("face").size(10.0, 10.0)).maybe(has_list.then(list));
+        col().full().maybe(open.0.then(|| dialog(open.1)))
+    }
+    let mut r = show((true, true), view);
+    r.set_active(true);
+    assert_eq!(r.state, (true, true));
+    r.set_active(false);
+    assert_eq!(r.state, (true, false));
+    r.set_active(true);
+    r.set_active(false);
+    assert_eq!(r.state, (true, false));
+}
+
+#[test]
 fn what_is_behind_a_dialog_gets_the_focus_once_that_closes() {
     /// How many of a dialog and the menu in it are open.
     fn layered(open: &u32, _: &Cx) -> El<u32> {
@@ -1224,6 +1281,21 @@ fn the_caret_blinks_as_calmly_after_days() {
         }
         assert!(wakes < 25, "{hours} hours: {wakes}");
     }
+}
+
+#[test]
+fn without_the_keyboard_no_caret_shows() {
+    let mut r = new_form();
+    r.click("name");
+    r.set_active(false);
+    r.render();
+    let bare = r.pixels().clone();
+    assert_eq!(r.frame(0.1).wake_in, None);
+    r.set_active(true);
+    r.render();
+    assert!(!same_pixels(&bare, r.pixels()));
+    assert!(r.frame(0.1).wake_in.is_some());
+    assert_eq!(r.focused().as_deref(), Some("name"));
 }
 
 #[test]

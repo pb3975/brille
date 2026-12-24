@@ -4,7 +4,7 @@ A native UI library for [Rattle](https://github.com/anthropics/rattle), in the s
 
 ![A system monitor made with Brille](docs/images/monitor.png)
 
-Brille is written in Rattle from the pixels up. It draws the shapes and the text itself, and talks to the X11 display over a socket, so there is no C library, no browser and no GPU code under it. A finished app is one static file, of 1.4 MB for the gallery.
+Brille is written in Rattle from the pixels up. It draws the shapes and the text itself, and talks to the X11 display over a socket, so there is no C library, no browser and no GPU code under it. A finished app is one static file, of 1.5 MB for the gallery.
 
 Rattle's prover checks every crate, for memory safety at least. See [what is proved](#what-is-proved), and what isn't.
 
@@ -120,7 +120,7 @@ build/dev/gallery --scene dialog --snap dialog.png       # a state that the app 
 build/dev/gallery --script steps.txt                     # click, type, drag, wait, expect
 ```
 
-The clock is simulated, so the same script gives the same pixels each time. `--help` lists every option and step. `--size`, `--scale`, `--scene`, `--light` and `--dark` work for a window too. Without `--scale`, a window goes by the variable `BRILLE_SCALE`, or else by the desktop's `Xft.dpi`. In a test, [`Runtime`](crates/brille/src/runtime.rt) does the same from code, as in [the kit's tests](crates/kit/src/tests.rt).
+The clock is simulated, so the same script gives the same pixels each time. `--help` lists every option and step. `--size`, `--scale`, `--scene`, `--light` and `--dark` work for a window too. Without `--scale`, a window goes by the variable `BRILLE_SCALE`, or else by the desktop's `Xft.dpi`, also when that changes. The pointer has the desktop's theme and size. In a test, [`Runtime`](crates/brille/src/runtime.rt) does the same from code, as in [the kit's tests](crates/kit/src/tests.rt).
 
 ## What is proved
 
@@ -153,8 +153,8 @@ Usually far less is redrawn, since only the areas that changed are. An app where
 
 ## Limits
 
-- **X11 only.** On a Wayland desktop it needs XWayland. So far it has been tested on Xvfb, a virtual display, and not on a real desktop or under a window manager.
-- **One window** for each app.
+- **X11 only.** On a Wayland desktop it needs XWayland. So far it has only been tested without a screen: on Xvfb, a virtual display, and in scripted sessions of GNOME, KDE, Sway, i3, Openbox and the window managers of Xfce and MATE.
+- **One window** for each app. Its icon is the first letter of its name, or what `App::icon` draws. GNOME shows neither, since it takes icons from installed apps only.
 - **Text** covers most languages of Europe: Latin letters, modern Greek, and the Cyrillic of Russian, Ukrainian and their neighbors. Vietnamese and Kazakh, for example, show boxes. The faces are Inter and JetBrains Mono, with no italic. An app can bring faces of its own, as Folio and Tally do. A letter that a face lacks shows as a box, and isn't looked for in another.
 - **Typing**: accents can be typed with dead keys. There is no input method and no Compose key, so Chinese, Japanese and Korean can't be typed.
 - **Keyboard layouts** can be switched while an app runs, but only the first two that are set up. With the third one on, the first one's letters come.
@@ -164,10 +164,10 @@ Usually far less is redrawn, since only the areas that changed are. An app where
 - **Scrolling** goes up and down only, and menus have no menus in them.
 - **Pictures** are read and written as PNG only. On a canvas, text can't be turned.
 - **Long lists**: the whole view is laid out for each change, so a list of thousands of rows should only have elements for those that show.
-- **The clipboard** takes text only, up to what fits in one X11 request.
+- **The clipboard** takes text only. A paste takes the first 64 MB of it, and a field, which is a single line, only what fills it up to 64 KB. What an app copied is gone when it closes, unless the desktop keeps it.
 - **Rounded clips** don't nest: only the innermost one rounds its corners.
 - **Elements can't animate out**, only in.
-- **Frames** are limited to 120 a second by a clock, and aren't in step with the screen's refresh.
+- **Frames** are limited to 120 a second by a clock, and aren't in step with the screen's refresh. There are none while a window is minimized. One that is covered or on another workspace goes on drawing if the desktop doesn't say so. KDE and Sway don't for another workspace, and only window managers without a compositor do for a covered one.
 - **Accessibility**: elements have roles and labels, which `--tree` prints, but screen readers don't get them.
 
 ## Problems

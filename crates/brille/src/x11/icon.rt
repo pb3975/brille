@@ -1,0 +1,71 @@
+//! The app's icon, which panels and lists of windows show.
+
+use super::super::canvas::{Painter, picture};
+use super::super::style::Align;
+use brille_paint::{Color, Font, Fonts, Rect};
+use std::rc::Rc;
+
+/// How wide and high it is, in points.
+const SIDE: f32 = 64.0;
+/// The same in pixels. A desktop takes the one that is nearest to what it needs.
+const SIDES: [u32; 6] = [16, 24, 32, 48, 64, 128];
+
+/// The property `_NET_WM_ICON`: for each size the width, the height and the pixels, which have an alpha.
+pub fn draw_icon<F: Fn(&mut Painter)>(fonts: &Rc<Fonts>, draw: F) -> Vec<u32> {
+    let mut icon = Vec::new();
+    for side in SIDES {
+        let on = |ground: Color| picture(fonts, SIDE, SIDE, side as f32 / SIDE, ground, &draw);
+        let (black, white) = (on(Color::BLACK), on(Color::WHITE));
+        icon.extend_from_slice(&[side, side]);
+        icon.extend(black.data().iter().zip(white.data()).map(|(b, w)| lift(*b, *w)));
+    }
+    icon
+}
+
+/// A pixel with its alpha, from how it looks on black and on white.
+fn lift(black: u32, white: u32) -> u32 {
+    let part = |pixel: u32, shift: u32| pixel >> shift & 255;
+    // The ground shows through as far as the two differ.
+    let alpha = 255 - part(white, 8).saturating_sub(part(black, 8));
+    let color = |shift: u32| (part(black, shift) * 255 / alpha.max(1)).min(255) << shift;
+    alpha << 24 | color(16) | color(8) | color(0)
+}
+
+/// The icon of an app that has none: the first letter of its name.
+pub fn draw_letter(p: &mut Painter, title: &str, ground: Color, ink: Color) {
+    let rect = Rect::new(4.0, 4.0, SIDE - 8.0, SIDE - 8.0);
+    p.round(rect, 14.0, ground);
+    if let Some(letter) = title.chars().next() {
+        p.text_in(Font::new(Font::SEMIBOLD, 38.0, 48.0), &letter.to_uppercase().to_string(), rect, Align::Center, ink);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_pixel_gets_its_alpha_back() {
+        assert_eq!(lift(0xff000000, 0xffffffff), 0);
+        assert_eq!(lift(0xff3fcf8e, 0xff3fcf8e), 0xff3fcf8e);
+        // Half of a red.
+        assert_eq!(lift(0xff640000, 0xffe37f7f), 0x80c70000);
+    }
+
+    #[test]
+    fn an_icon_has_all_sizes() {
+        let fonts = Rc::new(Fonts::new());
+        let icon = draw_icon(&fonts, |p| draw_letter(p, "brille", Color::WHITE, Color::BLACK));
+        let mut at = 0;
+        for side in SIDES {
+            assert_eq!(&icon[at..at + 2], &[side, side]);
+            let pixels = &icon[at + 2..at + 2 + (side * side) as usize];
+            // The corners are clear, the middle of an edge isn't, and the letter is there.
+            assert_eq!(pixels[0], 0);
+            assert_eq!(pixels[(side * side / 2 + side / 8) as usize] >> 24, 255);
+            assert!(pixels.iter().any(|p| *p == 0xff000000), "{side}");
+            at += 2 + pixels.len();
+        }
+        assert_eq!(at, icon.len());
+    }
+}

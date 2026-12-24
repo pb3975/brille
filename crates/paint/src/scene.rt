@@ -123,7 +123,13 @@ impl Scene {
 
     /// Adds an item on top, unless none of it would show. An opaque box hides the middle of a shadow right below it,
     /// and what is hidden takes no time to draw.
-    pub fn push(&mut self, item: Item, clip: Clip) {
+    pub fn push(&mut self, mut item: Item, clip: Clip) {
+        if let Item::Glyphs { font, x, glyphs, .. } = &mut item {
+            // Of a long line in a narrow field, few show.
+            let margin = font.size * 4.0;
+            let (from, to) = (clip.bounds.x.from as f32 - *x - margin, clip.bounds.x.to as f32 - *x + margin);
+            glyphs.retain(|placed| placed.x > from && placed.x < to);
+        }
         let bounds = item.bounds().clip(clip.bounds);
         if bounds.is_empty() {
             return;

@@ -16,6 +16,8 @@ const CAPS_LOCK: u16 = 2;
 const CONTROL: u16 = 4;
 const ALT: u16 = 8;
 const NUM_LOCK: u16 = 16;
+/// The key with a logo on it, whose shortcuts are those of the desktop.
+const SUPER: u16 = 64;
 /// The key to the right of the space bar, on most layouts but the American.
 const ALT_GR: u16 = 128;
 
@@ -35,6 +37,9 @@ impl Keyboard {
 
     /// What a press means after those before it: an accent joins the letter that follows, as `´` and `e` give `é`.
     pub fn next(&mut self, code: u8, state: u16) -> Option<KeyPress> {
+        if state & SUPER != 0 {
+            return None;
+        }
         let symbol = self.meant(code, state);
         if ACCENTS.iter().any(|a| a.0 == symbol) && state & (CONTROL | ALT) == 0 {
             let is_twice = self.accent == Some(symbol);
@@ -279,6 +284,14 @@ mod tests {
     fn a_key_outside_the_table_means_nothing() {
         assert_eq!(keyboard().read(3, 0), None);
         assert_eq!(keyboard().read(200, 0), None);
+    }
+
+    #[test]
+    fn a_key_with_super_means_nothing() {
+        let mut k = keyboard();
+        assert_eq!(k.next(8, SUPER), None);
+        assert_eq!(k.next(9, SUPER | SHIFT), None);
+        assert_eq!(k.next(8, 0).map(|press| press.key), Some(Key::Char('a')));
     }
 
     #[test]

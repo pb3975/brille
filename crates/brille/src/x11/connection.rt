@@ -1,6 +1,7 @@
 //! The socket: how to find and open it, and how requests, replies and events are cut out of its bytes.
 
 use super::super::wake::Waker;
+use brille_kernel::span::Bounds;
 use std::collections::VecDeque;
 use std::env;
 use std::fs;
@@ -9,7 +10,44 @@ use std::net::TcpStream;
 use std::os::fd::AsRawFd;
 use std::os::linux;
 use std::os::unix::net::UnixStream;
-use std::time::Instant;
+
+const GET_WINDOW_ATTRIBUTES: u8 = 3;
+const INTERN_ATOM: u8 = 16;
+const CHANGE_PROPERTY: u8 = 18;
+const GET_PROPERTY: u8 = 20;
+const SEND_EVENT: u8 = 25;
+pub const CREATE_PIXMAP: u8 = 53;
+pub const FREE_PIXMAP: u8 = 54;
+pub const CREATE_CONTEXT: u8 = 55;
+const PUT_IMAGE: u8 = 72;
+const QUERY_EXTENSION: u8 = 98;
+
+// Atoms that every display has.
+pub const ATOM: u32 = 4;
+pub const STRING: u32 = 31;
+
+/// The longest reply that is waited for, in bytes. Whatever this asks for is shorter.
+const LONGEST: usize = 16 << 20;
+/// The bytes of pixels that go in one request. The display keeps each until all of it is there.
+const PIXELS: usize = 250_000;
+
+pub fn longs(values: &[u32]) -> Vec<u8> {
+    let mut bytes = Vec::with_capacity(values.len() * 4);
+    for value in values {
+        bytes.extend_from_slice(&value.to_le_bytes());
+    }
+    bytes
+}
+
+/// The numbers in the bytes of a property.
+pub fn numbers(bytes: &[u8]) -> Vec<u32> {
+    bytes.chunks_exact(4).map(|c| u32::from_le_bytes([c[0], c[1], c[2], c[3]])).collect()
+}
+
+/// The encoding of a `STRING`, which lacks most characters.
+pub fn to_latin1(text: &str) -> Vec<u8> {
+    text.chars().map(|c| if (c as u32) < 256 { c as u32 as u8 } else { b'?' }).collect()
+}
 
 enum Stream {
     Local(UnixStream),
@@ -61,6 +99,10 @@ impl Packet {
     pub fn kind(&self) -> u8 {
         self.byte(0) & 0x7f
     }
+
+    pub fn is_sent(&self) -> bool {
+        self.byte(0) & 0x80 != 0
+    }
 }
 
 /// One request while it is written. Its length goes in at the end.
@@ -97,9 +139,16 @@ impl Request {
         while self.bytes.len() % 4 != 0 {
             self.bytes.push(0);
         }
-        let length = ((self.bytes.len() / 4) as u16).to_le_bytes();
-        self.bytes[2] = length[0];
-        self.bytes[3] = length[1];
+        let length = self.bytes.len() as u32 / 4;
+        if length > 0xffff {
+            // What is that long says so with a zero, and has its length after that.
+            let mut bytes = Vec::with_capacity(self.bytes.len() + 4);
+            bytes.extend_from_slice(&self.bytes[..4]);
+            bytes.extend_from_slice(&(length + 1).to_le_bytes());
+            bytes.extend_from_slice(&self.bytes[4..]);
+            return bytes;
+        }
+        self.bytes[2..4].copy_from_slice(&(length as u16).to_le_bytes());
         self.bytes
     }
 }
@@ -129,6 +178,8 @@ pub struct Connection {
     pub setup: Setup,
     /// Fences that the server hasn't answered yet.
     pub fences: u32,
+    /// Whether any of the window can be seen. An answer to a fence can end this, and only an event can start it.
+    pub is_seen: bool,
 }
 
 /// The host and the number of a display, from a name such as `:0` or `there:10.0`.
@@ -138,11 +189,16 @@ fn read_name(name: &str) -> Option<(String, u16)> {
     Some((host.to_string(), number))
 }
 
+/// What this computer is called on its network.
+pub fn host_name() -> String {
+    fs::read_to_string("/proc/sys/kernel/hostname").unwrap_or(String::new()).trim().to_string()
+}
+
 /// The secret that lets a client in, as `xauth` keeps it.
 fn read_secret(number: u16) -> Option<(Vec<u8>, Vec<u8>)> {
     let path = env::var("XAUTHORITY").ok().or(env::var("HOME").ok().map(|home| format!("{home}/.Xauthority")))?;
     let data = fs::read(&path).ok()?;
-    let host = fs::read_to_string("/proc/sys/kernel/hostname").unwrap_or(String::new());
+    let host = host_name();
     let display = format!("{number}");
     let mut at = 0;
     let mut second_best = None;
@@ -162,7 +218,7 @@ fn read_secret(number: u16) -> Option<(Vec<u8>, Vec<u8>)> {
             continue;
         }
         // 256 is this machine and 65535 any.
-        if family == 65535 || family == 256 && &parts[0] == host.trim().as_bytes() {
+        if family == 65535 || family == 256 && &parts[0] == host.as_bytes() {
             return Some((kind, secret));
         }
         second_best = Some((kind, secret));
@@ -211,7 +267,7 @@ impl Connection {
         }
         head.bytes.clear();
         let setup = read_setup(&body)?;
-        Ok(Connection {
+        let mut connection = Connection {
             stream,
             outgoing: Vec::new(),
             incoming: Vec::new(),
@@ -220,20 +276,105 @@ impl Connection {
             sent: 0,
             setup,
             fences: 0,
-        })
+            is_seen: false,
+        };
+        // Lets requests be longer than 256 KB from now on.
+        if let Some((opcode, _)) = connection.extension("BIG-REQUESTS")? {
+            let longest = connection.ask(Request::new(opcode, 0))?.long(8) as usize * 4;
+            connection.setup.longest = connection.setup.longest.max(longest);
+        }
+        Ok(connection)
     }
 
     /// A new name for a window or the like. An app makes a handful, so they don't run out.
     pub fn new_id(&mut self) -> u32 {
         let id = self.next_id;
-        self.next_id += 1;
+        self.next_id = id.wrapping_add(1);
         id
+    }
+
+    pub fn atom(&mut self, name: &str) -> Result<u32, String> {
+        let request = Request::new(INTERN_ATOM, 0).short(name.len() as u16).short(0).data(name.as_bytes());
+        Ok(self.ask(request)?.long(8))
+    }
+
+    /// What requests to an extension start with, and the first of its events, if the display has it.
+    pub fn extension(&mut self, name: &str) -> Result<Option<(u8, u8)>, String> {
+        let reply = self.ask(Request::new(QUERY_EXTENSION, 0).short(name.len() as u16).short(0).data(name.as_bytes()))?;
+        Ok((reply.byte(8) != 0).then(|| (reply.byte(9), reply.byte(10))))
+    }
+
+    /// The first 64 KB of a window's property. It is empty if there is none of this kind, where zero is any.
+    pub fn property(&mut self, window: u32, name: u32, kind: u32) -> Vec<u8> {
+        let Ok(reply) = self.ask(Request::new(GET_PROPERTY, 0).long(window).long(name).long(kind).long(0).long(16384)) else {
+            return Vec::new();
+        };
+        let length = reply.long(16) as usize * (reply.byte(1) as usize / 8);
+        reply.bytes.get(32..32 + length).unwrap_or(&[]).to_vec()
+    }
+
+    /// The bytes that fit into one request beside what else is in it.
+    pub fn most_data(&self) -> usize {
+        self.setup.longest - 28
+    }
+
+    /// Writes a property of a window. What is longer than `most_data` is cut off.
+    pub fn set_property(&mut self, window: u32, name: u32, kind: u32, format: u8, data: &[u8]) {
+        let data = &data[..data.len().min(self.most_data())];
+        let count = data.len() as u32 / (format as u32 / 8);
+        self.send(
+            Request::new(CHANGE_PROPERTY, 0)
+                .long(window)
+                .long(name)
+                .long(kind)
+                .byte(format)
+                .byte(0)
+                .short(0)
+                .long(count)
+                .data(data),
+        );
     }
 
     /// Adds a request to those that `flush` sends.
     pub fn send(&mut self, request: Request) {
         self.sent = self.sent.wrapping_add(1);
         self.outgoing.extend_from_slice(&request.finish());
+    }
+
+    /// Sends the pixels of an area, in as many requests as the display's limit asks for. `row` gives those of a row in it.
+    pub fn put_pixels<'a>(&mut self, to: u32, context: u32, depth: u8, area: Bounds, row: impl Fn(usize) -> &'a [u32]) {
+        let across = (area.x.to - area.x.from) as usize;
+        let rows = (self.most_data().min(PIXELS) / (across * 4)).max(1);
+        let mut y = area.y.from as usize;
+        let bottom = area.y.to as usize;
+        while y < bottom {
+            let count = rows.min(bottom - y);
+            let mut data = Vec::with_capacity(across * count * 4);
+            for y in y..y + count {
+                for pixel in row(y) {
+                    data.extend_from_slice(&pixel.to_le_bytes());
+                }
+            }
+            self.send(
+                Request::new(PUT_IMAGE, 2)
+                    .long(to)
+                    .long(context)
+                    .short(across as u16)
+                    .short(count as u16)
+                    .short(area.x.from as u16)
+                    .short(y as u16)
+                    .byte(0)
+                    .byte(depth)
+                    .short(0)
+                    .data(&data),
+            );
+            y += count;
+        }
+    }
+
+    /// Sends an event to another app's window, or to whoever listens there for one of these kinds.
+    pub fn send_event(&mut self, window: u32, kinds: u32, event: &[u8]) {
+        self.send(Request::new(SEND_EVENT, 0).long(window).long(kinds).data(event));
     }
 
     pub fn flush(&mut self) -> Result<(), String> {
@@ -246,9 +387,9 @@ impl Connection {
     }
 
     /// Cuts the next packet from the bytes that have come, if it is whole.
-    fn cut(&mut self) -> Option<Packet> {
+    fn cut(&mut self) -> Result<Option<Packet>, String> {
         if self.incoming.len() < 32 {
-            return None;
+            return Ok(None);
         }
         let kind = self.incoming[0];
         let mut length = 32;
@@ -256,12 +397,15 @@ impl Connection {
             let more = u32::from_le_bytes([self.incoming[4], self.incoming[5], self.incoming[6], self.incoming[7]]);
             length += more as usize * 4;
         }
+        if length > LONGEST {
+            return Err(format!("the display sends an answer of {length} bytes"));
+        }
         if self.incoming.len() < length {
-            return None;
+            return Ok(None);
         }
         let bytes = self.incoming[..length].to_vec();
         self.incoming.drain(..length);
-        Some(Packet { bytes })
+        Ok(Some(Packet { bytes }))
     }
 
     /// Waits until bytes come, for at most this long, and takes them. `None` waits as long as it takes. With a waker, it
@@ -308,7 +452,7 @@ impl Connection {
         let own = self.sent;
         self.flush()?;
         loop {
-            while let Some(packet) = self.cut() {
+            while let Some(packet) = self.cut()? {
                 match packet.byte(0) {
                     // An older request's, such as an answer to an app that is gone by now.
                     0 if packet.short(2) != own => {}
@@ -321,19 +465,17 @@ impl Connection {
         }
     }
 
-    /// Asks for an answer that comes only once the server has done all that was sent before.
-    pub fn fence(&mut self) {
-        const GET_INPUT_FOCUS: u8 = 43;
-        self.send(Request::new(GET_INPUT_FOCUS, 0));
+    /// Asks for an answer that comes only once the server has done all that was sent before. It also tells whether the
+    /// window is still there to be seen, since no event says that the frame around it was taken away with a workspace.
+    pub fn fence(&mut self, window: u32) {
+        self.send(Request::new(GET_WINDOW_ATTRIBUTES, 0).long(window));
         self.fences += 1;
     }
 
     fn wait_for_fences(&mut self) -> Result<(), String> {
         self.flush()?;
         while self.fences > 0 {
-            while let Some(packet) = self.cut() {
-                self.sort(packet);
-            }
+            self.sort_all()?;
             if self.fences > 0 {
                 self.fill(None, None)?;
             }
@@ -341,11 +483,23 @@ impl Connection {
         Ok(())
     }
 
-    /// Outside `ask`, every reply is a fence's. An error is of a request that needs no answer, and is ignored.
+    fn sort_all(&mut self) -> Result<(), String> {
+        while let Some(packet) = self.cut()? {
+            self.sort(packet);
+        }
+        Ok(())
+    }
+
+    /// Outside `ask`, every reply is a fence's. An error is so too if the window is gone, and otherwise it is of a request
+    /// that needs no answer, and is ignored.
     fn sort(&mut self, packet: Packet) {
+        const VIEWABLE: u8 = 2;
         match packet.byte(0) {
-            0 => {}
-            1 => self.fences = self.fences.saturating_sub(1),
+            0 if packet.byte(10) != GET_WINDOW_ATTRIBUTES => {}
+            0 | 1 => {
+                self.fences = self.fences.saturating_sub(1);
+                self.is_seen &= packet.byte(0) == 1 && packet.byte(26) == VIEWABLE;
+            }
             _ => self.waiting.push_back(packet),
         }
     }
@@ -353,36 +507,42 @@ impl Connection {
     /// Takes in what has come, after waiting up to this long if nothing has and nobody wakes the app.
     pub fn wait(&mut self, seconds: Option<f32>, waker: Option<&Waker>) -> Result<(), String> {
         self.flush()?;
+        // An event that came right behind an answer is here already.
+        self.sort_all()?;
         let limit = if self.waiting.is_empty() { seconds } else { Some(0.0) };
         self.fill(limit, waker)?;
-        while let Some(packet) = self.cut() {
-            self.sort(packet);
-        }
-        Ok(())
+        self.sort_all()
     }
 
     pub fn next_event(&mut self) -> Option<Packet> {
         self.waiting.pop_front()
     }
 
-    /// Waits up to this long for an event of one of two kinds. The events before it stay, in their order.
-    pub fn wait_for(&mut self, kinds: [u8; 2], seconds: f32) -> Result<Option<Packet>, String> {
-        self.flush()?;
-        let start = Instant::now();
-        loop {
-            while let Some(packet) = self.cut() {
-                self.sort(packet);
-            }
-            let found = self.waiting.iter().position(|event| event.kind() == kinds[0] || event.kind() == kinds[1]);
-            if let Some(i) = found {
-                return Ok(self.waiting.remove(i));
-            }
-            let left = seconds - start.elapsed().as_secs_f32();
-            if left <= 0.0 {
-                return Ok(None);
-            }
-            self.fill(Some(left), None)?;
+    /// Puts events back, to be the next ones again.
+    pub fn put_back(&mut self, mut events: VecDeque<Packet>) {
+        events.append(&mut self.waiting);
+        self.waiting = events;
+    }
+}
+
+#[cfg(test)]
+impl Connection {
+    /// One to nobody, for requests of up to this many bytes.
+    pub fn to_nobody(longest: usize) -> Connection {
+        let setup = Setup { root: 1, visual: 0, width: 0, height: 0, first_key: 8, last_key: 8, longest };
+        let stream = Stream::Local(UnixStream::pair().unwrap().0);
+        let (outgoing, incoming, waiting) = (Vec::new(), Vec::new(), VecDeque::new());
+        Connection { stream, outgoing, incoming, waiting, next_id: 100, sent: 0, setup, fences: 0, is_seen: false }
+    }
+
+    /// The requests that would be sent now.
+    pub fn take_requests(&mut self) -> Vec<Packet> {
+        let mut requests = Vec::new();
+        while !self.outgoing.is_empty() {
+            let length = u16::from_le_bytes([self.outgoing[2], self.outgoing[3]]) as usize * 4;
+            requests.push(Packet { bytes: self.outgoing.drain(..length).collect() });
         }
+        requests
     }
 }
 
@@ -431,7 +591,8 @@ fn read_setup(body: &Packet) -> Result<Setup, String> {
                     height: body.short(screen + 22),
                     first_key: body.byte(26),
                     last_key: body.byte(27),
-                    longest: body.short(18) as usize * 4,
+                    // No display takes less than 16 KB.
+                    longest: (body.short(18) as usize * 4).max(16384),
                 });
             }
         }
@@ -457,6 +618,10 @@ mod tests {
         let bytes = Request::new(16, 0).short(5).short(0).data(b"HELLO").finish();
         assert_eq!(bytes.len(), 16);
         assert_eq!(bytes[2], 4);
+        let bytes = Request::new(18, 0).data(&[7; 0xffff * 4 - 4]).finish();
+        assert_eq!((bytes.len(), &bytes[..5]), (0xffff * 4, &[18, 0, 0xff, 0xff, 7][..]));
+        let bytes = Request::new(18, 0).data(&[7; 0xffff * 4]).finish();
+        assert_eq!((bytes.len(), &bytes[..9]), (0x10001 * 4, &[18, 0, 0, 0, 1, 0, 1, 0, 7][..]));
     }
 
     #[test]

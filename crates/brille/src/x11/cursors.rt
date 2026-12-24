@@ -1,0 +1,276 @@
+//! What the pointer looks like: the shapes of the desktop's cursor theme, or else those that every display has.
+
+use super::super::input::Cursor;
+use super::connection::{CREATE_CONTEXT, CREATE_PIXMAP, Connection, FREE_PIXMAP, Request, numbers};
+use super::desktop::setting;
+use brille_kernel::span::Bounds;
+use std::env;
+use std::fs;
+use std::io::Read;
+
+const OPEN_FONT: u8 = 45;
+const FREE_CONTEXT: u8 = 60;
+const CREATE_GLYPH_CURSOR: u8 = 94;
+const FREE_CURSOR: u8 = 95;
+
+/// The names that a cursor has in themes, the best first, and its place in the font of cursors.
+const SHAPES: [(Cursor, [&str; 2], u16); 9] = [
+    (Cursor::Arrow, ["default", "left_ptr"], 68),
+    (Cursor::Hand, ["pointer", "hand2"], 60),
+    (Cursor::Text, ["text", "xterm"], 152),
+    (Cursor::Cross, ["crosshair", "cross"], 34),
+    // In some themes `move` is only the arrow.
+    (Cursor::Move, ["fleur", "move"], 52),
+    (Cursor::ResizeX, ["ew-resize", "sb_h_double_arrow"], 108),
+    (Cursor::ResizeY, ["ns-resize", "sb_v_double_arrow"], 116),
+    (Cursor::ResizeDown, ["nwse-resize", "bottom_right_corner"], 14),
+    (Cursor::ResizeUp, ["nesw-resize", "bottom_left_corner"], 12),
+];
+
+/// Where themes are if `XCURSOR_PATH` doesn't say.
+const PLACES: &str = "~/.local/share/icons:~/.icons:/usr/share/icons:/usr/share/pixmaps";
+/// The size of the pointer at a scale of 1 if the desktop doesn't say, in pixels.
+const SIZE: f32 = 24.0;
+/// The most themes that one may build on.
+const MOST_THEMES: usize = 16;
+/// The longest file that is read, in bytes.
+const LONGEST: u64 = 16 << 20;
+/// The largest picture, in pixels each way.
+const LARGEST: usize = 512;
+
+pub struct Cursors {
+    /// Those of the theme and of the themes that it builds on, with the shapes in them.
+    folders: Vec<String>,
+    /// In pixels.
+    size: u32,
+    /// How requests to RENDER start, and what it calls pixels with an alpha.
+    render: Option<(u8, u32)>,
+    font: u32,
+    /// In the order of `SHAPES`, each once it was needed.
+    made: [Option<u32>; SHAPES.len()],
+}
+
+impl Cursors {
+    pub fn new(connection: &mut Connection, scale: f32) -> Cursors {
+        let font = connection.new_id();
+        connection.send(Request::new(OPEN_FONT, 0).long(font).short(6).short(0).data(b"cursor"));
+        let render = find_render(connection);
+        let mut cursors = Cursors { folders: Vec::new(), size: 0, render, font, made: [None; SHAPES.len()] };
+        cursors.follow(connection, scale);
+        cursors
+    }
+
+    /// Goes along with the desktop's theme and scale. What `get` gave before is gone.
+    pub fn follow(&mut self, connection: &mut Connection, scale: f32) {
+        for id in &mut self.made {
+            if let Some(id) = id.take() {
+                connection.send(Request::new(FREE_CURSOR, 0).long(id));
+            }
+        }
+        let theme = env::var("XCURSOR_THEME").ok().or_else(|| setting(connection, "Xcursor.theme"));
+        let size = env::var("XCURSOR_SIZE").ok().or_else(|| setting(connection, "Xcursor.size"));
+        let size = size.and_then(|s| s.parse::<u32>().ok()).filter(|s| *s > 0);
+        self.size = size.unwrap_or((SIZE * scale).round() as u32);
+        self.folders = find_folders(&theme.unwrap_or(String::new()));
+    }
+
+    pub fn get(&mut self, connection: &mut Connection, cursor: Cursor) -> u32 {
+        let i = SHAPES.iter().position(|s| s.0 == cursor).unwrap_or(0);
+        if let Some(id) = self.made[i] {
+            return id;
+        }
+        let (_, names, shape) = SHAPES[i];
+        let id = match (self.render, find_picture(&self.folders, &names, self.size)) {
+            (Some(render), Some(picture)) => make(connection, render, &picture),
+            _ => make_from_font(connection, self.font, shape),
+        };
+        self.made[i] = Some(id);
+        id
+    }
+}
+
+/// One picture of a cursor.
+struct Picture {
+    width: usize,
+    height: usize,
+    /// The pixel that points.
+    hot: (u16, u16),
+    /// Row by row, already multiplied by their alpha.
+    pixels: Vec<u32>,
+}
+
+fn find_render(connection: &mut Connection) -> Option<(u8, u32)> {
+    let (opcode, _) = connection.extension("RENDER").ok()??;
+    // Version 0.5 is the first with cursors.
+    let version = connection.ask(Request::new(opcode, 0).long(0).long(11)).ok()?;
+    if (version.long(8), version.long(12)) < (0, 5) {
+        return None;
+    }
+    let formats = connection.ask(Request::new(opcode, 1)).ok()?;
+    let count = formats.long(8) as usize;
+    // A direct one of 32 bits, with the place and the mask of red, green, blue and alpha.
+    let argb = [16, 0xff, 8, 0xff, 0, 0xff, 24, 0xff];
+    let mut at = 32;
+    while at + 28 <= formats.bytes.len() && at < 32 + count * 28 {
+        let parts = (0..8).all(|i| formats.short(at + 8 + i * 2) == argb[i]);
+        if formats.byte(at + 4) == 1 && formats.byte(at + 5) == 32 && parts {
+            return Some((opcode, formats.long(at)));
+        }
+        at += 28;
+    }
+    None
+}
+
+fn make(connection: &mut Connection, render: (u8, u32), picture: &Picture) -> u32 {
+    let (opcode, format) = render;
+    let (pixmap, context, source, id) = (connection.new_id(), connection.new_id(), connection.new_id(), connection.new_id());
+    let (width, height) = (picture.width, picture.height);
+    let root = connection.setup.root;
+    connection.send(Request::new(CREATE_PIXMAP, 32).long(pixmap).long(root).short(width as u16).short(height as u16));
+    connection.send(Request::new(CREATE_CONTEXT, 0).long(context).long(pixmap).long(0));
+    connection.put_pixels(pixmap, context, 32, Bounds::new(0, 0, width as i32, height as i32), |y| &picture.pixels[y * width..(y + 1) * width]);
+    connection.send(Request::new(opcode, 4).long(source).long(pixmap).long(format).long(0));
+    connection.send(Request::new(opcode, 27).long(id).long(source).short(picture.hot.0).short(picture.hot.1));
+    connection.send(Request::new(opcode, 7).long(source));
+    connection.send(Request::new(FREE_CONTEXT, 0).long(context));
+    connection.send(Request::new(FREE_PIXMAP, 0).long(pixmap));
+    id
+}
+
+/// Each shape of the font is followed by its outline.
+fn make_from_font(connection: &mut Connection, font: u32, shape: u16) -> u32 {
+    let id = connection.new_id();
+    let mut request = Request::new(CREATE_GLYPH_CURSOR, 0).long(id).long(font).long(font).short(shape).short(shape + 1);
+    for color in [0, 0, 0, 0xffff, 0xffff, 0xffff] {
+        request = request.short(color);
+    }
+    connection.send(request);
+    id
+}
+
+/// The folders that can have a theme's shapes: its own, then those of the themes it builds on, then the default's.
+fn find_folders(theme: &str) -> Vec<String> {
+    let home = env::var("HOME").unwrap_or(String::new());
+    let places = env::var("XCURSOR_PATH").unwrap_or(PLACES.to_string());
+    let places: Vec<String> = places.split(':').filter(|p| !p.is_empty()).map(|p| p.replacen('~', &home, 1)).collect();
+    let mut themes = Vec::new();
+    for name in [theme, "default"] {
+        add_theme(name, &places, &mut themes);
+    }
+    themes.iter().flat_map(|theme| places.iter().map(move |place| format!("{place}/{theme}/cursors"))).collect()
+}
+
+fn add_theme(name: &str, places: &[String], themes: &mut Vec<String>) {
+    // A name comes from the display or a file, and must not lead anywhere else.
+    if name.is_empty() || name.contains('/') || themes.len() == MOST_THEMES || themes.iter().any(|t| t == name) {
+        return;
+    }
+    themes.push(name.to_string());
+    let Some(about) = places.iter().find_map(|place| read_file(&format!("{place}/{name}/index.theme"))) else {
+        return;
+    };
+    let about = String::from_utf8_lossy(&about).to_string();
+    let parents = about.lines().find_map(|line| line.strip_prefix("Inherits")?.trim_start().strip_prefix('='));
+    for parent in parents.unwrap_or("").split([',', ';']) {
+        add_theme(parent.trim(), places, themes);
+    }
+}
+
+fn find_picture(folders: &[String], names: &[&str], size: u32) -> Option<Picture> {
+    let mut paths = folders.iter().flat_map(|folder| names.iter().map(move |name| format!("{folder}/{name}")));
+    paths.find_map(|path| read_picture(&read_file(&path)?, size))
+}
+
+fn read_file(path: &str) -> Option<Vec<u8>> {
+    // Another kind of file, such as a pipe, could keep the reader waiting.
+    if !fs::metadata(path).ok()?.is_file() {
+        return None;
+    }
+    let mut bytes = Vec::new();
+    fs::File::open(path).ok()?.take(LONGEST).read_to_end(&mut bytes).ok()?;
+    Some(bytes)
+}
+
+/// Takes the picture of the nearest size from a cursor's file. Of one that moves, it is the first.
+fn read_picture(file: &[u8], size: u32) -> Option<Picture> {
+    const PICTURE: u32 = 0xfffd0002;
+    let long = |at: usize| file.get(at..at + 4).map(|b| u32::from_le_bytes([b[0], b[1], b[2], b[3]]));
+    if file.get(..4)? != b"Xcur" {
+        return None;
+    }
+    // Of each part, the file starts with its kind, the size that it is for, and its place.
+    let parts = file.get(long(4)? as usize..)?.chunks_exact(12).take(long(12)? as usize).map(|part| numbers(part));
+    let nearest = parts.filter(|part| part[0] == PICTURE).min_by_key(|part| part[1].abs_diff(size))?;
+    let at = nearest[2] as usize;
+    let (width, height) = (long(at + 16)? as usize, long(at + 20)? as usize);
+    let hot = (long(at + 24)?, long(at + 28)?);
+    let is_sane = (1..=LARGEST).contains(&width) && (1..=LARGEST).contains(&height) && hot.0 < width as u32 && hot.1 < height as u32;
+    if !is_sane {
+        return None;
+    }
+    let pixels = numbers(file.get(at + 36..at + 36 + width * height * 4)?);
+    Some(Picture { width, height, hot: (hot.0 as u16, hot.1 as u16), pixels })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::super::connection::longs;
+    use super::*;
+
+    /// A cursor's file with these pictures, each a square of its own color: the size it is for, and its width.
+    fn file(pictures: &[(u32, u32)]) -> Vec<u8> {
+        let mut bytes = b"Xcur".to_vec();
+        bytes.extend_from_slice(&longs(&[16, 0x10000, pictures.len() as u32]));
+        let mut at = 16 + pictures.len() as u32 * 12;
+        for (size, width) in pictures {
+            bytes.extend_from_slice(&longs(&[0xfffd0002, *size, at]));
+            at += 36 + width * width * 4;
+        }
+        for (size, width) in pictures {
+            bytes.extend_from_slice(&longs(&[36, 0xfffd0002, *size, 1, *width, *width, 1, 2, 50]));
+            bytes.extend_from_slice(&longs(&vec![*size; (width * width) as usize]));
+        }
+        bytes
+    }
+
+    #[test]
+    fn the_nearest_size_is_taken() {
+        let file = file(&[(24, 5), (48, 9), (48, 8), (96, 7)]);
+        for (size, found, width) in [(1, 24, 5), (32, 24, 5), (44, 48, 9), (1000, 96, 7)] {
+            let picture = read_picture(&file, size).unwrap();
+            assert_eq!((picture.pixels[0], picture.width, picture.height, picture.hot), (found, width, width, (1, 2)));
+            assert_eq!(picture.pixels.len(), width * width);
+        }
+    }
+
+    #[test]
+    fn a_broken_file_has_no_picture() {
+        let good = file(&[(24, 5)]);
+        for length in 0..good.len() {
+            assert!(read_picture(&good[..length], 24).is_none(), "{length}");
+        }
+        // Each number in turn becomes one that is too large. That of the version and the like don't matter.
+        for at in (4..64).step_by(4) {
+            for value in [0x7fff_ffff, 0xffff_fff0, u32::MAX] {
+                let mut bad = good.clone();
+                bad[at..at + 4].copy_from_slice(&value.to_le_bytes());
+                if let Some(picture) = read_picture(&bad, 24) {
+                    assert_eq!(picture.pixels.len(), 25);
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn themes_that_build_on_each_other() {
+        let place = format!("{}/brille-cursors-{}", env::temp_dir().display(), std::process::id());
+        for (theme, parents) in [("a", "b, c;../a"), ("b", "a,b"), ("c", "d"), ("d", "")] {
+            fs::create_dir_all(&format!("{place}/{theme}")).unwrap();
+            fs::write(&format!("{place}/{theme}/index.theme"), format!("[Icon Theme]\nInherits = {parents}\n")).unwrap();
+        }
+        let mut themes = Vec::new();
+        add_theme("a", &[place.clone()], &mut themes);
+        fs::remove_dir_all(&place).unwrap();
+        assert_eq!(themes, ["a", "b", "c", "d"]);
+    }
+}

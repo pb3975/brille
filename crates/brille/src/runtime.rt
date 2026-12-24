@@ -65,7 +65,7 @@ impl Cx {
     }
 
     /// Whether the element with this key has the keyboard's focus, as for a canvas that draws a caret. The view runs
-    /// again when the focus moves.
+    /// again when the focus moves. Nothing has it while another window does.
     pub fn has_focus(&self, key: &str) -> bool {
         self.focus.set(Focus { is_asked: true, ..self.focus.get() });
         self.focus.get().id == Some(key_id(key))
@@ -81,6 +81,9 @@ impl Cx {
 /// How many times a view runs in a row because a size that it asked for has changed. A view whose sizes chase each
 /// other is shown as it is then.
 const MOST_VIEWS: u32 = 4;
+
+/// The bytes up to which pastes fill a field. It is a single line, and measured anew for each key.
+const LONGEST_LINE: usize = 1 << 16;
 
 /// Seconds that pass at most between two calls of `App::on_frame`, as after the computer slept.
 const LONGEST_TICK: f32 = 0.1;
@@ -252,7 +255,7 @@ impl<S> Runtime<S> {
     }
 
     fn focus_now(&self) -> Focus {
-        Focus { id: self.core.focus, is_field: self.core.focused_field().is_some(), is_asked: false }
+        Focus { id: self.core.focus.filter(|_| self.core.is_active), is_field: self.core.focused_field().is_some(), is_asked: false }
     }
 
     /// Notes the sizes that the view asked for, and whether any isn't what it was told.
@@ -735,11 +738,9 @@ impl<S> Runtime<S> {
         }
         self.pointer_move(x, y);
         self.settle();
-        let Some(press) = self.press.take() else {
+        let Some(press) = self.take_press() else {
             return;
         };
-        self.core.pressed = None;
-        self.core.recolor();
         if let Some(i) = find(&self.core.nodes, press.id) {
             let is_over = self.core.hot.is_some_and(|hot| is_within(&self.core.nodes, i, hot));
             // In a list that still glides, what was pressed can be gone from under a pointer that didn't move.
@@ -747,10 +748,7 @@ impl<S> Runtime<S> {
                 && (x - press.x).abs() < 4.0
                 && (y - press.y).abs() < 4.0
                 && is_within(&self.core.nodes, self.core.ground(), i);
-            if button == Button::Left {
-                self.drag(i, Phase::End, x, y, x - press.x, y - press.y);
-            }
-            self.tell(i, Act::Up, press, x, y);
+            self.let_go(i, press, x, y);
             if (is_over || is_left_behind) && button == Button::Left {
                 // The handler may have changed the view, so it can be elsewhere among the nodes now.
                 if let Some(i) = self.find_pressed(press.id) {
@@ -759,6 +757,40 @@ impl<S> Runtime<S> {
             }
         }
         self.show();
+    }
+
+    /// The button came up where the window couldn't hear it, as after it was minimized. That ends a drag where the
+    /// pointer last was, and presses nothing.
+    pub fn release_button(&mut self) {
+        self.settle();
+        let Some(press) = self.take_press() else {
+            return;
+        };
+        let (x, y) = self.core.pointer.unwrap_or((press.x, press.y));
+        if let Some(i) = find(&self.core.nodes, press.id) {
+            self.let_go(i, press, x, y);
+        }
+        self.show();
+    }
+
+    /// The button that is down, as far as events have told.
+    pub(crate) fn pressed(&self) -> Option<Button> {
+        self.press.map(|press| press.button)
+    }
+
+    fn take_press(&mut self) -> Option<Press> {
+        let press = self.press.take()?;
+        self.core.pressed = None;
+        self.core.recolor();
+        Some(press)
+    }
+
+    /// Tells an element that the button that went down on it is up.
+    fn let_go(&mut self, i: usize, press: Press, x: f32, y: f32) {
+        if press.button == Button::Left {
+            self.drag(i, Phase::End, x, y, x - press.x, y - press.y);
+        }
+        self.tell(i, Act::Up, press, x, y);
     }
 
     /// Scrolls down by this many points.
@@ -942,10 +974,30 @@ impl<S> Runtime<S> {
     /// Puts text from the clipboard in the field that has the focus, or gives it to the nearest `on_paste`.
     pub fn paste(&mut self, text: &str) {
         self.settle();
-        if let Some(i) = self.core.focused_field() {
-            self.edit(i, |edit| edit.insert(text));
+        self.paste_to(self.core.focus, text);
+    }
+
+    /// The same for what had the focus when the text was asked for. If that is gone by now, nobody gets the text.
+    pub(crate) fn paste_to(&mut self, id: Option<u64>, text: &str) {
+        self.settle();
+        let place = match id {
+            Some(id) => find(&self.core.nodes, id),
+            None => Some(self.core.ground()),
+        };
+        let Some(place) = place else {
+            return;
+        };
+        if self.core.nodes[place].is_field() {
+            self.edit(place, |edit| {
+                let kept = edit.text().len() - edit.selected().len();
+                let mut end = text.len().min(LONGEST_LINE.saturating_sub(kept));
+                while !text.is_char_boundary(end) {
+                    end -= 1;
+                }
+                edit.insert(&text[..end]);
+            });
         } else {
-            let mut at = Some(self.core.focused().unwrap_or(self.core.ground()));
+            let mut at = Some(place);
             while let Some(i) = at {
                 if let Some(run) = self.handlers[i].paste.clone() {
                     let mut tx = Tx::new();
@@ -1067,6 +1119,23 @@ impl<S> Runtime<S> {
             self.key_up(key);
         }
         self.mods = Mods::NONE;
+    }
+
+    /// Says whether the window has the keyboard. When another gets it, an open menu closes, but not a dialog, which waits
+    /// for an answer.
+    pub fn set_active(&mut self, is_active: bool) {
+        if is_active == self.core.is_active {
+            return;
+        }
+        self.settle();
+        self.core.is_active = is_active;
+        self.core.touched = self.core.time;
+        let holds_floating = |i: &usize| (*i..self.core.nodes[*i].end).any(|n| self.core.nodes[n].is_floating());
+        if let Some(i) = self.top().filter(|i| !is_active && holds_floating(i)) {
+            self.dismiss(i);
+        }
+        self.settle();
+        self.show();
     }
 
     fn take_key(&mut self, press: KeyPress) -> bool {

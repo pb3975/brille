@@ -1,9 +1,14 @@
 //! A window on an X11 display, or on a Wayland one through XWayland.
 //!
 //! It speaks the protocol itself, over the display's socket, so there is no C library below. Pixels go through that
-//! socket too. Only the areas that changed are sent, and the next frame waits until the server has drawn the last.
+//! socket too. Only the areas that changed are sent, and the next frame waits until the server has drawn the last. They
+//! go to a pixmap first, and once all are there it is copied to the window, so that no half of a frame is ever seen.
 
+mod clipboard;
 mod connection;
+mod cursors;
+mod desktop;
+mod icon;
 mod keyboard;
 mod window;
 

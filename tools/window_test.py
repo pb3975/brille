@@ -13,6 +13,7 @@ import struct
 import subprocess
 import sys
 import tempfile
+import threading
 import time
 import zlib
 
@@ -21,11 +22,21 @@ LOCAL = HOME / ".toolchain/x11/root/usr"
 DISPLAY = None  # Set by `serve`.
 WIDTH, HEIGHT = 760, 620
 
-# Each step does the same to the window and to the headless run.
+FIELD = [["mousemove", "300", "229"], ["click", "1"], ["key", "ctrl+a"]]
+FIELD_HEADLESS = ["move 300 229", "down 300 229", "up 300 229", "key ctrl+a"]
+LONG = "0123456789 \u00fc\u4e2d" * 20000
+# As much of that as a field takes.
+HELD = LONG.encode()[:1 << 16].decode()
+
+# Each step does the same to the window and to the headless run. A function is something that another app does meanwhile.
 STEPS = [
     ("a click", [["mousemove", "335", "364"], ["click", "1"]], ["move 335 364", "down 335 364", "up 335 364"]),
     ("a drag", [["mousemove", "592", "416"], ["mousedown", "1"], ["mousemove", "500", "416"], ["mouseup", "1"]],
      ["move 592 416", "down 592 416", "move 500 416", "up 500 416"]),
+    ("a drag that ends while the window is away", [["mousemove", "500", "416"], ["mousedown", "1"], ["mousemove", "560", "416"],
+                                                  ["windowunmap", "--sync", "WINDOW"], ["mouseup", "1"], ["windowmap", "--sync", "WINDOW"],
+                                                  ["windowfocus", "--sync", "WINDOW"], ["mousemove", "450", "416"]],
+     ["move 500 416", "down 500 416", "move 560 416", "up 560 416", "move 450 416"]),
     ("another page", [["mousemove", "115", "75"], ["click", "1"]], ["move 115 75", "down 115 75", "up 115 75"]),
     ("typing", [["mousemove", "300", "229"], ["click", "1"], ["key", "ctrl+a"], ["type", "North-2 (x)"], ["key", "Tab"]],
      ["move 300 229", "down 300 229", "up 300 229", "key ctrl+a", "type North-2 (x)", "key Tab"]),
@@ -37,6 +48,45 @@ STEPS = [
                          ["key", "--delay", "0", "ctrl+a", "B", "ctrl+a", "ctrl+c", "End", "ctrl+v", "minus", "ctrl+v", "Tab"]],
      ["move 300 229", "down 300 229", "up 300 229", "key ctrl+a", "type B", "key ctrl+a", "key End", "paste B", "type -",
       "paste B", "key Tab"]),
+    ("a paste in Latin-1", [lambda other: other.offer({"STRING": "caf\u00e9".encode("latin-1")}), *FIELD, ["key", "ctrl+v"], ["key", "Tab"]],
+     [*FIELD_HEADLESS, "paste caf\u00e9", "key Tab"]),
+    ("a paste in no known encoding", [lambda other: other.offer({"text/plain": "\u4e2d vague".encode()}), *FIELD, ["key", "ctrl+v"], ["key", "Tab"]],
+     [*FIELD_HEADLESS, "paste \u4e2d vague", "key Tab"]),
+    ("a paste from an app that doesn't tell its kinds", [
+        lambda other: other.offer({"text/plain;charset=utf-8": "\u4e2d plain".encode()}, tells=False), *FIELD, ["key", "ctrl+v"], ["key", "Tab"]],
+     [*FIELD_HEADLESS, "paste \u4e2d plain", "key Tab"]),
+    # The keys after a paste wait for all of it.
+    ("a long paste, and keys right after it", [
+        lambda other: other.offer({"UTF8_STRING": LONG.encode()}, wait=0.1), *FIELD, ["key", "--delay", "0", "ctrl+v", "x", "Tab"]],
+     [*FIELD_HEADLESS, "paste " + LONG, "type x", "key Tab"]),
+    ("a copy, for another app and for itself", [
+        *FIELD, ["key", "ctrl+c"], ["key", "Delete"], lambda other: other.expect("UTF8_STRING", (HELD + "x").encode()),
+        lambda other: other.expect("STRING", (HELD + "x").encode("latin-1", "replace")), ["key", "ctrl+v"], ["key", "Tab"]],
+     [*FIELD_HEADLESS, "paste " + HELD, "key Tab"]),
+    ("a paste that never comes", [lambda other: other.offer(None), *FIELD, ["key", "--delay", "0", "ctrl+v", "y", "Tab"]],
+     [*FIELD_HEADLESS, "type y", "key Tab"]),
+    # The keys don't wait that long, and the text still gets to the field that it was meant for.
+    ("a paste that comes late", [lambda other: other.offer({"UTF8_STRING": b"late"}, wait=1.1), *FIELD, ["key", "--delay", "0", "ctrl+v", "y", "Tab"]],
+     [*FIELD_HEADLESS, "type y", "paste late", "key Tab"]),
+    ("a paste while another one is still on its way", [
+        lambda other: other.offer({"UTF8_STRING": LONG.encode()}, wait=0.7), *FIELD, ["key", "ctrl+v"], lambda other: time.sleep(3.2),
+        lambda other: other.offer({"UTF8_STRING": LONG[::-1].encode()}, wait=0.1), ["key", "ctrl+v"], ["key", "Tab"]],
+     [*FIELD_HEADLESS, "paste " + LONG[::-1], "key Tab"]),
+    # Nothing is drawn meanwhile, and all of it is there afterwards.
+    ("keys while the window is covered", [
+        *FIELD, lambda other: other.cover(), ["type", "covered"], ["key", "Tab"], lambda other: other.uncover()],
+     [*FIELD_HEADLESS, "type covered", "key Tab"]),
+    ("keys while the window is minimized", [
+        *FIELD, lambda other: other.hide("_NET_WM_STATE_HIDDEN"), ["type", "minimized"], ["key", "Tab"], lambda other: other.hide()],
+     [*FIELD_HEADLESS, "type minimized", "key Tab"]),
+    # That key is the window manager's, whatever comes with it.
+    ("keys with Super", [*FIELD, ["key", "super+e"], ["key", "super+Delete"], ["type", "z"], ["key", "Tab"]],
+     [*FIELD_HEADLESS, "type z", "key Tab"]),
+    ("keys while the window is on another workspace", [
+        *FIELD, lambda other: other.iconify(True), ["type", "elsewhere"], ["key", "Tab"], lambda other: other.iconify(False)],
+     [*FIELD_HEADLESS, "type elsewhere", "key Tab"]),
+    ("an app that asks for pastes to do harm", [*FIELD, ["key", "ctrl+c"], lambda other: other.ask_for_harm(), ["type", "z"], ["key", "Tab"]],
+     [*FIELD_HEADLESS, "type z", "key Tab"]),
 ]
 
 
@@ -60,15 +110,15 @@ def run(name, *arguments, check=True):
     return done.stdout.strip()
 
 
-def screen(path):
+def screen(path, width=WIDTH, height=HEIGHT):
     """The window's pixels, as rows of RGB bytes, from Xvfb's framebuffer."""
     data = path.read_bytes()
     head = struct.unpack(">25I", data[:100])
     start, stride = head[0] + head[19] * 12, head[12]
     rows = []
-    for y in range(HEIGHT):
-        row = data[start + y * stride:start + y * stride + WIDTH * 4]
-        rgb = bytearray(WIDTH * 3)
+    for y in range(height):
+        row = data[start + y * stride:start + y * stride + width * 4]
+        rgb = bytearray(width * 3)
         rgb[0::3], rgb[1::3], rgb[2::3] = row[2::4], row[1::4], row[0::4]
         rows.append(bytes(rgb))
     return rows
@@ -110,35 +160,261 @@ def save(path, rows):
     """Writes rows of RGB bytes as a PNG."""
     def chunk(kind, data):
         return struct.pack(">I", len(data)) + kind + data + struct.pack(">I", zlib.crc32(kind + data))
-    head = struct.pack(">IIBBBBB", WIDTH, HEIGHT, 8, 2, 0, 0, 0)
+    head = struct.pack(">IIBBBBB", len(rows[0]) // 3, len(rows), 8, 2, 0, 0, 0)
     body = zlib.compress(b"".join(b"\0" + row for row in rows))
     path.write_bytes(b"\x89PNG\r\n\x1a\n" + chunk(b"IHDR", head) + chunk(b"IDAT", body) + chunk(b"IEND", b""))
 
 
-def close(title="Gallery"):
-    """Asks every window with a title to close, as a window manager would."""
-    link = socket.socket(socket.AF_UNIX)
-    link.connect(f"/tmp/.X11-unix/X{DISPLAY[1:]}")
+class Other(threading.Thread):
+    """Another app on the display. It can have the clipboard, ask for it, and ask a window to close as a window manager would."""
 
-    def read(size):
+    def __init__(self):
+        super().__init__(daemon=True)
+        self.link = socket.socket(socket.AF_UNIX)
+        self.link.connect(f"/tmp/.X11-unix/X{DISPLAY[1:]}")
+        self.link.sendall(struct.pack("<BxHHHHxx", 0x6C, 11, 0, 0, 0))
+        setup = self.take(struct.unpack("<6xH", self.take(8))[0] * 4)
+        (first,), (vendor,) = struct.unpack("<I", setup[4:8]), struct.unpack("<H", setup[16:18])
+        screen = 32 + (vendor + 3) // 4 * 4 + setup[21] * 8
+        self.root, self.window, self.events, self.sent, self.names = struct.unpack("<I", setup[screen:screen + 4])[0], first, [], 0, {}
+        # One pixel that is never shown, and tells when its properties change.
+        self.send(1, 0, struct.pack("<IIhhHHHHIII", self.window, self.root, 0, 0, 1, 1, 0, 0, 0, 0x800, 0x400000))
+
+    def take(self, size):
         data = b""
         while len(data) < size:
-            data += link.recv(size - len(data))
+            data += self.link.recv(size - len(data))
         return data
 
-    def atom(name):
-        padding = -len(name) % 4
-        link.sendall(struct.pack("<BBHHxx", 16, 0, 2 + (len(name) + padding) // 4, len(name)) + name + bytes(padding))
-        return struct.unpack("<8xI", read(32)[:12])[0]
+    def send(self, opcode, detail, data):
+        data += bytes(-len(data) % 4)
+        self.link.sendall(struct.pack("<BBH", opcode, detail, 1 + len(data) // 4) + data)
+        self.sent = self.sent + 1 & 0xFFFF
 
-    link.sendall(struct.pack("<BxHHHHxx", 0x6C, 11, 0, 0, 0))
-    read(struct.unpack("<6xH", read(8))[0] * 4)
-    protocols, delete = atom(b"WM_PROTOCOLS"), atom(b"WM_DELETE_WINDOW")
-    for window in run("xdotool", "search", "--name", title).split():
-        event = struct.pack("<BBHII5I", 33, 32, 0, int(window), protocols, delete, 0, 0, 0, 0)
-        link.sendall(struct.pack("<BBHII", 25, 0, 11, int(window), 0) + event)
-    # An answer to a last question shows that the server has read all of it.
-    atom(b"WM_PROTOCOLS")
+    def packet(self):
+        head = self.take(32)
+        return head + self.take(struct.unpack("<I", head[4:8])[0] * 4) if head[0] == 1 else head
+
+    def ask(self, opcode, detail, data):
+        self.send(opcode, detail, data)
+        while True:
+            packet = self.packet()
+            if packet[0] > 1:
+                self.events.append(packet)
+            elif struct.unpack("<H", packet[2:4])[0] == self.sent:
+                return packet
+
+    def atom(self, name):
+        if name not in self.names:
+            self.names[name] = struct.unpack("<I", self.ask(16, 0, struct.pack("<Hxx", len(name)) + name.encode())[8:12])[0]
+        return self.names[name]
+
+    def event(self, kind):
+        """Waits for the next event of a kind, and gives the numbers in it."""
+        while True:
+            packet = self.events.pop(0) if self.events else self.packet()
+            if packet[0] & 0x7F == kind:
+                return struct.unpack("<7I", packet[4:])
+
+    def change(self, window, name, kind, size, data):
+        self.send(18, 0, struct.pack("<IIIBxxxI", window, name, kind, size, len(data) * 8 // size) + data)
+
+    def offer(self, texts, tells=True, wait=0.0):
+        """Has the clipboard from now on, with these texts by their kinds. With None it never answers."""
+        app = Other()
+        app.texts, app.tells, app.wait = texts, tells, wait
+        app.send(22, 0, struct.pack("<III", app.window, app.atom("CLIPBOARD"), 0))
+        # An answer to a last question shows that the server has read all of it.
+        app.atom("sent")
+        app.start()
+
+    def run(self):
+        while True:
+            when, _, window, selection, kind, name, _ = self.event(30)
+            if self.texts is None:
+                continue
+            texts = {self.atom(name): text for name, text in self.texts.items()}
+            text = texts.get(kind)
+            time.sleep(self.wait)
+            if kind == self.atom("TARGETS") and self.tells:
+                self.change(window, name, 4, 32, struct.pack(f"<{len(texts)}I", *texts))
+            elif text is None:
+                name = 0
+            elif len(text) < 100000:
+                self.change(window, name, kind, 8, text)
+            else:
+                self.send(2, 0, struct.pack("<III", window, 0x800, 0x400000))
+                self.change(window, name, self.atom("INCR"), 32, struct.pack("<I", len(text)))
+            self.send(25, 0, struct.pack("<II", window, 0) + struct.pack("<BBH5I8x", 31, 0, 0, when, window, selection, kind, name))
+            for at in range(0, len(text) + 100000, 100000) if name and text and len(text) >= 100000 else []:
+                while True:
+                    changed, what, _, state, *_ = self.event(28)
+                    if (changed, what, state & 1) == (window, name, 1):
+                        break
+                time.sleep(self.wait)
+                self.change(window, name, kind, 8, text[at:at + 100000])
+
+    def read(self, kind):
+        """What the clipboard has of a kind, or None."""
+        wanted, place, incr = self.atom(kind), self.atom("TEST"), self.atom("INCR")
+        take = lambda: self.ask(20, 1, struct.pack("<IIIII", self.window, place, 0, 0, 1 << 22))
+        self.send(24, 0, struct.pack("<5I", self.window, self.atom("CLIPBOARD"), wanted, place, 0))
+        if self.event(31)[4] == 0:
+            return None
+        got = take()
+        found, _, length = struct.unpack("<III", got[8:20])
+        if found != incr:
+            return got[32:32 + length]
+        text = b""
+        while True:
+            # Only what is new, not what was deleted.
+            if self.event(28)[3] & 1 == 0:
+                got = take()
+                found, _, length = struct.unpack("<III", got[8:20])
+                if found and not length:
+                    return text
+                text += got[32:32 + length]
+
+    def expect(self, kind, text):
+        end = time.monotonic() + 5
+        while (got := self.read(kind)) != text:
+            if time.monotonic() > end:
+                sys.exit(f"the clipboard has {got and len(got)} bytes as {kind}, and not {len(text)}")
+            time.sleep(0.05)
+
+    def cover(self):
+        self.lid = self.window + 1
+        # Placed by hand, in front of all.
+        self.send(1, 0, struct.pack("<IIhhHHHHIII", self.lid, self.root, 0, 0, 1000, 700, 0, 0, 0, 0x200, 1))
+        self.send(8, 0, struct.pack("<I", self.lid))
+        self.atom("sent")
+
+    def uncover(self):
+        self.send(4, 0, struct.pack("<I", self.lid))
+        self.atom("sent")
+
+    def hide(self, *states):
+        """Says that the window is minimized, or that it no longer is."""
+        if not states:
+            self.end_watch()
+        for window in gallery():
+            self.change(window, self.atom("_NET_WM_STATE"), 4, 32, struct.pack(f"<{len(states)}I", *map(self.atom, states)))
+        if states:
+            self.start_watch()
+
+    def iconify(self, is_iconic):
+        """The older way to say the same."""
+        if not is_iconic:
+            self.end_watch()
+        for window in gallery():
+            self.change(window, self.atom("WM_STATE"), self.atom("WM_STATE"), 32, struct.pack("<II", 3 if is_iconic else 1, 0))
+        if is_iconic:
+            self.start_watch()
+
+    def start_watch(self):
+        self.atom("sent")
+        time.sleep(0.2)
+        self.seen = self.shown.read_bytes()
+
+    def end_watch(self):
+        # Longer than a caret stays the same.
+        time.sleep(0.6)
+        if self.shown.read_bytes() != self.seen:
+            sys.exit("the window drew while the window manager said that nothing of it can be seen")
+
+    def ask_for_harm(self):
+        """Says that the window itself and the root ask for the clipboard, that the window lost it, and that it is huge."""
+        clipboard, name = self.atom("CLIPBOARD"), self.atom("WM_NAME")
+        for window in gallery():
+            for asks in (window, self.root, 0, 0xFFFFFFFF):
+                event = struct.pack("<BBH6I4x", 30, 0, 0, 0, window, asks, clipboard, self.atom("UTF8_STRING"), name)
+                self.send(25, 0, struct.pack("<II", window, 0) + event)
+            self.send(25, 0, struct.pack("<II", window, 0) + struct.pack("<BBH3I16x", 29, 0, 0, 0, window, clipboard))
+            size = struct.pack("<BBHIIIhhHHHBx4x", 22, 0, 0, window, window, 0, 0, 0, 65535, 65535, 0, 0)
+            self.send(25, 0, struct.pack("<II", window, 0) + size)
+        self.atom("sent")
+
+    def divide(self):
+        """Makes the screen two monitors side by side, and puts a panel of 100 pixels at the top."""
+        randr = self.ask(98, 0, struct.pack("<Hxx", 5) + b"RANDR")[9]
+        self.ask(randr, 0, struct.pack("<II", 1, 5))
+        outputs = self.ask(randr, 25, struct.pack("<I", self.root))
+        crtcs, = struct.unpack("<H", outputs[16:18])
+        for x, name, own in (0, "left", outputs[32 + crtcs * 4:][:4]), (500, "right", b""):
+            size = struct.pack("<IBBHhhHHII", self.atom(name), 0, 0, len(own) // 4, x, 0, 500, 700, 100, 100)
+            self.send(randr, 43, struct.pack("<I", self.root) + size + own)
+        self.change(self.root, self.atom("_NET_WORKAREA"), 6, 32, struct.pack("<8I", 0, 0, 1, 1, 0, 100, 1000, 600))
+        self.change(self.root, self.atom("_NET_CURRENT_DESKTOP"), 6, 32, struct.pack("<I", 1))
+        self.atom("sent")
+
+    def pointer(self):
+        """The pointer's width and height, the pixel that points, and all pixels."""
+        fixes = self.ask(98, 0, struct.pack("<Hxx", 6) + b"XFIXES")[9]
+        self.ask(fixes, 0, struct.pack("<II", 4, 0))
+        got = self.ask(fixes, 4, b"")
+        return struct.unpack("<4H", got[12:20]), got[32:]
+
+    def property(self, window, name):
+        got = self.ask(20, 0, struct.pack("<IIIII", window, self.atom(name), 0, 0, 1 << 16))
+        return got[32:32 + struct.unpack("<I", got[16:20])[0] * (got[1] // 8)]
+
+    def check_who(self):
+        """Whether the window says whose it is, and that it still answers."""
+        window, = gallery()
+        # From now on, the window manager's messages come here.
+        self.send(2, 0, struct.pack("<III", self.root, 0x800, 0x80000))
+        self.send_message(window, "_NET_WM_PING", 7, window)
+        answer = self.event(33)
+        return (self.property(window, "_NET_WM_PID") == struct.pack("<I", self.app.pid)
+                and self.property(window, "WM_CLIENT_MACHINE") == socket.gethostname().encode()
+                and self.property(window, "_NET_WM_ICON")[:8] == struct.pack("<2I", 16, 16)
+                and self.property(window, "_NET_WM_WINDOW_TYPE") == struct.pack("<I", self.atom("_NET_WM_WINDOW_TYPE_NORMAL"))
+                and answer[:5] == (self.root, self.atom("WM_PROTOCOLS"), self.atom("_NET_WM_PING"), 7, window))
+
+    def send_message(self, window, name, *numbers):
+        """What a window manager says to a window."""
+        numbers = struct.pack("<5I", self.atom(name), *numbers, *[0] * (4 - len(numbers)))
+        self.send(25, 0, struct.pack("<II", window, 0) + struct.pack("<BBHII", 33, 32, 0, window, self.atom("WM_PROTOCOLS")) + numbers)
+
+    def enlarge(self):
+        """Gives the desktop a scale of 1.25, for which it resizes the window itself first, as some do."""
+        for window in gallery():
+            self.send(12, 0, struct.pack("<IHxxII", window, 4 | 8, 950, 775))
+        self.change(self.root, self.atom("RESOURCE_MANAGER"), 31, 8, b"Xft.dpi:\t120\n")
+        self.atom("sent")
+
+    def close(self):
+        """Asks the window to close."""
+        for window in gallery():
+            self.send_message(window, "WM_DELETE_WINDOW")
+        # An answer to a last question shows that the server has read all of it.
+        self.atom("sent")
+
+
+def write_theme(folder):
+    """A cursor theme with a square arrow in two sizes, and with a pipe under the name that is tried first."""
+    (folder / "test/cursors").mkdir(parents=True)
+    os.mkfifo(folder / "test/cursors/default")
+    parts, pictures = b"", b""
+    for size in (10, 20):
+        parts += struct.pack("<III", 0xFFFD0002, size, 40 + len(pictures))
+        pictures += struct.pack("<9I", 36, 0xFFFD0002, size, 1, size, size, 3, 4, 0) + bytes([size, 0, 0, 255]) * size * size
+    (folder / "test/cursors/left_ptr").write_bytes(b"Xcur" + struct.pack("<III", 16, 1, 2) + parts + pictures)
+
+
+def gallery():
+    return [int(window) for window in run("xdotool", "search", "--name", "Gallery").split()]
+
+
+def has_size(name, window, size):
+    """Whether the window comes to have this size."""
+    for _ in range(60):
+        got = run("xdotool", "getwindowgeometry", window).split()[-1]
+        if got == size:
+            break
+        time.sleep(0.05)
+    print(f"ok      {name}" if got == size else f"FAILED  {name}: it is {got}, and not {size}")
+    return got == size
 
 
 def serve(folder, size):
@@ -159,6 +435,23 @@ def serve(folder, size):
     return server
 
 
+def same(name, folder, want):
+    """Whether the window comes to look like this."""
+    for _ in range(60):
+        got = screen(folder / "Xvfb_screen0", len(want[0]) // 3, len(want))
+        if got == want:
+            break
+        time.sleep(0.05)
+    wrong = [y for y in range(len(want)) if got[y] != want[y]]
+    if wrong:
+        out = HOME / "build/window-test"
+        out.mkdir(parents=True, exist_ok=True)
+        save(out / f"{name}, window.png", got)
+        save(out / f"{name}, headless.png", want)
+    print(f"{'ok     ' if not wrong else 'FAILED '} {name}" + (f": rows {wrong[0]} to {wrong[-1]} differ" if wrong else ""))
+    return not wrong
+
+
 def main():
     program = str(HOME / (sys.argv[1] if len(sys.argv) > 1 else "build/dev/gallery"))
     if not os.path.exists(program):
@@ -171,10 +464,14 @@ def main():
         shown = run("xdotool", "search", "--sync", "--onlyvisible", "--name", "Gallery").split()[0]
         # With no window manager, keys go to where the pointer is unless a window has the focus.
         run("xdotool", "windowfocus", "--sync", shown)
-        script, failed = [], False
+        script, failed, other = [], False, Other()
+        other.app, other.shown = window, folder / "Xvfb_screen0"
         for name, live, headless in STEPS:
             for step in live:
-                run("xdotool", *step)
+                if callable(step):
+                    step(other)
+                else:
+                    run("xdotool", *[shown if part == "WINDOW" else part for part in step])
                 time.sleep(0.03)
             # Out of the window, so that neither the pointer nor what it hovers over is in the picture.
             run("xdotool", "mousemove", "900", "660")
@@ -182,22 +479,48 @@ def main():
             (folder / "steps").write_text("\n".join(script))
             subprocess.run([program, "--script", str(folder / "steps"), "--snap", str(folder / "want.png")], check=True)
             want = picture(folder / "want.png")
-            for _ in range(60):
-                got = screen(folder / "Xvfb_screen0")
-                if got == want:
-                    break
-                time.sleep(0.05)
-            wrong = [y for y in range(HEIGHT) if got[y] != want[y]]
-            if wrong:
-                failed = True
-                out = HOME / "build/window-test"
-                out.mkdir(parents=True, exist_ok=True)
-                save(out / f"{name}, window.png", got)
-                save(out / f"{name}, headless.png", want)
-            print(f"{'ok     ' if not wrong else 'FAILED '} {name}" + (f": rows {wrong[0]} to {wrong[-1]} differ" if wrong else ""))
-        close()
+            failed |= not same(name, folder, want)
+        is_told = other.check_who()
+        failed |= not is_told
+        print(f"{'ok     ' if is_told else 'FAILED '} whose window it is, and that it answers")
+        other.close()
         status = window.wait(5)
         print("ok      closing" if status == 0 else f"FAILED  closing: status {status}")
+
+        write_theme(folder)
+        extra = {"DISPLAY": DISPLAY, "BRILLE_SCALE": "", "XCURSOR_PATH": str(folder)}
+        env = {k: v for k, v in os.environ.items() if not k.startswith("XCURSOR")} | extra
+        window = subprocess.Popen([program], env=env)
+        shown = run("xdotool", "search", "--sync", "--onlyvisible", "--name", "Gallery").split()[0]
+        other.enlarge()
+        failed |= not has_size("a desktop that resizes windows for its scale", shown, "950x650")
+        other.close()
+        status |= window.wait(5)
+
+        other.change(other.root, other.atom("RESOURCE_MANAGER"), 31, 8, b"")
+        other.divide()
+        window = subprocess.Popen([program], env=env)
+        shown = run("xdotool", "search", "--sync", "--onlyvisible", "--name", "Gallery").split()[0]
+        failed |= not has_size("a window on a small monitor", shown, "430x490")
+        # At a scale of 1.5 its least size is wider than the monitor's 500 pixels and as high as its 600, so it fills them
+        # but for the frame.
+        settings = b"Xcursor.size:\t21\nXcursor.theme:\ttest\nXft.dpi:\t144\n"
+        other.change(other.root, other.atom("RESOURCE_MANAGER"), 31, 8, settings)
+        other.atom("sent")
+        subprocess.run([program, "--size", "321.3333x360", "--scale", "1.5", "--snap", str(folder / "want.png")], check=True)
+        failed |= not same("another scale", folder, picture(folder / "want.png"))
+        run("xdotool", "mousemove", "300", "5")
+        time.sleep(0.2)
+        is_ours = other.pointer() == ((20, 20, 3, 4), bytes([20, 0, 0, 255]) * 400)
+        failed |= not is_ours
+        print(f"{'ok     ' if is_ours else 'FAILED '} the desktop's pointer")
+        other.change(other.root, other.atom("RESOURCE_MANAGER"), 31, 8, b"")
+        failed |= not has_size("the size after another scale", shown, "488x560")
+        # Not the way in which a window manager closes one, which asks the app.
+        run("xdotool", "windowclose", shown)
+        is_gone = window.wait(5) == 1
+        failed |= not is_gone
+        print(f"{'ok     ' if is_gone else 'FAILED '} a window that another app destroys")
         sys.exit(1 if failed or status else 0)
     finally:
         if window and window.poll() is None:

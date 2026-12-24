@@ -1,0 +1,415 @@
+//! The clipboard. On X11 a text that was copied stays with the app that copied it, and the others ask that app for it.
+//!
+//! A text that is too long for one request goes in parts. Each is put in a property, and the next one follows once the
+//! other side has deleted it. An empty one is the last. Not every app and desktop gets that right, so a request is as
+//! long as the display lets it be, which is 16 MB on most.
+
+use super::connection::{ATOM, Connection, Packet, Request, STRING, longs, numbers, to_latin1};
+use std::rc::Rc;
+use std::time::Instant;
+
+const CREATE_WINDOW: u8 = 1;
+const CHANGE_WINDOW: u8 = 2;
+const DESTROY_WINDOW: u8 = 4;
+const DELETE_PROPERTY: u8 = 19;
+const GET_PROPERTY: u8 = 20;
+const SET_SELECTION_OWNER: u8 = 22;
+const GET_SELECTION_OWNER: u8 = 23;
+const CONVERT_SELECTION: u8 = 24;
+
+const PROPERTY: u8 = 28;
+const SELECTION_CLEAR: u8 = 29;
+const SELECTION_REQUEST: u8 = 30;
+const SELECTION: u8 = 31;
+
+/// How long the keys after a paste wait for the other app to go on, and how long in all, in seconds.
+const PATIENCE: f32 = 1.0;
+const LONGEST: f32 = 3.0;
+/// How long another app can say nothing until a text from it or for it is given up, in seconds.
+const SILENCE: f32 = 5.0;
+/// The bytes of a text that a paste takes. What comes after them is left out.
+const MOST: usize = 64 << 20;
+/// The bytes of a property that are read at once.
+const PIECE: usize = 1 << 20;
+/// How many others can take a text in parts at the same time. Each has a copy of it here.
+const MOST_GIFTS: usize = 8;
+
+struct Atoms {
+    clipboard: u32,
+    targets: u32,
+    utf8: u32,
+    /// The same as `utf8`, by its newer name.
+    plain: u32,
+    /// It doesn't say its encoding, but that is UTF-8 almost everywhere.
+    vague: u32,
+    incr: u32,
+    pasted: u32,
+}
+
+/// A paste that waits for the app that has the text.
+struct Paste {
+    /// The kinds of text that are left to ask for, the best one last.
+    kinds: Vec<u32>,
+    /// Of a text that comes in parts: its kind, and what is there of it.
+    parts: Option<(u32, Vec<u8>)>,
+    start: Instant,
+    /// When the other app last did something for it.
+    heard: Instant,
+}
+
+/// A long text on its way to another app.
+struct Gift {
+    window: u32,
+    property: u32,
+    kind: u32,
+    text: Vec<u8>,
+    sent: usize,
+    /// When the other app last took a part.
+    heard: Instant,
+}
+
+pub struct Clipboard {
+    window: u32,
+    /// The one that asks for the texts of others, which is never shown. After a paste that didn't come to its end, it is
+    /// another one, so that what still comes for the old one can't get into the next text.
+    asker: Option<u32>,
+    atoms: Atoms,
+    /// What this app copied, for as long as the clipboard is its own.
+    copied: Option<Rc<String>>,
+    paste: Option<Paste>,
+    gifts: Vec<Gift>,
+}
+
+impl Clipboard {
+    pub fn new(connection: &mut Connection, window: u32) -> Result<Clipboard, String> {
+        let atoms = Atoms {
+            clipboard: connection.atom("CLIPBOARD")?,
+            targets: connection.atom("TARGETS")?,
+            utf8: connection.atom("UTF8_STRING")?,
+            plain: connection.atom("text/plain;charset=utf-8")?,
+            vague: connection.atom("text/plain")?,
+            incr: connection.atom("INCR")?,
+            pasted: connection.atom("BRILLE_PASTED")?,
+        };
+        Ok(Clipboard { window, asker: None, atoms, copied: None, paste: None, gifts: Vec::new() })
+    }
+
+    pub fn copy(&mut self, connection: &mut Connection, text: String) {
+        self.copied = Some(Rc::new(text));
+        connection.send(Request::new(SET_SELECTION_OWNER, 0).long(self.window).long(self.atoms.clipboard).long(0));
+    }
+
+    /// Gives what this app copied itself. The text of another app is asked for, and `hear` gives it once it is there.
+    pub fn paste(&mut self, connection: &mut Connection) -> Option<Rc<String>> {
+        if self.copied.is_none() {
+            self.give_up(connection);
+            let now = Instant::now();
+            let kinds = vec![self.atoms.vague, STRING, self.atoms.plain, self.atoms.utf8];
+            self.paste = Some(Paste { kinds, parts: None, start: now, heard: now });
+            self.ask_for(connection, self.atoms.targets);
+        }
+        self.copied.clone()
+    }
+
+    /// Whether a paste waits for another app.
+    pub fn is_pasting(&self) -> bool {
+        self.paste.is_some()
+    }
+
+    /// The seconds that the keys after a paste still wait for it. It is zero or less once they have waited enough.
+    pub fn patience(&self) -> f32 {
+        self.paste.as_ref().map_or(0.0, |paste| {
+            (PATIENCE - paste.heard.elapsed().as_secs_f32()).min(LONGEST - paste.start.elapsed().as_secs_f32())
+        })
+    }
+
+    /// The seconds until a paste is given up, if there is one.
+    pub fn time_left(&self) -> Option<f32> {
+        self.paste.as_ref().map(|paste| SILENCE - paste.heard.elapsed().as_secs_f32())
+    }
+
+    /// Forgets the paste, if there is one.
+    pub fn give_up(&mut self, connection: &mut Connection) {
+        if self.paste.take().is_some() {
+            if let Some(asker) = self.asker.take() {
+                connection.send(Request::new(DESTROY_WINDOW, 0).long(asker));
+            }
+        }
+    }
+
+    /// Takes the events that are about the clipboard, and gives a text to paste when all of it is there.
+    pub fn hear(&mut self, connection: &mut Connection, event: &Packet) -> Option<String> {
+        match event.kind() {
+            SELECTION_REQUEST => self.answer(connection, event),
+            // It may be of a time before this app copied again, so this asks whose the clipboard is.
+            SELECTION_CLEAR => {
+                let owner = connection.ask(Request::new(GET_SELECTION_OWNER, 0).long(self.atoms.clipboard));
+                if !owner.is_ok_and(|reply| reply.long(8) == self.window) {
+                    self.copied = None;
+                }
+            }
+            SELECTION if Some(event.long(8)) == self.asker => {
+                return self.take_answer(connection, event.long(16), event.long(20) != 0);
+            }
+            PROPERTY => {
+                let (window, property, is_deleted) = (event.long(4), event.long(8), event.byte(16) == 1);
+                if is_deleted {
+                    self.give_part(connection, window, property);
+                } else if Some(window) == self.asker && property == self.atoms.pasted {
+                    return self.take_part(connection);
+                }
+            }
+            _ => {}
+        }
+        None
+    }
+
+    // ---- Texts of other apps
+
+    /// Asks whoever has the clipboard to write it to a property of the asker. An event says when it is there.
+    fn ask_for(&mut self, connection: &mut Connection, kind: u32) {
+        let root = connection.setup.root;
+        let asker = *self.asker.get_or_insert_with(|| {
+            let id = connection.new_id();
+            // Without colors, away from the window manager, and with events about its properties.
+            let place = Request::new(CREATE_WINDOW, 0).long(id).long(root).short(0).short(0).short(1).short(1).short(0);
+            connection.send(place.short(2).long(0).long(0x200 | 0x800).long(1).long(0x400000));
+            id
+        });
+        let selection = self.atoms.clipboard;
+        connection.send(Request::new(CONVERT_SELECTION, 0).long(asker).long(selection).long(kind).long(self.atoms.pasted).long(0));
+    }
+
+    /// The other app has answered to a kind that was asked for.
+    fn take_answer(&mut self, connection: &mut Connection, kind: u32, is_there: bool) -> Option<String> {
+        if !self.paste.as_ref().is_some_and(|paste| paste.parts.is_none()) {
+            return None;
+        }
+        let (found, bytes) = if is_there { self.take(connection) } else { (0, Vec::new()) };
+        let paste = self.paste.as_mut()?;
+        paste.heard = Instant::now();
+        if kind == self.atoms.targets {
+            // An app that doesn't tell its kinds may have any of them.
+            let known = numbers(&bytes);
+            paste.kinds.retain(|kind| known.is_empty() || known.contains(kind));
+        } else if found == self.atoms.incr {
+            paste.parts = Some((0, Vec::new()));
+            return None;
+        } else if let Some(text) = self.read(found, &bytes) {
+            self.paste = None;
+            return Some(text);
+        }
+        match self.paste.as_mut()?.kinds.pop() {
+            Some(kind) => self.ask_for(connection, kind),
+            None => self.paste = None,
+        }
+        None
+    }
+
+    fn take_part(&mut self, connection: &mut Connection) -> Option<String> {
+        self.paste.as_ref()?.parts.as_ref()?;
+        let (kind, bytes) = self.take(connection);
+        if kind == 0 {
+            // It was taken with the one before.
+            return None;
+        }
+        let paste = self.paste.as_mut()?;
+        paste.heard = Instant::now();
+        let (first, all) = paste.parts.as_mut()?;
+        if !bytes.is_empty() {
+            *first = kind;
+            all.extend_from_slice(&bytes);
+            if all.len() < MOST {
+                return None;
+            }
+        }
+        let (kind, mut all) = paste.parts.take()?;
+        if bytes.is_empty() {
+            self.paste = None;
+        } else {
+            // The rest is on its way.
+            self.give_up(connection);
+        }
+        all.truncate(MOST);
+        self.read(kind, &all)
+    }
+
+    /// Empties the property that pastes come in, and gives the kind of what was there. Zero is nothing.
+    fn take(&self, connection: &mut Connection) -> (u32, Vec<u8>) {
+        let asker = self.asker.unwrap_or(0);
+        let mut bytes = Vec::new();
+        loop {
+            // The last piece deletes it.
+            let place = Request::new(GET_PROPERTY, 1).long(asker).long(self.atoms.pasted).long(0);
+            // Someone may have made it shorter meanwhile, and then the display refuses.
+            let Ok(reply) = connection.ask(place.long((bytes.len() / 4) as u32).long((PIECE / 4) as u32)) else {
+                return (0, Vec::new());
+            };
+            let length = reply.long(16) as usize * (reply.byte(1) as usize / 8);
+            let piece = reply.bytes.get(32..32 + length).unwrap_or(&[]);
+            bytes.extend_from_slice(piece);
+            let is_last = reply.long(12) == 0;
+            if is_last || piece.len() < PIECE || bytes.len() >= MOST {
+                if !is_last {
+                    connection.send(Request::new(DELETE_PROPERTY, 0).long(asker).long(self.atoms.pasted));
+                }
+                bytes.truncate(MOST);
+                return (reply.long(8), bytes);
+            }
+        }
+    }
+
+    fn read(&self, kind: u32, bytes: &[u8]) -> Option<String> {
+        if kind == STRING {
+            // Latin-1, by the rules.
+            return Some(bytes.iter().map(|b| *b as char).collect());
+        }
+        [self.atoms.utf8, self.atoms.plain, self.atoms.vague].contains(&kind).then(|| String::from_utf8_lossy(bytes).to_string())
+    }
+
+    // ---- What this app copied
+
+    /// Gives another app what this one copied.
+    fn answer(&mut self, connection: &mut Connection, event: &Packet) {
+        let (time, requestor, selection, target) = (event.long(4), event.long(12), event.long(16), event.long(20));
+        // An old client leaves out the property, and means the target.
+        let property = if event.long(24) == 0 { target } else { event.long(24) };
+        let is_given = self.give(connection, requestor, property, target);
+        let answer = longs(&[SELECTION as u32, time, requestor, selection, target, if is_given { property } else { 0 }, 0, 0]);
+        connection.send_event(requestor, 0, &answer);
+    }
+
+    fn give(&mut self, connection: &mut Connection, window: u32, property: u32, target: u32) -> bool {
+        // An app that asks again has forgotten what it asked for before.
+        self.gifts.retain(|gift| (gift.window, gift.property) != (window, property));
+        // Nobody asks for these, unless to do harm: this app has to go on hearing from them.
+        let is_own = window == self.window || Some(window) == self.asker || window == connection.setup.root;
+        let Some(copied) = self.copied.as_ref().filter(|_| !is_own) else {
+            return false;
+        };
+        if target == self.atoms.targets {
+            let all = longs(&[self.atoms.targets, self.atoms.utf8, self.atoms.plain, STRING]);
+            connection.set_property(window, property, ATOM, 32, &all);
+            return true;
+        }
+        let text = if target == self.atoms.utf8 || target == self.atoms.plain {
+            copied.as_bytes().to_vec()
+        } else if target == STRING {
+            to_latin1(copied)
+        } else {
+            return false;
+        };
+        if text.len() <= connection.most_data() {
+            connection.set_property(window, property, target, 8, &text);
+            return true;
+        }
+        if self.gifts.len() == MOST_GIFTS {
+            // One that is gone doesn't say so.
+            let Some(i) = self.gifts.iter().position(|gift| gift.heard.elapsed().as_secs_f32() > SILENCE) else {
+                return false;
+            };
+            self.gifts.remove(i);
+        }
+        hear_from(connection, window, true);
+        connection.set_property(window, property, self.atoms.incr, 32, &longs(&[text.len() as u32]));
+        self.gifts.push(Gift { window, property, kind: target, text, sent: 0, heard: Instant::now() });
+        true
+    }
+
+    /// The other app has taken a part, and so it gets the next one.
+    fn give_part(&mut self, connection: &mut Connection, window: u32, property: u32) {
+        let Some(i) = self.gifts.iter().position(|gift| (gift.window, gift.property) == (window, property)) else {
+            return;
+        };
+        let gift = &mut self.gifts[i];
+        let part = &gift.text[gift.sent..];
+        let part = &part[..part.len().min(connection.most_data())];
+        connection.set_property(window, property, gift.kind, 8, part);
+        gift.sent += part.len();
+        gift.heard = Instant::now();
+        if part.is_empty() {
+            self.gifts.remove(i);
+            if !self.gifts.iter().any(|gift| gift.window == window) {
+                hear_from(connection, window, false);
+            }
+        }
+    }
+}
+
+/// Asks to be told when a property of another app's window changes.
+fn hear_from(connection: &mut Connection, window: u32, is_on: bool) {
+    let events: u32 = if is_on { 0x400000 } else { 0 };
+    connection.send(Request::new(CHANGE_WINDOW, 0).long(window).long(0x800).long(events));
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const CHANGE_PROPERTY: u8 = 18;
+    const INCR: u32 = 16;
+    const UTF8: u32 = 13;
+
+    /// Text for whoever asks, with requests that have room for 100 bytes.
+    fn have(text: &str) -> (Connection, Clipboard) {
+        let atoms = Atoms { clipboard: 11, targets: 12, utf8: UTF8, plain: 14, vague: 15, incr: INCR, pasted: 17 };
+        let clipboard = Clipboard { window: 2, asker: None, atoms, copied: Some(Rc::new(text.to_string())), paste: None, gifts: Vec::new() };
+        (Connection::to_nobody(128), clipboard)
+    }
+
+    /// The kinds and the bytes of the properties that are written after an event.
+    fn written(connection: &mut Connection, clipboard: &mut Clipboard, event: &[u32]) -> Vec<(u32, Vec<u8>)> {
+        let event = Packet { bytes: longs(event) };
+        assert_eq!(clipboard.hear(connection, &event), None);
+        let mut requests = connection.take_requests();
+        requests.retain(|request| request.byte(0) == CHANGE_PROPERTY);
+        let bytes = |request: &Packet| request.long(20) as usize * request.byte(16) as usize / 8;
+        requests.iter().map(|request| (request.long(12), request.bytes[24..24 + bytes(request)].to_vec())).collect()
+    }
+
+    fn asks(window: u32) -> [u32; 8] {
+        [SELECTION_REQUEST as u32, 0, 2, window, 11, UTF8, 50, 0]
+    }
+
+    fn deletes(window: u32) -> [u32; 8] {
+        [PROPERTY as u32, window, 50, 0, 1, 0, 0, 0]
+    }
+
+    #[test]
+    fn a_long_text_goes_in_parts() {
+        let text = "0123456789".repeat(25);
+        let (mut connection, mut clipboard) = have(&text);
+        assert_eq!(written(&mut connection, &mut clipboard, &asks(7)), vec![(INCR, longs(&[250]))]);
+        for part in [&text[..100], &text[100..200], &text[200..], ""] {
+            assert_eq!(written(&mut connection, &mut clipboard, &deletes(7)), vec![(UTF8, part.as_bytes().to_vec())]);
+        }
+        assert_eq!(written(&mut connection, &mut clipboard, &deletes(7)), vec![]);
+
+        let (mut connection, mut clipboard) = have("short");
+        assert_eq!(written(&mut connection, &mut clipboard, &asks(7)), vec![(UTF8, b"short".to_vec())]);
+    }
+
+    #[test]
+    fn those_who_take_a_long_text_do_not_push_each_other_out() {
+        let (mut connection, mut clipboard) = have(&"0123456789".repeat(25));
+        for window in 10..10 + MOST_GIFTS as u32 {
+            assert_eq!(written(&mut connection, &mut clipboard, &asks(window)).len(), 1);
+        }
+        assert_eq!(written(&mut connection, &mut clipboard, &asks(99)), vec![]);
+        // One that asks again starts from the beginning.
+        assert_eq!(written(&mut connection, &mut clipboard, &deletes(10)).len(), 1);
+        assert_eq!(written(&mut connection, &mut clipboard, &asks(10)).len(), 1);
+        for length in [100, 100, 50, 0] {
+            assert_eq!(written(&mut connection, &mut clipboard, &deletes(10))[0].1.len(), length);
+        }
+        assert_eq!(written(&mut connection, &mut clipboard, &asks(99)).len(), 1);
+    }
+
+    #[test]
+    fn its_own_window_and_the_root_get_nothing() {
+        let (mut connection, mut clipboard) = have("short");
+        for window in [1, 2] {
+            assert_eq!(written(&mut connection, &mut clipboard, &asks(window)), vec![]);
+        }
+    }
+}
