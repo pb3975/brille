@@ -400,15 +400,39 @@ class Other(threading.Thread):
         self.atom("sent")
 
 
+class Hyprland(threading.Thread):
+    """Listens where Hyprland does, and answers as it would with a monitor of scale 2, or never."""
+
+    def __init__(self, folder, answers):
+        super().__init__(daemon=True)
+        place = folder / f"hypr/{answers}"
+        place.mkdir(parents=True)
+        self.answers, self.socket = answers, socket.socket(socket.AF_UNIX)
+        self.socket.bind(str(place / ".socket.sock"))
+        self.socket.listen()
+        self.start()
+
+    def run(self):
+        while True:
+            link, _ = self.socket.accept()
+            question = link.recv(1000)
+            if self.answers and question == b"[[BATCH]]j/getoption xwayland:force_zero_scaling;j/monitors":
+                link.sendall(b'{"option": "xwayland:force_zero_scaling", "bool": true, "set": true }\n\n\n')
+                link.sendall(b'[{\n    "name": "eDP-1",\n    "scale": 2,\n    "transform": 0,\n    "focused": true\n}]')
+                link.close()
+            else:
+                self.kept = link
+
+
 def write_theme(folder):
-    """A cursor theme with a square arrow in two sizes, and with a pipe under the name that is tried first."""
+    """A cursor theme with a square arrow in three sizes, and with a pipe under the name that is tried first."""
     (folder / "test/cursors").mkdir(parents=True)
     os.mkfifo(folder / "test/cursors/default")
     parts, pictures = b"", b""
-    for size in (10, 20):
-        parts += struct.pack("<III", 0xFFFD0002, size, 40 + len(pictures))
+    for size in (10, 20, 40):
+        parts += struct.pack("<III", 0xFFFD0002, size, 52 + len(pictures))
         pictures += struct.pack("<9I", 36, 0xFFFD0002, size, 1, size, size, 3, 4, 0) + bytes([size, 0, 0, 255]) * size * size
-    (folder / "test/cursors/left_ptr").write_bytes(b"Xcur" + struct.pack("<III", 16, 1, 2) + parts + pictures)
+    (folder / "test/cursors/left_ptr").write_bytes(b"Xcur" + struct.pack("<III", 16, 1, 3) + parts + pictures)
 
 
 def gallery():
@@ -537,6 +561,29 @@ def main():
         is_gone = window.wait(5) == 1
         failed |= not is_gone
         print(f"{'ok     ' if is_gone else 'FAILED '} a window that another app destroys")
+
+        other.change(other.root, other.atom("_NET_SUPPORTING_WM_CHECK"), 33, 32, struct.pack("<I", other.window))
+        for name, answers, manager, size in (("the scale that Hyprland tells", True, b"Hyprland :D", "476x520"),
+                                             ("a Hyprland that doesn't answer", False, b"Hyprland :D", "430x490"),
+                                             ("another display inside of Hyprland", True, b"Other", "430x490")):
+            other.change(other.window, other.atom("_NET_WM_NAME"), other.atom("UTF8_STRING"), 8, manager)
+            other.atom("sent")
+            place = folder / name.split()[-1]
+            Hyprland(place, answers)
+            theirs = {"XDG_RUNTIME_DIR": str(place), "HYPRLAND_INSTANCE_SIGNATURE": str(answers), "XCURSOR_THEME": "test"}
+            window = subprocess.Popen([program], env=env | theirs)
+            shown = run("xdotool", "search", "--sync", "--onlyvisible", "--name", "Gallery").split()[0]
+            failed |= not has_size(name, shown, size)
+            if size == "476x520":
+                run("xdotool", "mousemove", "301", "6")
+                time.sleep(0.2)
+                # Hyprland enlarges it by itself.
+                is_small = other.pointer()[0] == (20, 20, 3, 4)
+                failed |= not is_small
+                print(f"{'ok     ' if is_small else 'FAILED '} the pointer there")
+                run("xdotool", "mousemove", "300", "5")
+            other.close()
+            status |= window.wait(5)
         sys.exit(1 if failed or status else 0)
     finally:
         if window and window.poll() is None:

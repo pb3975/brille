@@ -3,6 +3,9 @@
 use super::connection::{Connection, Request, STRING, numbers};
 use brille_kernel::span::Bounds;
 use std::env;
+use std::io::{Read, Write};
+use std::os::unix::net::UnixStream;
+use std::time::Duration;
 
 const QUERY_POINTER: u8 = 38;
 /// The property of the root window that has the desktop's settings, such as its text resolution.
@@ -18,16 +21,63 @@ const FRAME: (f32, f32) = (12.0, 40.0);
 /// though nobody asked for that.
 const SHARE: f32 = 0.78;
 
-/// How many pixels a point has if `--scale` doesn't say: from `BRILLE_SCALE`, or else the desktop's text resolution.
+/// How many pixels a point has if `--scale` doesn't say: from `BRILLE_SCALE`, or else the desktop's text resolution, or
+/// else Hyprland's monitor.
 pub fn read_scale(connection: &mut Connection) -> f32 {
     if let Some(scale) = env::var("BRILLE_SCALE").ok().and_then(|s| s.parse::<f32>().ok()) {
         if scale >= 0.5 && scale <= 8.0 {
             return scale;
         }
     }
-    let dpi = setting(connection, "Xft.dpi").and_then(|dpi| dpi.parse::<f32>().ok()).unwrap_or(96.0);
-    // To a quarter, so that thin lines are alike.
-    (dpi / 96.0 * 4.0).round().max(4.0).min(16.0) / 4.0
+    let dpi = setting(connection, "Xft.dpi").and_then(|dpi| dpi.parse::<f32>().ok());
+    to_quarter(dpi.map(|dpi| dpi / 96.0).or_else(|| ask_hyprland(connection)).unwrap_or(1.0))
+}
+
+/// The nearest scale from 1 to 4 that goes in quarters, so that thin lines are alike.
+fn to_quarter(scale: f32) -> f32 {
+    (scale * 4.0).round().max(4.0).min(16.0) / 4.0
+}
+
+/// Whether Hyprland manages the windows of this display. Another one that was started there, such as Xephyr, passes on its
+/// variables too.
+pub fn is_hyprland(connection: &mut Connection) -> bool {
+    let (Ok(check), Ok(name)) = (connection.atom("_NET_SUPPORTING_WM_CHECK"), connection.atom("_NET_WM_NAME")) else {
+        return false;
+    };
+    let manager = numbers(&connection.property(connection.setup.root, check, 0)).first().copied();
+    manager.is_some_and(|manager| connection.property(manager, name, 0).starts_with(b"Hyprland"))
+}
+
+/// The scale of the monitor that new windows go to, if Hyprland leaves it to X11 apps to be that large, as on Omarchy.
+/// Nothing on the display says so, only Hyprland's own socket.
+fn ask_hyprland(connection: &mut Connection) -> Option<f32> {
+    /// How long it has for its answer, which takes less than a millisecond, and the bytes that are read of that.
+    const PATIENCE: Duration = Duration::from_millis(500);
+    const LONGEST: u64 = 1 << 18;
+    if !is_hyprland(connection) {
+        return None;
+    }
+    let (run, session) = (env::var("XDG_RUNTIME_DIR").ok()?, env::var("HYPRLAND_INSTANCE_SIGNATURE").ok()?);
+    let mut socket = UnixStream::connect(format!("{run}/hypr/{session}/.socket.sock")).ok()?;
+    socket.set_read_timeout(Some(PATIENCE)).ok()?;
+    socket.write_all(b"[[BATCH]]j/getoption xwayland:force_zero_scaling;j/monitors").ok()?;
+    let mut answer = Vec::new();
+    socket.take(LONGEST).read_to_end(&mut answer).ok()?;
+    read_hyprland(&String::from_utf8_lossy(&answer))
+}
+
+/// Finds the scale in Hyprland's answer, which has the option first and then a list of the monitors.
+fn read_hyprland(answer: &str) -> Option<f32> {
+    let (option, monitors) = answer.split_once('[')?;
+    // Older versions write it as a number.
+    if !option.contains("\"bool\": true") && !option.contains("\"int\": 1") {
+        return None;
+    }
+    // Each monitor tells its scale before whether it has the focus. No name in there can look like either, since its
+    // quotes come with a backslash.
+    let has_focus = |rest: &&str| rest.split("\"focused\":").nth(1).is_some_and(|word| word.trim_start().starts_with("true"));
+    let monitor = monitors.split("\"scale\":").skip(1).find(has_focus)?;
+    monitor.split(',').next()?.trim().parse::<f32>().ok()
 }
 
 /// One of the desktop's settings.
@@ -139,6 +189,40 @@ mod tests {
         assert!(width < 1800 && height < 1010 && (width + 12) * (height + 40) < 1920 * 1050 * 4 / 5, "{width} {height}");
         assert_eq!(fit((1800.0, 1200.0), 4.0, true).0.1, 890);
         assert_eq!(fit_in(Bounds::new(0, 0, 1, 1), (800.0, 600.0), (400.0, 300.0), 8.0, true), ((1, 1), (1, 1)));
+    }
+
+    #[test]
+    fn the_scale_of_hyprland() {
+        // As version 0.57 gives them, without most of what it says of a monitor.
+        let option = "{\"option\": \"xwayland:force_zero_scaling\", \"bool\": true, \"set\": true }\n\n\n";
+        let monitor = |name: &str, scale: &str, is_focused: bool| {
+            let active = format!("\"activeWorkspace\": {{\n        \"id\": 1,\n        \"name\": \"{name}\"\n    }}");
+            let rest = format!("\"reserved\": [0, 26, 0, 0],\n    \"scale\": {scale},\n    \"transform\": 0,\n    \"focused\": {is_focused}");
+            format!("{{\n    \"id\": 0,\n    \"name\": \"eDP-1\",\n    {active},\n    {rest},\n    \"dpmsStatus\": true\n}}")
+        };
+        let answer = |monitors: &[String]| format!("{option}[{}]", monitors.join(","));
+        let two = |is_first: bool| answer(&[monitor("1", "2", is_first), monitor("2", "1.25", !is_first)]);
+        assert_eq!([two(true), two(false)].map(|answer| read_hyprland(&answer)), [Some(2.0), Some(1.25)]);
+        let one = answer(&[monitor("1", "1.6", true)]);
+        assert_eq!(read_hyprland(&one).map(to_quarter), Some(1.5));
+        assert_eq!(read_hyprland(&one.replace("\"bool\": true", "\"int\": 1")), Some(1.6));
+        // Hyprland enlarges the windows itself, or doesn't know the question.
+        assert_eq!(read_hyprland(&one.replace("\"bool\": true", "\"bool\": false")), None);
+        assert_eq!(read_hyprland(&one.replace("\"bool\": true", "\"int\": 0")), None);
+        assert_eq!(read_hyprland(&format!("no such option\n\n\n{}", &one[option.len()..])), None);
+        // A workspace has any name that a person gives it.
+        let odd = answer(&[monitor("\\\"scale\\\": 3, \\\"focused\\\": true, [", "2", false), monitor("2", "1.25", true)]);
+        assert_eq!(read_hyprland(&odd), Some(1.25));
+        // Cut anywhere, it is right or nothing.
+        for end in 0..one.len() {
+            assert!([None, Some(1.6)].contains(&read_hyprland(&one[..end])), "{end}");
+        }
+        for wrong in ["", "[", "{}", "unknown request", &answer(&[]), &answer(&[monitor("1", "", true)]), &answer(&[monitor("1", "2", false)])] {
+            assert_eq!(read_hyprland(wrong), None, "{wrong}");
+        }
+        for (scale, taken) in [("0", 1.0), ("-2", 1.0), ("nan", 1.0), ("1e30", 4.0), ("inf", 4.0)] {
+            assert_eq!(read_hyprland(&answer(&[monitor("1", scale, true)])).map(to_quarter), Some(taken), "{scale}");
+        }
     }
 
     #[test]

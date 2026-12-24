@@ -2,7 +2,7 @@
 
 use super::super::input::Cursor;
 use super::connection::{CREATE_CONTEXT, CREATE_PIXMAP, Connection, FREE_PIXMAP, Request, numbers};
-use super::desktop::setting;
+use super::desktop::{is_hyprland, setting};
 use brille_kernel::span::Bounds;
 use std::env;
 use std::fs;
@@ -70,7 +70,9 @@ impl Cursors {
         let theme = env::var("XCURSOR_THEME").ok().or_else(|| setting(connection, "Xcursor.theme"));
         let size = env::var("XCURSOR_SIZE").ok().or_else(|| setting(connection, "Xcursor.size"));
         let size = size.and_then(|s| s.parse::<u32>().ok()).filter(|s| *s > 0);
-        self.size = size.unwrap_or((SIZE * scale).round() as u32);
+        // Hyprland enlarges the pointer itself, even if it leaves that to the windows.
+        let own = if is_hyprland(connection) { SIZE } else { SIZE * scale };
+        self.size = size.unwrap_or(own.round() as u32);
         self.folders = find_folders(&theme.unwrap_or(String::new()));
     }
 
