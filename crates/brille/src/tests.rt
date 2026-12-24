@@ -1258,6 +1258,27 @@ fn no_menu_covers_the_question_of_a_window_that_closes() {
 }
 
 #[test]
+fn a_field_copies_cuts_and_pastes_with_insert_and_delete() {
+    let mut r = show(TextEdit::new("one two"), |edit: &TextEdit, _| text_input(edit).key("name").on_edit(|edit: &mut TextEdit| edit));
+    r.click("name");
+    let press = |r: &mut Runtime<TextEdit>, key: Key, mods: Mods| r.key(KeyPress { key, mods });
+    press(&mut r, Key::Char('a'), Mods::CTRL);
+    press(&mut r, Key::Insert, Mods::CTRL);
+    assert_eq!((r.take_copied().as_deref(), r.state.text()), (Some("one two"), "one two"));
+    press(&mut r, Key::Delete, Mods::SHIFT);
+    assert_eq!((r.take_copied().as_deref(), r.state.text()), (Some("one two"), ""));
+    press(&mut r, Key::Insert, Mods::NONE);
+    assert!(!r.take_pastes());
+    press(&mut r, Key::Insert, Mods::SHIFT);
+    assert!(r.take_pastes());
+    // With nothing selected it only deletes.
+    r.paste("ab");
+    press(&mut r, Key::Home, Mods::NONE);
+    press(&mut r, Key::Delete, Mods::SHIFT);
+    assert_eq!((r.take_copied(), r.state.text()), (None, "b"));
+}
+
+#[test]
 fn a_menu_pastes_into_what_had_the_focus() {
     fn view(s: &(TextEdit, bool), _: &Cx) -> El<(TextEdit, bool)> {
         let paste = el().key("paste").size(30.0, 10.0).on_press_tx(|s: &mut (TextEdit, bool), tx: &mut Tx| {

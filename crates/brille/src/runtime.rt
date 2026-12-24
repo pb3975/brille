@@ -1035,13 +1035,19 @@ impl<S> Runtime<S> {
     }
 
     /// The keys that a field uses itself.
-    fn field_key(&mut self, i: usize, press: KeyPress) -> bool {
+    fn field_key(&mut self, i: usize, mut press: KeyPress) -> bool {
         let Kind::Field(field) = &self.core.nodes[i].style.kind else {
             return false;
         };
         let is_secret = field.is_secret;
         let (from, to) = (field.caret.min(field.anchor), field.caret.max(field.anchor));
         let selected = visible(field).get(from..to).unwrap_or("").to_string();
+        // The older keys to copy and to cut.
+        match press.key {
+            Key::Insert if press.mods == Mods::CTRL => press.key = Key::Char('c'),
+            Key::Delete if press.mods == Mods::SHIFT && from != to => press = KeyPress { key: Key::Char('x'), mods: Mods::CTRL },
+            _ => {}
+        }
         let mods = press.mods;
         let by_word = mods.ctrl || mods.alt;
         let select = mods.shift;
@@ -1089,7 +1095,8 @@ impl<S> Runtime<S> {
     // ---- The keyboard
 
     /// A key goes to the field that has the focus, then to each `on_key` from the focus up to the root, and then
-    /// does what it usually does: Tab moves the focus, Space and Enter press, Escape dismisses, and Ctrl+Shift+V pastes.
+    /// does what it usually does: Tab moves the focus, Space and Enter press, Escape dismisses, and Ctrl+Shift+V and
+    /// Shift+Insert paste.
     pub fn key(&mut self, press: KeyPress) {
         self.settle();
         self.hold(press.key);
@@ -1229,6 +1236,7 @@ impl<S> Runtime<S> {
             Key::Escape if !self.core.is_modal() => self.core.focus = None,
             // With Shift, that is. Alone, it never comes here.
             Key::Char('v') if press.mods.ctrl => self.pastes = true,
+            Key::Insert if press.mods == Mods::SHIFT => self.pastes = true,
             Key::Enter | Key::Char(' ') => {
                 if let Some(i) = self.core.focused() {
                     self.core.shows_focus = true;

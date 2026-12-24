@@ -64,6 +64,10 @@ STEPS = [
         *FIELD, ["key", "ctrl+c"], ["key", "Delete"], lambda other: other.expect("UTF8_STRING", (HELD + "x").encode()),
         lambda other: other.expect("STRING", (HELD + "x").encode("latin-1", "replace")), ["key", "ctrl+v"], ["key", "Tab"]],
      [*FIELD_HEADLESS, "paste " + HELD, "key Tab"]),
+    ("the clipboard with Insert and Delete", [
+        *FIELD, ["type", "ab"], ["key", "ctrl+a", "ctrl+Insert", "End", "shift+Insert"], ["key", "ctrl+a", "shift+Delete"],
+        ["key", "shift+Insert", "shift+Insert"], ["key", "Tab"]],
+     [*FIELD_HEADLESS, "type abababab", "key Tab"]),
     # The window is busy when its copy is asked for, and another app is quicker.
     ("a copy that comes too late", [
         lambda other: other.offer({"UTF8_STRING": b"older"}), *FIELD, lambda other: other.app.send_signal(signal.SIGSTOP), ["key", "ctrl+c"], lambda other: other.offer({"UTF8_STRING": b"newer"}),
