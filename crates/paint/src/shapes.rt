@@ -1,7 +1,8 @@
 //! Draws rounded boxes, borders, shadows and strokes, with smooth edges.
 //!
 //! Coverage comes from the distance between a pixel's center and the shape's edge. Only pixels near an edge need
-//! that: each row's middle is one plain fill.
+//! that: each row's middle is one plain fill. The distances to a rounded box and to a line are the usual ones, as in
+//! https://iquilezles.org/articles/distfunctions2d.
 
 use super::color::Color;
 use super::font::Bitmap;
@@ -167,6 +168,8 @@ pub fn draw_border(target: &mut Pixmap, clip: &Clip, rect: Rect, radius: f32, wi
 }
 
 /// The share of a bell curve that is below `x`, where `x` is in standard deviations times the square root of 2.
+///
+/// It is formula 7.1.27 of Abramowitz and Stegun's Handbook of Mathematical Functions.
 fn cumulative(x: f32) -> f32 {
     let a = x.abs();
     let p = 1.0 + a * (0.278393 + a * (0.230389 + a * (0.000972 + a * 0.078108)));
@@ -177,7 +180,8 @@ fn cumulative(x: f32) -> f32 {
 /// The shadow of a box, as if blurred. `blur` is twice the bell curve's standard deviation, as in CSS.
 ///
 /// A blurred box is a product of two curves, but for its corners. For those, each row takes the average of the
-/// box's width at a few heights nearby, as weighted by the curve. `hide` is what will be drawn over, if anything.
+/// box's width at a few heights nearby, as weighted by the curve. That is Evan Wallace's way, from
+/// https://madebyevan.com/shaders/fast-rounded-rectangle-shadows/. `hide` is what will be drawn over, if anything.
 pub fn draw_shadow(target: &mut Pixmap, clip: &Clip, rect: Rect, radius: f32, blur: f32, color: Color, hide: Option<Rect>) {
     let sigma = (blur / 2.0).max(0.3);
     let reach = sigma * 3.0;

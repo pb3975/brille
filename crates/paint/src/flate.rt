@@ -1,6 +1,10 @@
 //! The compression of PNG and ZIP files: DEFLATE, and the two checksums that go with it.
 //!
 //! What is read may be damaged, or made to do harm. Bad data gives `None`, and a limit bounds the memory.
+//!
+//! `Reader::symbol` and `Code::new` follow `decode` and `construct` of puff.c, Copyright (C) 2002-2013 Mark Adler,
+//! https://github.com/madler/zlib/tree/master/contrib/puff. This is an altered version: ported to Rattle, with a table
+//! for the short codes. Its license is in NOTICE.
 
 /// What a byte does to the checksum, and in the other three what it does if one, two or three more follow it.
 const CRC: [[u32; 256]; 4] = crc_tables();
@@ -37,7 +41,7 @@ pub fn crc32(parts: &[&[u8]]) -> u32 {
     let at = |i: usize, c: u32| tables[i][(c & 255) as usize];
     let mut crc: u32 = 0xffffffff;
     for part in parts {
-        // Four bytes at once, as this is done for whole pictures.
+        // Four bytes at once, which is known as slicing by 4, as this is done for whole pictures.
         let fours = part.chunks_exact(4);
         let rest = fours.remainder();
         for b in fours {
@@ -244,7 +248,7 @@ impl<'a> Reader<'a> {
 /// How many entries the table of short codes has. A code of up to 9 bits is found at once.
 const SHORT: usize = 512;
 
-/// A Huffman code: how many symbols have each length, and the symbols in the order of their codes.
+/// A canonical Huffman code: how many symbols have each length, and the symbols in the order of their codes.
 struct Code {
     counts: [u16; 16],
     symbols: Vec<u16>,

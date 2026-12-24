@@ -32,7 +32,8 @@ fn from_linear(value: f32) -> u8 {
     (encoded * 255.0 + 0.5) as u8
 }
 
-/// OKLab, in which a straight line between two colors looks even.
+/// OKLab, in which a straight line between two colors looks even. It is by Björn Ottosson, and so are the numbers here
+/// and in `from_lab`: https://bottosson.github.io/posts/oklab/.
 fn to_lab(c: Color) -> [f32; 3] {
     let (r, g, b) = (to_linear(c.r), to_linear(c.g), to_linear(c.b));
     let l = (0.41222147 * r + 0.53633254 * g + 0.051445995 * b).cbrt();
