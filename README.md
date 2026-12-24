@@ -69,7 +69,7 @@ These were made to find out what Brille can't do, and most of what they lacked i
 
 ## Setting up
 
-You need x86-64 Linux with AVX2, 16 GiB of memory, about 10 GB of disk, network access, Bash, gcc, GNU coreutils, and [Bazel](https://bazel.build) or Bazelisk. Building Rattle's compiler, which is done once, also needs [rustup](https://rustup.rs) and 32 GiB of memory.
+You need x86-64 Linux with AVX2, 16 GiB of memory, about 10 GB of disk, or 30 to prove everything, network access, Bash, gcc, GNU coreutils, and [Bazel](https://bazel.build) or Bazelisk, installed as `bazel`. Building Rattle's compiler, which is done once, also needs [rustup](https://rustup.rs) and 32 GiB of memory.
 
 1. Put a copy of Rattle in `.toolchain/rattle-src`, and [build its compiler](https://github.com/anthropics/rattle/blob/main/rattle/README.md#building-from-source), which makes `.toolchain/rattle-src/rattle/build/rattle`. Rattle's own estimate is four to six hours on 12 cores. If you have that compiler already, copy it there instead. Brille was made with Rattle at commit `3237c14`.
 2. Link it to where the scripts look: `mkdir -p .toolchain/bin && ln -s ../rattle-src/rattle/build/rattle .toolchain/bin/rattle`
