@@ -12,7 +12,11 @@ pub const RESOURCE_MANAGER: u32 = 23;
 pub const LARGEST: u32 = 16384;
 
 /// What is left for the frame that the window manager puts around a window, in points.
-const FRAME: (f32, f32) = (8.0, 40.0);
+const FRAME: (f32, f32) = (12.0, 40.0);
+
+/// The most that a new window takes of the room, with its frame. GNOME maximizes one that takes more than four fifths,
+/// though nobody asked for that.
+const SHARE: f32 = 0.78;
 
 /// How many pixels a point has if `--scale` doesn't say: from `BRILLE_SCALE`, or else the desktop's text resolution.
 pub fn read_scale(connection: &mut Connection) -> f32 {
@@ -33,22 +37,32 @@ pub fn setting(connection: &mut Connection, name: &str) -> Option<String> {
     text.lines().find_map(|line| Some(line.strip_prefix(name)?.strip_prefix(':')?.trim().to_string()))
 }
 
-/// The pixels of a window for its size in points: no more than there is room for, unless the app needs that.
-pub fn fit(connection: &mut Connection, size: (f32, f32), least: (f32, f32), scale: f32) -> Result<(u32, u32), String> {
-    let room = read_room(connection, scale)?;
-    let (width, height) = to_pixels(size, scale);
-    let (narrow, low) = to_pixels(least, scale);
-    Ok((width.min(room.0).max(narrow), height.min(room.1).max(low)))
+/// The pixels for a window's size and its least size in points. Neither is more than there is room for.
+pub fn fit(
+    connection: &mut Connection,
+    size: (f32, f32),
+    least: (f32, f32),
+    scale: f32,
+    is_new: bool,
+) -> Result<((u32, u32), (u32, u32)), String> {
+    Ok(fit_in(read_room(connection)?, size, least, scale, is_new))
 }
 
-pub fn to_pixels(size: (f32, f32), scale: f32) -> (u32, u32) {
-    let pixels = |points: f32| ((points * scale).round().max(1.0) as u32).min(LARGEST);
-    (pixels(size.0), pixels(size.1))
+fn fit_in(room: Bounds, size: (f32, f32), least: (f32, f32), scale: f32, is_new: bool) -> ((u32, u32), (u32, u32)) {
+    let room = ((room.x.to - room.x.from) as f32, (room.y.to - room.y.from) as f32);
+    let frame = (FRAME.0 * scale, FRAME.1 * scale);
+    let pixels = |length: f32| (length.round().max(1.0) as u32).min(LARGEST);
+    let least = (pixels((least.0 * scale).min(room.0 - frame.0)), pixels((least.1 * scale).min(room.1 - frame.1)));
+    // Both with the frame.
+    let width = (size.0 * scale + frame.0).min(room.0);
+    let height = (size.1 * scale + frame.1).min(room.1);
+    let share = width * height / (room.0 * room.1);
+    let part = if is_new { (SHARE / share).sqrt().min(1.0) } else { 1.0 };
+    ((pixels(width * part - frame.0).max(least.0), pixels(height * part - frame.1).max(least.1)), least)
 }
 
-/// The most pixels that a window should have, across and down: what is beside the panels of one monitor, without the
-/// window's frame.
-fn read_room(connection: &mut Connection, scale: f32) -> Result<(u32, u32), String> {
+/// Where a window can be: what is beside the panels of one monitor.
+fn read_room(connection: &mut Connection) -> Result<Bounds, String> {
     let root = connection.setup.root;
     let screen = Bounds::new(0, 0, connection.setup.width as i32, connection.setup.height as i32);
     let mut room = read_monitor(connection).unwrap_or(screen);
@@ -65,8 +79,7 @@ fn read_room(connection: &mut Connection, scale: f32) -> Result<(u32, u32), Stri
         let free = room.clip(place(across(area[0]), down(area[1]), across(area[2]) as u32, down(area[3]) as u32));
         room = if free.is_empty() { room } else { free };
     }
-    let less = |length: i32, frame: f32| (length - (frame * scale).round() as i32).max(1) as u32;
-    Ok((less(room.x.to - room.x.from, FRAME.0), less(room.y.to - room.y.from, FRAME.1)))
+    Ok(room)
 }
 
 /// Pixels, from units of which the screen has `whole`. More units than pixels are those of a desktop larger than the screen.
@@ -113,6 +126,20 @@ fn place(x: i32, y: i32, width: u32, height: u32) -> Bounds {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_window_fits_in_its_room() {
+        let fit = |size: (f32, f32), scale: f32, is_new: bool| fit_in(Bounds::new(0, 30, 1920, 1080), size, (400.0, 300.0), scale, is_new);
+        assert_eq!(fit((800.0, 600.0), 1.0, true), ((800, 600), (400, 300)));
+        assert_eq!(fit((800.0, 600.0), 1.5, true), ((1200, 900), (600, 450)));
+        assert_eq!(fit((1800.0, 1200.0), 1.0, false), ((1800, 1010), (400, 300)));
+        assert_eq!(fit((1800.0, 1200.0), 4.0, false), ((1872, 890), (1600, 890)));
+        // At first it leaves some of it, unless it needs that.
+        let (width, height) = fit((1800.0, 1200.0), 1.0, true).0;
+        assert!(width < 1800 && height < 1010 && (width + 12) * (height + 40) < 1920 * 1050 * 4 / 5, "{width} {height}");
+        assert_eq!(fit((1800.0, 1200.0), 4.0, true).0.1, 890);
+        assert_eq!(fit_in(Bounds::new(0, 0, 1, 1), (800.0, 600.0), (400.0, 300.0), 8.0, true), ((1, 1), (1, 1)));
+    }
 
     #[test]
     fn units_of_the_screen() {

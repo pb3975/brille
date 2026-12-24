@@ -6,7 +6,7 @@ use super::super::runtime::{Env, Runtime};
 use super::clipboard::Clipboard;
 use super::connection::{ATOM, CREATE_CONTEXT, CREATE_PIXMAP, Connection, FREE_PIXMAP, Packet, Request, STRING, host_name, longs, numbers, to_latin1};
 use super::cursors::Cursors;
-use super::desktop::{LARGEST, RESOURCE_MANAGER, fit, read_scale, to_pixels};
+use super::desktop::{LARGEST, RESOURCE_MANAGER, fit, read_scale};
 use super::keyboard::Keyboard;
 use brille_kernel::span::Bounds;
 use brille_paint::Fonts;
@@ -163,7 +163,7 @@ impl Window {
         let keyboard = read_keyboard(&mut connection)?;
         let layout_event = repeat_without_release(&mut connection)?;
 
-        let (width, height) = fit(&mut connection, size, least, scale)?;
+        let ((width, height), least_pixels) = fit(&mut connection, size, least, scale, true)?;
         let (id, colormap, context) = (connection.new_id(), connection.new_id(), connection.new_id());
         let (root, visual) = (connection.setup.root, connection.setup.visual);
         connection.send(Request::new(CREATE_COLORMAP, 0).long(colormap).long(root).long(visual));
@@ -231,7 +231,7 @@ impl Window {
         let kind = window.connection.atom("_NET_WM_WINDOW_TYPE")?;
         let normal = window.connection.atom("_NET_WM_WINDOW_TYPE_NORMAL")?;
         window.set_property(kind, ATOM, 32, &longs(&[normal]));
-        window.set_hints(width, height);
+        window.set_hints((width, height), least_pixels);
         window.show_cursor();
         window.connection.send(Request::new(MAP_WINDOW, 0).long(id));
         window.connection.flush()?;
@@ -244,12 +244,11 @@ impl Window {
     }
 
     /// Tells the window manager the size that the program chose, and the least size.
-    fn set_hints(&mut self, width: u32, height: u32) {
+    fn set_hints(&mut self, size: (u32, u32), least: (u32, u32)) {
         let mut hints = [0; 18];
         hints[0] = 8 | 16;
-        hints[3] = width;
-        hints[4] = height;
-        (hints[5], hints[6]) = to_pixels(self.least, self.scale);
+        (hints[3], hints[4]) = size;
+        (hints[5], hints[6]) = least;
         self.set_property(WM_NORMAL_HINTS, WM_SIZE_HINTS, 32, &longs(&hints));
     }
 
@@ -267,9 +266,9 @@ impl Window {
         let (width, height) = if is_resized { self.before } else { (self.width, self.height) };
         let size = (width as f32 / self.scale, height as f32 / self.scale);
         self.scale = scale;
-        let (width, height) = fit(&mut self.connection, size, self.least, scale)?;
+        let ((width, height), least) = fit(&mut self.connection, size, self.least, scale, false)?;
         (self.before, self.resized) = ((width, height), Instant::now());
-        self.set_hints(width, height);
+        self.set_hints((width, height), least);
         self.connection.send(Request::new(CONFIGURE_WINDOW, 0).long(self.id).short(4 | 8).short(0).long(width).long(height));
         Ok(())
     }

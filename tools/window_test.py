@@ -498,12 +498,13 @@ def main():
         other.divide()
         window = subprocess.Popen([program], env=env)
         shown = run("xdotool", "search", "--sync", "--onlyvisible", "--name", "Gallery").split()[0]
-        failed |= not has_size("a window on a small monitor", shown, "492x560")
-        # At a scale of 1.5 it can't get smaller than this.
+        failed |= not has_size("a window on a small monitor", shown, "430x490")
+        # At a scale of 1.5 its least size is wider than the monitor's 500 pixels and as high as its 600, so it fills them
+        # but for the frame.
         settings = b"Xcursor.size:\t21\nXcursor.theme:\ttest\nXft.dpi:\t144\n"
         other.change(other.root, other.atom("RESOURCE_MANAGER"), 31, 8, settings)
         other.atom("sent")
-        subprocess.run([program, "--size", "420x360", "--scale", "1.5", "--snap", str(folder / "want.png")], check=True)
+        subprocess.run([program, "--size", "321.3333x360", "--scale", "1.5", "--snap", str(folder / "want.png")], check=True)
         failed |= not same("another scale", folder, picture(folder / "want.png"))
         run("xdotool", "mousemove", "300", "5")
         time.sleep(0.2)
