@@ -68,6 +68,9 @@ STEPS = [
     ("keys while the window is minimized", [
         *FIELD, lambda other: other.hide("_NET_WM_STATE_HIDDEN"), ["type", "minimized"], ["key", "Tab"], lambda other: other.hide()],
      [*FIELD_HEADLESS, "type minimized", "key Tab"]),
+    # That key is the window manager's, whatever comes with it.
+    ("keys with Super", [*FIELD, ["key", "super+e"], ["key", "super+Delete"], ["type", "z"], ["key", "Tab"]],
+     [*FIELD_HEADLESS, "type z", "key Tab"]),
     ("an app that asks for pastes to do harm", [*FIELD, ["key", "ctrl+c"], lambda other: other.ask_for_harm(), ["type", "z"], ["key", "Tab"]],
      [*FIELD_HEADLESS, "type z", "key Tab"]),
 ]
