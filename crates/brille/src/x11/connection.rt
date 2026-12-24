@@ -14,6 +14,7 @@ const GET_WINDOW_ATTRIBUTES: u8 = 3;
 const INTERN_ATOM: u8 = 16;
 const CHANGE_PROPERTY: u8 = 18;
 const GET_PROPERTY: u8 = 20;
+const SEND_EVENT: u8 = 25;
 const QUERY_EXTENSION: u8 = 98;
 
 // Atoms that every display has.
@@ -170,11 +171,16 @@ fn read_name(name: &str) -> Option<(String, u16)> {
     Some((host.to_string(), number))
 }
 
+/// What this computer is called on its network.
+pub fn host_name() -> String {
+    fs::read_to_string("/proc/sys/kernel/hostname").unwrap_or(String::new()).trim().to_string()
+}
+
 /// The secret that lets a client in, as `xauth` keeps it.
 fn read_secret(number: u16) -> Option<(Vec<u8>, Vec<u8>)> {
     let path = env::var("XAUTHORITY").ok().or(env::var("HOME").ok().map(|home| format!("{home}/.Xauthority")))?;
     let data = fs::read(&path).ok()?;
-    let host = fs::read_to_string("/proc/sys/kernel/hostname").unwrap_or(String::new());
+    let host = host_name();
     let display = format!("{number}");
     let mut at = 0;
     let mut second_best = None;
@@ -194,7 +200,7 @@ fn read_secret(number: u16) -> Option<(Vec<u8>, Vec<u8>)> {
             continue;
         }
         // 256 is this machine and 65535 any.
-        if family == 65535 || family == 256 && &parts[0] == host.trim().as_bytes() {
+        if family == 65535 || family == 256 && &parts[0] == host.as_bytes() {
             return Some((kind, secret));
         }
         second_best = Some((kind, secret));
@@ -309,6 +315,11 @@ impl Connection {
     pub fn send(&mut self, request: Request) {
         self.sent = self.sent.wrapping_add(1);
         self.outgoing.extend_from_slice(&request.finish());
+    }
+
+    /// Sends an event to another app's window, or to whoever listens there for one of these kinds.
+    pub fn send_event(&mut self, window: u32, kinds: u32, event: &[u8]) {
+        self.send(Request::new(SEND_EVENT, 0).long(window).long(kinds).data(event));
     }
 
     pub fn flush(&mut self) -> Result<(), String> {

@@ -13,7 +13,6 @@ const GET_PROPERTY: u8 = 20;
 const SET_SELECTION_OWNER: u8 = 22;
 const GET_SELECTION_OWNER: u8 = 23;
 const CONVERT_SELECTION: u8 = 24;
-const SEND_EVENT: u8 = 25;
 
 const PROPERTY: u8 = 28;
 const SELECTION_CLEAR: u8 = 29;
@@ -230,7 +229,7 @@ impl Clipboard {
         let property = if event.long(24) == 0 { target } else { event.long(24) };
         let is_given = self.give(connection, requestor, property, target);
         let answer = longs(&[SELECTION as u32, time, requestor, selection, target, if is_given { property } else { 0 }, 0, 0]);
-        connection.send(Request::new(SEND_EVENT, 0).long(requestor).long(0).data(&answer));
+        connection.send_event(requestor, 0, &answer);
     }
 
     fn give(&mut self, connection: &mut Connection, window: u32, property: u32, target: u32) -> bool {

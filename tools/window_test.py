@@ -323,11 +323,31 @@ class Other(threading.Thread):
         self.change(self.root, self.atom("_NET_CURRENT_DESKTOP"), 6, 32, struct.pack("<I", 1))
         self.atom("sent")
 
+    def property(self, window, name):
+        got = self.ask(20, 0, struct.pack("<IIIII", window, self.atom(name), 0, 0, 1 << 16))
+        return got[32:32 + struct.unpack("<I", got[16:20])[0] * (got[1] // 8)]
+
+    def check_who(self):
+        """Whether the window says whose it is, and that it still answers."""
+        window, = gallery()
+        # From now on, the window manager's messages come here.
+        self.send(2, 0, struct.pack("<III", self.root, 0x800, 0x80000))
+        self.send_message(window, "_NET_WM_PING", 7, window)
+        answer = self.event(33)
+        return (self.property(window, "_NET_WM_PID") == struct.pack("<I", self.app.pid)
+                and self.property(window, "WM_CLIENT_MACHINE") == socket.gethostname().encode()
+                and self.property(window, "_NET_WM_WINDOW_TYPE") == struct.pack("<I", self.atom("_NET_WM_WINDOW_TYPE_NORMAL"))
+                and answer[:5] == (self.root, self.atom("WM_PROTOCOLS"), self.atom("_NET_WM_PING"), 7, window))
+
+    def send_message(self, window, name, *numbers):
+        """What a window manager says to a window."""
+        numbers = struct.pack("<5I", self.atom(name), *numbers, *[0] * (4 - len(numbers)))
+        self.send(25, 0, struct.pack("<II", window, 0) + struct.pack("<BBHII", 33, 32, 0, window, self.atom("WM_PROTOCOLS")) + numbers)
+
     def close(self):
         """Asks the window to close."""
         for window in gallery():
-            event = struct.pack("<BBHII5I", 33, 32, 0, window, self.atom("WM_PROTOCOLS"), self.atom("WM_DELETE_WINDOW"), 0, 0, 0, 0)
-            self.send(25, 0, struct.pack("<II", window, 0) + event)
+            self.send_message(window, "WM_DELETE_WINDOW")
         # An answer to a last question shows that the server has read all of it.
         self.atom("sent")
 
@@ -399,6 +419,9 @@ def main():
             subprocess.run([program, "--script", str(folder / "steps"), "--snap", str(folder / "want.png")], check=True)
             want = picture(folder / "want.png")
             failed |= not same(name, folder, want)
+        is_told = other.check_who()
+        failed |= not is_told
+        print(f"{'ok     ' if is_told else 'FAILED '} whose window it is, and that it answers")
         other.close()
         status = window.wait(5)
         print("ok      closing" if status == 0 else f"FAILED  closing: status {status}")
