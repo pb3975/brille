@@ -399,7 +399,7 @@ impl Window {
     }
 
     /// Shows a frame, of which these areas are new, and those that lost their pixels.
-    fn show<S>(&mut self, runtime: &Runtime<S>, mut areas: Vec<Bounds>, exposed: Vec<Bounds>) {
+    fn show<S>(&mut self, runtime: &Runtime<S>, mut areas: Vec<Bounds>, exposed: Vec<Bounds>) -> Result<(), String> {
         let pixels = runtime.pixels();
         let size = pixels.bounds();
         if self.pixmap_size != size {
@@ -416,7 +416,7 @@ impl Window {
         let areas = inside(areas);
         for area in &areas {
             let (left, right) = (area.x.from as usize, area.x.to as usize);
-            self.connection.put_pixels(self.pixmap, self.context, 24, *area, |y| &pixels.row(y)[left..right]);
+            self.connection.put_pixels(self.pixmap, self.context, 24, *area, |y| &pixels.row(y)[left..right])?;
         }
         for area in areas.into_iter().chain(inside(exposed)) {
             let (x, y) = (area.x.from as u16, area.y.from as u16);
@@ -424,6 +424,7 @@ impl Window {
             let copy = Request::new(COPY_AREA, 0).long(self.pixmap).long(self.id).long(self.context);
             self.connection.send(copy.short(x).short(y).short(x).short(y).short(width).short(height));
         }
+        Ok(())
     }
 
     fn set_cursor(&mut self, cursor: Cursor) {
@@ -730,7 +731,7 @@ pub fn run<S>(app: App<S>) -> Result<(), String> {
         if is_shown && is_due {
             let areas = runtime.render();
             if !areas.is_empty() || !exposed.is_empty() {
-                window.show(&runtime, areas, exposed);
+                window.show(&runtime, areas, exposed)?;
                 window.connection.fence(window.id);
                 drawn = Some(now);
             }
