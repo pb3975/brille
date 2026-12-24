@@ -146,7 +146,7 @@ impl<S> App<S> {
     }
 
     /// Runs this when the window is about to be closed, and closes it only if this gives true. To ask about unsaved
-    /// work, give false, show a dialog, and call `Tx::quit` from that.
+    /// work, give false, show a dialog, and call `Tx::quit` from that. The window comes to the front then.
     pub fn on_close(mut self, run: fn(&mut S, &mut Tx) -> bool) -> Self {
         self.on_close = Some(run);
         self

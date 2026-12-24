@@ -60,6 +60,7 @@ struct Atoms {
     protocols: u32,
     delete: u32,
     ping: u32,
+    active: u32,
     utf8: u32,
     net_name: u32,
     state: u32,
@@ -115,6 +116,8 @@ struct Window {
     /// The window manager says so, as of a window that is minimized or on another workspace.
     is_hidden: bool,
     is_closed: bool,
+    /// The server's time when a person closed it.
+    closed_at: u32,
 }
 
 /// What says in an event's state that this button is down.
@@ -169,6 +172,7 @@ impl Window {
             protocols: connection.atom("WM_PROTOCOLS")?,
             delete: connection.atom("WM_DELETE_WINDOW")?,
             ping: connection.atom("_NET_WM_PING")?,
+            active: connection.atom("_NET_ACTIVE_WINDOW")?,
             utf8: connection.atom("UTF8_STRING")?,
             net_name: connection.atom("_NET_WM_NAME")?,
             state: connection.atom("_NET_WM_STATE")?,
@@ -246,6 +250,7 @@ impl Window {
             layout_event,
             is_hidden: false,
             is_closed: false,
+            closed_at: 0,
         };
         window.set_title(title);
         window.set_property(WM_CLASS, STRING, 8, &to_latin1(&format!("{}\0{title}\0", title.to_lowercase())));
@@ -362,6 +367,18 @@ impl Window {
             self.wished = self.before;
         }
         if self.asks_later && !self.is_spread { self.ask_for_size() } else { Ok(()) }
+    }
+
+    /// Asks the window manager to show the window and to give it the focus, as what a person did just now needs that.
+    fn bring_up(&mut self) {
+        const FROM_APP: u32 = 1;
+        let kind = CLIENT_MESSAGE as u32 | 32 << 8;
+        self.tell_manager(&longs(&[kind, self.id, self.atoms.active, FROM_APP, self.closed_at, 0, 0, 0]));
+    }
+
+    /// Sends an event to the window manager, which hears it at the root.
+    fn tell_manager(&mut self, event: &[u8]) {
+        self.connection.send_event(self.connection.setup.root, 0x80000 | 0x100000, event);
     }
 
     fn set_property(&mut self, name: u32, kind: u32, format: u8, data: &[u8]) {
@@ -531,14 +548,14 @@ impl Window {
                 self.take_size(((event.short(20) as u32).clamp(1, LARGEST), (event.short(22) as u32).clamp(1, LARGEST)));
             }
             CLIENT_MESSAGE if event.long(8) == self.atoms.protocols && event.long(12) == self.atoms.delete => {
-                self.is_closed = true;
+                (self.is_closed, self.closed_at) = (true, event.long(16));
             }
             // The window manager asks whether the app still answers, and hears so from the same event at the root.
             CLIENT_MESSAGE if event.long(8) == self.atoms.protocols && event.long(12) == self.atoms.ping => {
                 let root = self.connection.setup.root;
                 let mut answer = longs(&[event.long(0), root]);
                 answer.extend_from_slice(event.bytes.get(8..32).unwrap_or(&[]));
-                self.connection.send_event(root, 0x80000 | 0x100000, &answer);
+                self.tell_manager(&answer);
             }
             PROPERTY if event.long(4) == self.connection.setup.root && event.long(8) == RESOURCE_MANAGER => self.follow_desktop()?,
             PROPERTY if event.long(4) == self.id && [self.atoms.state, self.atoms.old_state].contains(&event.long(8)) => self.read_state()?,
@@ -641,6 +658,9 @@ pub fn run<S>(app: App<S>) -> Result<(), String> {
         let window_wait = window.check_paste().into_iter().chain(window.check_size()).reduce(f32::min);
         if let (true, Some(ask)) = (window.is_closed, on_close) {
             window.is_closed = runtime.may_close(ask);
+            if !window.is_closed {
+                window.bring_up();
+            }
         }
         if window.is_closed || runtime.quits() {
             return Ok(());
