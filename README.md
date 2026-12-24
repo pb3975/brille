@@ -85,29 +85,98 @@ If your system's coreutils aren't GNU's, as on recent Ubuntu, put links to GNU's
 | `tools/build.sh --o3 examples/gallery` | The same, optimized, in `build/o3` |
 | `tools/test.sh` | Runs the tests, with no proofs |
 | `tools/window_test.py` | Uses `build/dev/gallery` in a real X11 window, and compares every pixel with a headless run. Build that first. Needs Xvfb and xdotool |
+| `tools/outside_test.sh` | Makes an app in an empty folder as [the next part](#your-own-app) says, and builds and tests it. With `--proofs`, Bazel proves it too |
 | `tools/bazel.sh test //...` | Proves everything, Rattle's standard library too, then builds it and runs the tests |
 
 They work from any folder of the clone, and all paths go from its root. Use the first while you work, and the last for what you ship. A proved program is at `bazel-bin/examples/gallery/gallery`. Give your own app's rule `o3 = True`, as the examples have, since painting takes twice as long without it.
 
 ## Your own app
 
-For now, an app is a folder in a clone of Brille, since the tools look for it there. For [the counter above](#an-app), put its code in `apps/counter/src/main.rt`, and this in `apps/counter/BUILD.bazel`:
+**To try one now**, take [the counter above](#an-app). It is also in [examples/counter](examples/counter), with a test. This builds it in your clone of Brille and opens its window:
+
+```sh
+tools/build.sh examples/counter && build/dev/counter
+```
+
+**An app of your own** goes into a repository of its own, with Brille in it as a submodule. So each version of the app says which version of Brille it needs, and the tools build what is in the repository that you call them from. In a new folder, with the counter for a start:
+
+```sh
+git init
+git submodule add https://github.com/pb3975/brille.git
+cp -r brille/examples/counter/src .
+```
+
+This copy of Brille needs Rattle too. If you have [set that up](#setting-up) in another clone, link it: `ln -s /PATH/TO/brille/.toolchain brille/.toolchain`. If not, set it up in `brille/`.
+
+Then add four files. `BUILD.bazel` names the app and what it needs, each on a line of its own:
 
 ```python
-load("@rattle//bazel:rules.bzl", "rattle_binary")
+load("@rattle//bazel:rules.bzl", "rattle_binary", "rattle_test")
 
 rattle_binary(
     name = "counter",
     o3 = True,
     deps = [
-        "//crates/brille",
-        "//crates/kit:brille_kit",
+        "@brille//crates/brille",
+        "@brille//crates/kit:brille_kit",
         "@rattle//library/std",
     ],
 )
+
+rattle_test(
+    name = "test",
+    crate = ":counter",
+)
 ```
 
-Then `tools/build.sh apps/counter && build/dev/counter` builds it and opens its window.
+`MODULE.bazel` says where Bazel finds Brille and Rattle:
+
+```python
+module(name = "counter")
+
+bazel_dep(name = "brille")
+local_path_override(
+    module_name = "brille",
+    path = "brille",
+)
+
+bazel_dep(name = "rattle")
+local_path_override(
+    module_name = "rattle",
+    path = "brille/.toolchain/rattle-src/rattle",
+)
+```
+
+`.bazelignore` keeps Bazel's `//...` out of Brille's folder:
+
+```
+brille
+build
+```
+
+And `.gitignore` leaves out what was built:
+
+```
+build/
+bazel-*
+```
+
+These are the commands. The `.` stands for the app in the root of the repository:
+
+```sh
+brille/tools/build.sh . && build/dev/counter   # builds it with no proofs, and opens its window
+brille/tools/build.sh --o3 .                   # the same, optimized, in build/o3
+brille/tools/test.sh                           # runs the tests, with no proofs
+brille/tools/bazel.sh test //...               # proves it and all that is below it, and runs the tests
+bazel-bin/counter                              # the proved program
+```
+
+- The first proof takes some minutes and about 10 GB of disk, since it is one of Rattle's library and of Brille too. After that, only what you change is proved again.
+- Only Bazel reads `MODULE.bazel` and `.bazelignore`. The other tools take the nearest folder upward with a `MODULE.bazel` as the root, so they work from any folder of the repository. Without that file, call them from the root.
+- An app can have more crates, each in a folder with a `BUILD.bazel`, and depends on them as `"//folder"`. No two can have the same name.
+- Whoever clones your app needs `git clone --recurse-submodules`.
+
+[brille-apps](https://github.com/pb3975/brille-apps) is a repository of this kind.
 
 ## Without a window
 

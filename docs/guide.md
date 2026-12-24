@@ -4,13 +4,18 @@ This is for whoever writes an app, a person or an agent. The [README](../README.
 
 ## A crate
 
-An app is a folder in a clone of Brille, with a `BUILD.bazel` and a `src/main.rt`, like [the monitor](../examples/monitor). The README has [both for a first one](../README.md#your-own-app). Its rule's name is the crate's name, and so an identifier. Every dependency in `deps` is on a line of its own, since `tools/build.sh` reads them too. More modules are more files in `src/`, with `mod name;` in `main.rt`. If it has tests, it needs the rule `rattle_test` too, as the monitor has, or `tools/bazel.sh test //...` leaves them out. Give the first rule `const_eval = True` if a `const` or a `static` calls a function of another crate, the standard library included, as `const BIG: Font = Font::new(..)` and `static COUNT: AtomicUsize = AtomicUsize::new(0)` do, or if there is a `thread_local!`. Builds without proofs don't need it, and `tools/bazel.sh test //...` fails without it.
+An app is a repository with Brille as a submodule in `brille/`, and the README has [every file of a first one](../README.md#your-own-app). For a try, a folder in a clone of Brille is enough, as [the counter](../examples/counter) is.
+
+A crate is a folder with a `BUILD.bazel` and a `src/main.rt`, or a `src/lib.rt` if it is for others to use. Its rule's name is the crate's name, and so an identifier, and no two crates of a program can share one. Every dependency in `deps` is on a line of its own, since `tools/build.sh` reads them too. It knows two kinds: `"//folder"` is a crate in the same repository, and `"@brille//crates/kit:brille_kit"` one of Brille's, from anywhere. More modules are more files in `src/`, with `mod name;` in `main.rt`. If it has tests, it needs the rule `rattle_test` too, as the counter has, or `tools/bazel.sh test //...` leaves them out. Give the first rule `const_eval = True` if a `const` or a `static` calls a function of another crate, the standard library included, as `const BIG: Font = Font::new(..)` and `static COUNT: AtomicUsize = AtomicUsize::new(0)` do, or if there is a `thread_local!`. Builds without proofs don't need it, and `tools/bazel.sh test //...` fails without it.
 
 | | |
 |---|---|
-| `tools/build.sh apps/NAME` | builds `build/dev/NAME` in about a second, with no proofs |
-| `tools/build.sh --o3 apps/NAME` | the same, optimized, as `build/o3/NAME`. Measure speed with this one |
-| `tools/test.sh apps/NAME` | runs its tests, each in a process of its own |
+| `brille/tools/build.sh FOLDER` | builds `build/dev/NAME` in about a second, with no proofs |
+| `brille/tools/build.sh --o3 FOLDER` | the same, optimized, as `build/o3/NAME`. Measure speed with this one |
+| `brille/tools/test.sh FOLDER` | runs its tests, each in a process of its own. Without a folder, it runs those of every crate in the repository |
+| `brille/tools/bazel.sh test //...` | proves every crate in the repository and runs its tests |
+
+The tools work in the repository that you call them from, and put `build/` there. Its root is the nearest folder upward with a `MODULE.bazel`, or else the current one. All paths go from that root, and `.` is a crate in the root itself. In a clone of Brille, the tools are at `tools/`.
 
 ## The language
 
