@@ -9,10 +9,13 @@
 # Rattle has no official builds. tools/pack-rattle.sh made these two files from its source, and README.md says how to
 # do that yourself. A file with a single other byte is refused.
 #
+# An app that has Brille as a submodule calls brille/tools/get-rattle.sh, and all of it goes into brille/.toolchain.
+#
 # BRILLE_RELEASE is another place to get the files from, such as file:///some/folder. While the repository is private,
 # GH_TOKEN has to be a token that can read it, as in: GH_TOKEN=$(gh auth token) tools/get-rattle.sh
 set -euo pipefail
-cd "$(dirname "$0")/.."
+# shellcheck source=tools/toolchain.sh
+source "$(dirname "$0")/toolchain.sh"
 
 commit=3237c1496bb7566637d2bacf51c67d8c984d4e56
 compiler_sum=f33002fbf311d44a0c1d4df229dbcbed5bdb06e401a992fb12f615fdc35747e0
@@ -30,14 +33,13 @@ case ${1:-} in
   *) echo "usage: tools/get-rattle.sh [--proofs]" >&2; exit 2 ;;
 esac
 
-stop() { echo "$@" >&2; exit 1; }
 [ "$(uname -sm)" = "Linux x86_64" ] || stop "Rattle runs on x86-64 Linux only."
 grep -qw avx2 /proc/cpuinfo || stop "Rattle needs a processor with AVX2, and this one has none."
 for tool in curl tar zstd sha256sum ${proofs:+git gcc}; do
   [ -n "$(type -P $tool)" ] || stop "This needs $tool. Please install it first."
 done
 
-to=$PWD/.toolchain
+to=$toolchain
 mkdir -p "$to/bin"
 work=$(mktemp -d "$to/get.XXXX")
 trap 'rm -rf "$work"' EXIT
@@ -69,7 +71,7 @@ from_release() {
 }
 
 if [ -e "$to/bin/rattle" ]; then
-  has "$to/bin/rattle" $compiler_sum || stop ".toolchain/bin/rattle is another compiler. Move .toolchain away first."
+  has "$to/bin/rattle" $compiler_sum || stop "$to/bin/rattle is another compiler. Move .toolchain away first."
 fi
 if [ ! -e "$to/bin/rattle" ] || [ ! -e "$to/library/std.rti" ]; then
   from_release "$tag-x86_64.tar.zst" $toolchain_sum
@@ -81,8 +83,11 @@ if [ ! -e "$to/bin/rattle" ] || [ ! -e "$to/library/std.rti" ]; then
   # Last, since a compiler in its place says that all of this is there.
   mv "$work/new/bin/rattle" "$to/bin/"
 fi
-echo "The compiler is .toolchain/bin/rattle, and its library is in .toolchain/library."
-[ -n "$proofs" ] || { echo "Now build the gallery and start it: tools/build.sh examples/gallery && build/dev/gallery"; exit; }
+echo "The compiler is ${brille}.toolchain/bin/rattle, and its library is in ${brille}.toolchain/library."
+if [ -z "$proofs" ]; then
+  [ -n "$brille" ] || echo "Now build the gallery and start it: tools/build.sh examples/gallery && build/dev/gallery"
+  exit
+fi
 
 source=$to/rattle-src
 if [ ! -e "$source" ]; then
@@ -92,9 +97,9 @@ if [ ! -e "$source" ]; then
   git -C "$work/source" checkout -q FETCH_HEAD
   mv "$work/source" "$source"
 fi
-[ "$(git -C "$source" rev-parse HEAD)" = $commit ] || stop ".toolchain/rattle-src is another version of Rattle. Move it away first."
+[ "$(git -C "$source" rev-parse HEAD)" = $commit ] || stop "$source is another version of Rattle. Move it away first."
 [ -e "$source/rattle/build/rattle" ] || install -D "$to/bin/rattle" "$source/rattle/build/rattle"
-has "$source/rattle/build/rattle" $compiler_sum || stop ".toolchain/rattle-src/rattle/build/rattle is another compiler. Move it away first."
+has "$source/rattle/build/rattle" $compiler_sum || stop "$source/rattle/build/rattle is another compiler. Move it away first."
 if [ ! -e "$source/rattle/build/checked" ]; then
   from_release "$tag-checked.tar.zst" $checked_sum
   mkdir "$work/checked"
@@ -108,4 +113,4 @@ if [ ! -e "$to/bin/bazel" ]; then
   download $bazelisk $bazelisk_sum
   install "$work/file" "$to/bin/bazel"
 fi
-echo "Now prove Brille: tools/bazel.sh test //..."
+echo "Now prove what is here: ${brille}tools/bazel.sh test //..."
