@@ -1,0 +1,80 @@
+How long Brille takes to send a frame to the X server, measured on a Ryzen 9 9955HX on December 25, 2026. This file is
+also a patch for Brille, which has it print these times for each frame:
+
+    git apply bench/samples/sending.txt
+    tools/build.sh --o3 bench/cards examples/gallery
+    Xvfb :9 -screen 0 3200x3000x24 & DISPLAY=:9 WINDOW=1 taskset -c 2,18 build/o3/cards --scale 2
+
+WINDOW=1 shows the cards in a window, where every badge changes, and WHOLE=1 draws all pixels in each frame. Xvfb had
+logical CPUs 4 and 20. Each number is the median of five runs of 5 seconds, in turns, and behind it are the lowest and the
+highest of them. "Written" and "drawn" count from the end of painting. In the worst run, all programs together took 14% of
+the computer.
+
+$ WINDOW=1 taskset -c 2,18 build/o3/cards --scale 2
+3400325 pixels: painted in 3.50 ms (3.44 to 3.69), written to the socket in 1.70 ms (1.63 to 1.85), drawn by Xvfb after 3.00 ms (2.90 to 3.18)
+$ WINDOW=1 WHOLE=1 taskset -c 2,18 build/o3/cards --scale 2
+6656000 pixels: painted in 5.82 ms (5.69 to 5.85), written to the socket in 3.63 ms (3.48 to 3.81), drawn by Xvfb after 5.98 ms (5.62 to 6.38)
+$ WHOLE=1 taskset -c 2,18 build/o3/gallery --size 1600x1000 --scale 2
+6352000 pixels: painted in 2.27 ms (2.25 to 2.29), written to the socket in 3.13 ms (3.11 to 3.14), drawn by Xvfb after 4.61 ms (4.58 to 4.65)
+$ WHOLE=1 taskset -c 2,18 build/o3/gallery --size 1600x1000 --scale 2 --scene fields
+6352000 pixels: painted in 2.16 ms (2.13 to 3.04), written to the socket in 3.17 ms (3.17 to 3.78), drawn by Xvfb after 4.65 ms (4.64 to 5.96)
+$ WHOLE=1 taskset -c 2,18 build/o3/gallery --size 1600x1000 --scale 2 --scene surfaces
+6352000 pixels: painted in 3.33 ms (3.32 to 3.34), written to the socket in 3.28 ms (3.25 to 3.28), drawn by Xvfb after 4.74 ms (4.71 to 4.76)
+$ WHOLE=1 taskset -c 2,18 build/o3/gallery --size 1600x1000 --scale 2 --scene dialog
+6352000 pixels: painted in 6.63 ms (6.62 to 6.65), written to the socket in 3.22 ms (3.17 to 3.25), drawn by Xvfb after 4.69 ms (4.64 to 4.74)
+
+--- a/bench/cards/src/main.rt
++++ b/bench/cards/src/main.rt
+@@ -131,6 +131,9 @@
+         }
+         return 0;
+     }
++    if is_set("WINDOW") {
++        return brille::App::new("Cards", (1280.0, 1300.0), new_state(true), view).every(1.0 / 120.0, step).run();
++    }
+     let mut r = Runtime::new(new_state(true), view, (1280.0, 1300.0), Env { is_dark: true, scale: 2.0 });
+     r.finish_motion();
+     r.render();
+--- a/crates/brille/src/x11/connection.rt
++++ b/crates/brille/src/x11/connection.rt
+@@ -497,7 +497,7 @@
+         self.fences += 1;
+     }
+ 
+-    fn wait_for_fences(&mut self) -> Result<(), String> {
++    pub fn wait_for_fences(&mut self) -> Result<(), String> {
+         self.flush()?;
+         while self.fences > 0 {
+             self.sort_all()?;
+--- a/crates/brille/src/x11/window.rt
++++ b/crates/brille/src/x11/window.rt
+@@ -733,10 +733,20 @@
+         // quick doesn't get more frames than a screen shows.
+         let is_due = window.connection.fences == 0 && until_due(drawn) == 0.0;
+         if is_shown && is_due {
++            if std::env::var("WHOLE").is_ok() {
++                runtime.invalidate();
++            }
++            let began = Instant::now();
+             let areas = runtime.render();
+             if !areas.is_empty() || !exposed.is_empty() {
++                let painted = began.elapsed().as_micros();
++                let pixels = areas.iter().fold(0, |n, a| n + (a.x.to - a.x.from) as u64 * (a.y.to - a.y.from) as u64);
+                 window.show(&runtime, areas, exposed)?;
+                 window.connection.fence(window.id);
++                window.connection.flush()?;
++                let sent = began.elapsed().as_micros();
++                window.connection.wait_for_fences()?;
++                println!("T {painted} {} {} {pixels}", sent - painted, began.elapsed().as_micros() - painted);
+                 drawn = Some(now);
+             }
+         } else if !exposed.is_empty() {
+@@ -752,5 +762,8 @@
+         } else {
+             pulse.wake_in.into_iter().chain(timers.next()).chain(window_wait).reduce(f32::min)
+         };
++        if std::env::var("WHOLE").is_ok() {
++            wait = Some(FRAME);
++        }
+     }
+ }
