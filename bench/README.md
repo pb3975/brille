@@ -35,7 +35,7 @@ Brille has nothing that draws on a graphics card, and uses one core. GPUI has no
 ## What the times are
 
 - **Each number** is the median of three runs, each in a process of its own. A run is 1,000 frames after 240 that don't count. The second number is what 95% of its frames don't exceed.
-- **They end when the pixels are there,** in the memory of the app or in that of the graphics card, and don't include a window. For Brille, sending them to the X server comes on top. For a whole window that takes about as long as painting it, since Brille doesn't use shared memory yet.
+- **They end when the pixels are there,** in the memory of the app or in that of the graphics card, and don't include a window. For Brille, sending them to the X server comes on top. For a whole window of these cards that takes about half as long as painting it, since Brille doesn't use shared memory yet.
 - **Text is more work for the other two.** Rune and GPUI shape it, as ligatures and scripts such as Arabic need. Brille places one glyph for each character, with kerning.
 - **The scenes differ a little:** GPUI uses IBM Plex Sans and has taller rows, and a few paragraphs of Brille and Rune break at another word.
 - **All cards are in one view.** An app of GPUI can keep views that didn't change, with `cached`, if each has a fixed size. This one doesn't.
