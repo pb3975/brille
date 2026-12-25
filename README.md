@@ -186,7 +186,7 @@ The first two rows end with the pixels in Brille's memory. Sending them to the X
 [bench](bench/README.md) compares Brille with Rune and GPUI on one scene, a window full of cards. **Both are faster.**
 
 - **Without a graphics card,** on one core of the same computer, Rune draws a frame seven times as fast as Brille when one badge changes, since it keeps what didn't change, and 1.3 times when a badge in every card does. GPUI has no painter for the CPU, but prepares the first of these frames almost twice as fast.
-- **With one,** a GeForce RTX 4060 beside a Ryzen 9 3900X, GPU FIGURES
+- **With one,** a GeForce RTX 4060 at its full clock, both draw a frame 4.4 times as fast as Brille does on one core of a Ryzen 9 3900X when every badge changes. When one does, Rune is twice as fast, and GPUI 1.3 times, or 2.5 times if the app tells it to keep the other cards. When Brille has to draw the whole window, as they do each time, they are 7.3 times as fast.
 
 ## Limits
 
