@@ -6,7 +6,7 @@
 
 A run is a file PROGRAM-CHANGE-PACE-NUMBER.txt with what the program printed. Each frame of it is a line, which is either
 "S", when it began, the time until it was given to the graphics card or was laid out, that on the card, and all of it,
-in nanoseconds, or "C" and all of it in milliseconds, from Rune's own painter on the CPU.
+in nanoseconds, or "C" and all of it in milliseconds, as Rune's own painter on the CPU gave it in the first measurement.
 """
 import re
 import statistics
@@ -15,13 +15,19 @@ from pathlib import Path
 
 PREPARED, DONE = "prepared", "done"
 ALL, ONE = ("all", "every badge changes"), ("one", "one badge changes")
+KEPT = ("one", "one badge changes, and the app keeps the other cards")
+WHOLE = ("all", "every pixel drawn again")
 # The rows: what they say, the programs in each column, which time, and what changes.
 ROWS = [
-    ("Prepared on one core", ("brille", "rune-list", "gpui-list"), PREPARED, (ALL, ONE)),
+    ("Prepared on one core", ("brille-list", "rune-list", "gpui-list"), PREPARED, (ALL, ONE)),
+    ("Prepared on one core", (None, "rune-list-keep", "gpui-list-keep"), PREPARED, [KEPT]),
     ("Painted on one core", ("brille", "rune-cpu", None), DONE, (ALL, ONE)),
-    ("Painted on one core", ("brille-full", None, None), DONE, [("all", "every pixel drawn again")]),
+    ("Painted on one core", (None, "rune-cpu-keep", None), DONE, [KEPT]),
+    ("Painted on one core", ("brille-full", "rune-cpu-full", None), DONE, [WHOLE]),
     ("Painted with up to 12 threads", (None, "rune-cpu-12", None), DONE, (ALL, ONE)),
+    ("Painted with up to 12 threads", (None, "rune-cpu-12-full", None), DONE, [WHOLE]),
     ("On the graphics card", (None, "rune-gpu", "gpui-gpu"), DONE, (ALL, ONE)),
+    ("On the graphics card", (None, "rune-gpu-keep", "gpui-gpu-keep"), DONE, [KEPT]),
 ]
 PACES = {"fast": "One frame right after the other", "120": "120 frames a second"}
 
@@ -46,13 +52,13 @@ def read(lines):
 
 
 def runs(folder):
-    """The median and the 95% of every run, by its program, change, pace and which time. And the runs that began while
-    the computer was busy."""
+    """The median and the 95% of every run in turn, by its program, change, pace and which time. And the runs during or
+    before which the computer was busy with something else: before the first measurement's by 8%, and later by 2%."""
     found, busy = {}, []
-    for path in sorted(folder.glob("*.txt")):
+    for path in sorted(folder.glob("*.txt"), key=lambda path: (len(path.stem), path.stem)):
         text = path.read_text()
-        load = re.search(r"^# busy before: this core (\d+) %, its other thread (\d+) %, all (\d+) %", text, re.M)
-        if load and (max(int(load[1]), int(load[2])) > 10 or int(load[3]) > 8):
+        load = re.search(r"^# busy before: this core (\d+) %, its other thread (\d+) %, all (\d+) %(?:.* during it (\d+) %)?", text, re.M)
+        if load and (max(int(load[1]), int(load[2])) > 10 or max(int(load[3]), int(load[4] or 0)) > (8 if load[4] is None else 2)):
             busy.append(path.stem)
         name = re.fullmatch(r"(.+)-(all|one)-(fast|120)-\d+", path.stem)
         if name:
@@ -92,7 +98,7 @@ def main():
     counts = sorted({len(some) for some in found.values()})
     print(f"Each number is the median of {' or '.join(map(str, counts))} run{'s' * (counts != [1])}.")
     if busy:
-        print(f"{len(busy)} runs began while the computer was busy, so these times don't count: {' '.join(busy)}")
+        print(f"{len(busy)} runs were on a busy computer, which makes these times longer: {' '.join(busy)}")
 
 
 if __name__ == "__main__":

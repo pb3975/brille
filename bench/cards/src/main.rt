@@ -67,30 +67,38 @@ struct Sample {
     done: u128,
 }
 
-/// Draws `count` frames after 240 that don't count, and says how many pixels each drew.
-fn measure(all: bool, whole: bool, paced: bool, count: usize) -> (Vec<Sample>, u64) {
+/// Draws `count` frames, and says how many pixels each drew. Without `paints` it only lays them out. The frames before
+/// don't count: 240 of them and a full second, since the clock of the CPU takes 0.2 seconds to go up.
+fn measure(all: bool, paints: bool, whole: bool, paced: bool, count: usize) -> (Vec<Sample>, u64) {
     let mut r = Runtime::new(new_state(all), view, (1280.0, 1300.0), Env { is_dark: true, scale: 2.0 });
     r.finish_motion();
     r.render();
     let mut samples = Vec::with_capacity(count);
     let mut pixels = 0u64;
     let epoch = Instant::now();
-    for i in 0..240 + count {
-        if whole {
-            r.invalidate();
+    let mut warm = usize::MAX;
+    for i in 0usize.. {
+        if samples.len() == count {
+            break;
         }
         if paced {
             let due = epoch + Duration::from_nanos(i as u64 * 1_000_000_000 / 120);
             std::thread::sleep(due.saturating_duration_since(Instant::now()));
         }
+        if warm == usize::MAX && i >= 240 && epoch.elapsed() >= Duration::from_secs(1) {
+            warm = i;
+        }
         let start = Instant::now();
+        if whole {
+            r.invalidate();
+        }
         step(&mut r.state);
         r.touch();
         r.frame(1.0 / 120.0);
         let list = start.elapsed();
-        let areas = r.render();
-        let done = start.elapsed();
-        if i >= 240 {
+        let areas = if paints { r.render() } else { Vec::new() };
+        let done = if paints { start.elapsed() } else { Duration::ZERO };
+        if i >= warm {
             samples.push(Sample { start: start.duration_since(epoch).as_nanos(), list: list.as_nanos(), done: done.as_nanos() });
             for area in areas {
                 pixels += (area.x.to - area.x.from) as u64 * (area.y.to - area.y.from) as u64;
@@ -116,7 +124,7 @@ fn main() -> u8 {
             return 1;
         };
         let all = std::env::var("CARDS").map_or(true, |v| v != "one");
-        let (samples, pixels) = measure(all, is_set("FULL"), is_set("PACED"), count);
+        let (samples, pixels) = measure(all, !is_set("NO_PAINT"), is_set("FULL"), is_set("PACED"), count);
         eprintln!("Brille {pixels} of {} pixels", 2560 * 2600);
         for s in samples {
             println!("S {} {} 0 {}", s.start, s.list, s.done);
@@ -129,7 +137,7 @@ fn main() -> u8 {
     let _ = std::fs::write("build/cards.png", png::encode(r.pixels()));
     for all in [true, false] {
         for whole in [false, true] {
-            let (samples, pixels) = measure(all, whole, is_set("PACED"), 1000);
+            let (samples, pixels) = measure(all, true, whole, is_set("PACED"), 1000);
             let (list, _) = median(samples.iter().map(|s| s.list).collect());
             let (frame, most) = median(samples.iter().map(|s| s.done).collect());
             println!(

@@ -1,0 +1,7 @@
+CPU: AMD Ryzen 9 9955HX 16-Core Processor, logical CPUs 2 and 18, governor powersave
+Linux 7.0.0-30-generic, 2026-12-25, load 1.4 before
+Brille 07d19ef2e22ef1afd81a02d81a91c184854c7116, proved
+Rune 6b12813ddc7f6b9ff3ba2060353fcb46e2cd7e8e, rustc 1.99.1 (58cf8f9c3 2026-10-13)
+GPUI 3a887c8b1ecff68d0783a5383626f877ffda44fb, rustc 1.100.0 (0ef1bc386 2026-11-09)
+RUSTFLAGS=-C target-cpu=x86-64-v3 CARGO_PROFILE_PERF_LTO=fat CARGO_PROFILE_PERF_CODEGEN_UNITS=1 CARGO_PROFILE_BENCH_LTO=fat
+Each run has 1000 frames. Those before don't count: 240, and a second

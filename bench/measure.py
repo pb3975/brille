@@ -1,42 +1,59 @@
 #!/usr/bin/env python3
-"""Times the 48 cards of Brille, Rune and GPUI on one core of this computer. It needs no graphics card.
+"""Times the 48 cards of Brille, Rune and GPUI on one core of this computer, and with --gpu also on its graphics card.
 
     bench/measure.py OUT --rune FOLDER --gpui FOLDER
 
-The folders are checkouts of the two with the patches from here. It builds all three, then runs every case three times,
-in turns and each in a process of its own, and writes the time of every frame into OUT. bench/table.py makes the table
-from them. The computer has to be quiet: before each run it waits until it is, for a minute at most, and notes how busy
-it was. Then it takes about 10 minutes, and the first build of the two a few more.
+The folders are checkouts of the two with the patches from here. It builds all three for the same instructions of the CPU
+and as fast as they get, then runs every case three times, in turns and each in a process of its own, and writes the time of every frame into
+OUT. It goes on until the medians of three runs are within 3% or 0.01 ms of those of the three before. Those of 120 frames
+a second don't have to be, since the clock of the CPU differs from run to run then. bench/table.py makes the table from
+all runs.
+
+The computer has to be quiet: one other busy core makes the painters a quarter slower. Before each run it waits until
+it is, for a minute at most. A run in which other programs were busy is done again, up to four times, and each file says
+how busy they were. All of it takes 20 to 60 minutes, and the first build of the two a few more.
 """
 import argparse
+import hashlib
 import json
 import os
 import platform
 import re
+import resource
 import subprocess
 import sys
 import time
 from pathlib import Path
 
+import table
+
 BENCH = Path(__file__).resolve().parent
 BRILLE = BENCH.parent
 COMMITS = {"rune": "6b12813ddc7f6b9ff3ba2060353fcb46e2cd7e8e", "gpui": "3a887c8b1ecff68d0783a5383626f877ffda44fb"}
-WARM = 240  # Frames before those that count. Each program leaves out as many.
+# Rattle always builds for x86-64-v3, which has AVX2. Rust builds for any x86-64 unless it is told otherwise. The profiles
+# that Rune and GPUI have for measuring link in less than the fastest way.
+RUST = {"RUSTFLAGS": "-C target-cpu=x86-64-v3", "CARGO_PROFILE_PERF_LTO": "fat", "CARGO_PROFILE_PERF_CODEGEN_UNITS": "1",
+        "CARGO_PROFILE_BENCH_LTO": "fat"}
+APART = 0.03  # How far the medians of two rounds may be apart.
+OTHERS = 2  # How busy other programs may be, in percent of the whole computer.
 
 a = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
 a.add_argument("out", type=Path, help="a new folder for the samples")
 a.add_argument("--rune", type=Path, required=True)
 a.add_argument("--gpui", type=Path, required=True)
-a.add_argument("--core", type=int, default=2)
-a.add_argument("--runs", type=int, default=3)
+a.add_argument("--core", type=int, default=2, help="a logical CPU. The other one on the same core is used too.")
+a.add_argument("--rounds", type=int, default=6, help="stops after this many rounds, though they differ")
+a.add_argument("--runs", type=int, default=3, help="in each round")
 a.add_argument("--frames", type=int, default=1000)
 a.add_argument("--wait", type=int, default=60, help="how many seconds it waits for a quiet computer")
+a.add_argument("--gpu", action="store_true", help="Rune and GPUI on the graphics card as well")
+a.add_argument("--brille", type=Path, help="a finished bench/cards, such as for a computer without Rattle")
 a.add_argument("--unproved", action="store_true", help="takes Brille from tools/build.sh, which needs no Bazel")
 a = a.parse_args()
 
 
-def output(*command, cwd=BRILLE):
-    done = subprocess.run(command, cwd=cwd, capture_output=True, text=True)
+def output(*command, cwd=BRILLE, **variables):
+    done = subprocess.run(command, cwd=cwd, env=os.environ | variables, capture_output=True, text=True)
     if done.returncode:
         sys.exit(f"{done.stderr}{' '.join(map(str, command))} failed in {cwd}")
     return done.stdout.strip()
@@ -52,16 +69,18 @@ def patched(name, folder):
 def build():
     """The three programs."""
     print("building", flush=True)
-    if a.unproved:
+    if a.brille:
+        brille = a.brille.resolve()
+    elif a.unproved:
         output("tools/build.sh", "--o3", "bench/cards")
         brille = BRILLE / "build/o3/cards"
     else:
         output("tools/bazel.sh", "build", "//bench/cards")
         output("tools/bazel.sh", "shutdown")
         brille = BRILLE / "bazel-bin/bench/cards/cards"
-    output("cargo", "build", "--profile", "perf", "-p", "cards", cwd=a.rune)
+    output("cargo", "build", "--profile", "perf", "-p", "cards", cwd=a.rune, **RUST)
     made = output("cargo", "bench", "--no-run", "-p", "gpui_platform", "--features", "bench-support", "--bench", "cards",
-                  "--message-format=json", cwd=a.gpui)
+                  "--message-format=json", cwd=a.gpui, **RUST)
     gpui = [m["executable"] for m in map(json.loads, made.splitlines()) if m.get("executable") and m["target"]["name"] == "cards"]
     return {"brille": brille, "rune": a.rune.resolve() / "target/perf/cards", "gpui": gpui[-1]}
 
@@ -69,66 +88,122 @@ def build():
 def cases(change, pace):
     """What runs, the options and variables for it, and what it has to say about its scene."""
     frames = {"CARDS": change, "CARD_FRAMES": str(a.frames), **({"PACED": "1"} if pace == "120" else {})}
-    painter = ["--frames", str(WARM + a.frames), "--fps", "120", *(["--realtime"] if pace == "120" else [])]
-    return [
-        ("brille", "brille", [], frames, "of 6656000 pixels"),
-        ("rune-cpu", "rune", painter, {"CARDS": change, "CPU_SAMPLES": "1", "RUNE_CPU_FIRST": "only"}, "CpuPainter 2560x2600"),
-        ("rune-list", "rune", ["list"], frames, "4359 instances, 4262 glyphs"),
-        ("gpui-list", "gpui", ["--test", change], {**frames, "NO_GPU": "1"}, "4262 glyphs"),
-        *([("brille-full", "brille", [], {**frames, "FULL": "1"}, "Brille 6656000 of 6656000 pixels")] if change == "all" else []),
+    test, keep, full = ["--test", change], {"KEEP": "1"}, {"FULL": "1"}
+    painted, laid_out = "of 6656000 pixels", "Brille 0 of 6656000 pixels"
+    rune, gpui = "4359 instances, 4262 glyphs", "4262 glyphs"
+    found = [
+        ("brille-list", "brille", [], {**frames, "NO_PAINT": "1"}, laid_out),
+        ("rune-list", "rune", ["list"], frames, rune),
+        ("gpui-list", "gpui", test, {**frames, "NO_GPU": "1"}, gpui),
+        ("brille", "brille", [], frames, painted),
+        ("rune-cpu", "rune", ["cpu"], frames, rune),
     ]
+    if a.gpu:
+        found += [
+            ("rune-gpu", "rune", [], {**frames, "WAIT": "1"}, "instances=4359..4359"),
+            ("gpui-gpu", "gpui", test, {**frames, "WAIT": "1"}, gpui),
+        ]
+    if a.gpu and (change, pace) == ("one", "fast"):
+        found += [
+            ("rune-gpu-keep", "rune", [], {**frames, **keep, "WAIT": "1"}, "instances=4359..4359"),
+            ("gpui-gpu-keep", "gpui", test, {**frames, **keep, "WAIT": "1"}, gpui),
+        ]
+    if pace == "fast":
+        found.append(("rune-cpu-12", "rune", ["cpu"], frames, rune))
+    if (change, pace) == ("all", "fast"):
+        found += [
+            ("brille-full", "brille", [], {**frames, **full}, "Brille 6656000 " + painted),
+            ("rune-cpu-full", "rune", ["cpu"], {**frames, **full}, "Rune painted 100.0%"),
+            ("rune-cpu-12-full", "rune", ["cpu"], {**frames, **full}, "Rune painted 100.0%"),
+        ]
+    if (change, pace) == ("one", "fast"):
+        found += [
+            ("rune-list-keep", "rune", ["list"], {**frames, **keep}, rune),
+            ("gpui-list-keep", "gpui", test, {**frames, **keep, "NO_GPU": "1"}, gpui),
+            ("rune-cpu-keep", "rune", ["cpu"], {**frames, **keep}, rune),
+        ]
+    return found
+
+
+beside = Path(f"/sys/devices/system/cpu/cpu{a.core}/topology/thread_siblings_list").read_text()
+CORE = {a.core, *(int(n) for span in beside.split(",") for n in range(int(span.split("-")[0]), int(span.split("-")[-1]) + 1))}
+ALL = os.sched_getaffinity(0)
+
+
+def ticks():
+    """The time that each logical CPU was busy and that it was there, in hundredths of a second."""
+    lines = [line.split() for line in Path("/proc/stat").read_text().splitlines()]
+    each = {line[0][3:]: [int(v) for v in line[1:9]] for line in lines if line[0].startswith("cpu")}
+    return {int(name or -1): (sum(v) - v[3] - v[4], sum(v)) for name, v in each.items()}
 
 
 def busy():
-    """How busy this core, the other thread on it, and all of them are during a second, in percent."""
-    beside = Path(f"/sys/devices/system/cpu/cpu{a.core}/topology/thread_siblings_list").read_text()
-    pair = [int(n) for n in re.findall(r"\d+", beside)]
-    other = next((n for n in pair if n != a.core), a.core)
-
-    def ticks():
-        lines = Path("/proc/stat").read_text().splitlines()
-        return [[int(v) for v in line.split()[1:9]] for name in ("cpu", f"cpu{a.core}", f"cpu{other}")
-                for line in lines if line.split()[0] == name]
+    """How busy each of our two threads and the whole computer are during a second, in percent."""
     before = ticks()
     time.sleep(1)
-    whole, own, beside = (100 - 100 * (y[3] - x[3]) / max(1, sum(y) - sum(x)) for x, y in zip(before, ticks()))
-    return own, beside, whole
+    after = ticks()
+    return [100 * (after[n][0] - before[n][0]) / max(1, after[n][1] - before[n][1]) for n in (a.core, max(CORE - {a.core}, default=a.core), -1)]
 
 
 def run(name, program, options, variables, sign):
     """One process. What it printed goes into a file, and all but the frames gets a # before it."""
-    until = time.monotonic() + a.wait
-    while True:
-        own, beside, whole = busy()
-        is_quiet = own < 10 and beside < 10 and whole < 8
-        if is_quiet or time.monotonic() > until:
+    clean = {k: v for k, v in os.environ.items() if not re.match(r"CARD|RUNE_|GPUI_|PACED|FULL|WAIT|SNAP|KEEP|NO_PAINT|NO_GPU|(WAYLAND_)?DISPLAY", k)}
+    cores = ALL if "-12-" in name or "-gpu-" in name else CORE
+    for _ in range(5):
+        until = time.monotonic() + a.wait
+        while True:
+            own, beside, whole = busy()
+            if (own < 10 and beside < 10 and whole < OTHERS) or time.monotonic() > until:
+                break
+        before, used = ticks()[-1], sum(resource.getrusage(resource.RUSAGE_CHILDREN)[:2])
+        done = subprocess.run([program, *options], env=clean | variables, capture_output=True, text=True, timeout=600,
+                              cwd=a.out, preexec_fn=lambda: os.sched_setaffinity(0, cores))
+        after, used = ticks()[-1], sum(resource.getrusage(resource.RUSAGE_CHILDREN)[:2]) - used
+        others = max(0.0, 100 * (after[0] - before[0] - 100 * used) / (after[1] - before[1]))
+        is_quiet = own < 10 and beside < 10 and whole < OTHERS and others < OTHERS
+        if is_quiet:
             break
-    clean = {k: v for k, v in os.environ.items() if not re.match(r"CARD|RUNE_|GPUI_|PACED|FULL|WAIT|SNAP|NO_GPU|(WAYLAND_)?DISPLAY", k)}
-    done = subprocess.run([program, *options], env=clean | variables, capture_output=True, text=True, timeout=600,
-                          cwd=a.out, preexec_fn=lambda: os.sched_setaffinity(0, {a.core}))
     lines = done.stdout.splitlines()
-    frames = [line for line in lines if re.match(r"[SC] \d", line)]
-    others = [line for line in done.stderr.splitlines() + lines if line and not re.match(r"[SC] \d", line)]
-    if done.returncode or len(frames) != a.frames or not any(sign in line for line in others):
-        sys.exit(f"{name} printed {len(frames)} frames, and:\n" + "\n".join(others))
+    frames = [line for line in lines if re.match(r"S \d", line)]
+    said = [line for line in done.stderr.splitlines() + lines if line and not re.match(r"S \d", line)]
+    if done.returncode or len(frames) != a.frames or not any(sign in line for line in said):
+        sys.exit(f"{name} printed {len(frames)} frames, and:\n" + "\n".join(said))
     command = " ".join([*(f"{k}={v}" for k, v in variables.items()), "cards", *options])
-    head = [command, f"busy before: this core {own:.0f} %, its other thread {beside:.0f} %, all {whole:.0f} %", *others]
+    head = [f"{command} on {len(cores)} logical CPUs",
+            f"busy before: this core {own:.0f} %, its other thread {beside:.0f} %, all {whole:.0f} %, and others during it {others:.0f} %",
+            *said]
     (a.out / f"{name}.txt").write_text("".join(f"# {line}\n" for line in head) + "\n".join(frames) + "\n")
     print(name, "" if is_quiet else "while the computer was busy", flush=True)
+
+
+def apart(pace):
+    """How far the medians of the last round are from those of the one before, at most, and where. Only of the times that
+    are in the table."""
+    found, _ = table.runs(a.out)
+    shown = {(program, which) for _, programs, which, _ in table.ROWS for program in programs}
+    middle = lambda some: table.statistics.median(m for m, _ in some)
+    pairs = [(middle(some[-a.runs:]), middle(some[-2 * a.runs:-a.runs]), key) for key, some in found.items()]
+    return max((abs(new / old - 1) if abs(new - old) > 0.01 else 0, key[0], key[1])
+               for new, old, key in pairs if key[2] == pace and (key[0], key[3]) in shown)
 
 
 def about():
     """The computer and the versions."""
     cpu = re.search(r"model name\s*: (.*)", Path("/proc/cpuinfo").read_text())[1]
     governor = Path(f"/sys/devices/system/cpu/cpu{a.core}/cpufreq/scaling_governor")
-    commit = output("git", "rev-parse", "HEAD") + (", with changes" if output("git", "status", "--porcelain", "-uno") else "")
+    if a.brille:
+        brille = f"a finished program, SHA-256 {hashlib.sha256(a.brille.read_bytes()).hexdigest()}"
+    else:
+        changed = ", with changes" if output("git", "status", "--porcelain", "-uno") else ""
+        brille = f"{output('git', 'rev-parse', 'HEAD')}{changed}, {'not proved' if a.unproved else 'proved'}"
     return "\n".join([
-        f"CPU: {cpu}, logical CPU {a.core}, governor {governor.read_text().strip() if governor.exists() else 'unknown'}",
-        f"Linux {platform.release()}",
-        f"Brille {commit}, {'not proved' if a.unproved else 'proved'}",
+        f"CPU: {cpu}, logical CPUs {' and '.join(map(str, sorted(CORE)))}, governor {governor.read_text().strip() if governor.exists() else 'unknown'}",
+        f"Linux {platform.release()}, {time.strftime('%Y-%m-%d')}, load {os.getloadavg()[0]:.1f} before",
+        f"Brille {brille}",
         f"Rune {COMMITS['rune']}, {output('rustc', '--version', cwd=a.rune)}",
         f"GPUI {COMMITS['gpui']}, {output('rustc', '--version', cwd=a.gpui)}",
-        f"{a.runs} run{'s' * (a.runs != 1)} of {a.frames} frames, after {WARM} that don't count",
+        " ".join(f"{k}={v}" for k, v in RUST.items()),
+        f"Each run has {a.frames} frames. Those before don't count: 240, and a second",
     ]) + "\n"
 
 
@@ -138,11 +213,20 @@ programs = build()
 a.out = a.out.resolve()
 a.out.mkdir(parents=True)
 (a.out / "about.txt").write_text(about())
-for number in range(1, a.runs + 1):
-    turn = [(f"{name}-{change}-{pace}-{number}", programs[program], options, variables, sign)
-            for change in ("all", "one") for pace in ("fast", "120")
-            for name, program, options, variables, sign in cases(change, pace)]
-    for one in turn if number % 2 else reversed(turn):
-        run(*one)
+number = 0
+for turns in range(1, a.rounds + 1):
+    for _ in range(a.runs):
+        number += 1
+        turn = [(f"{name}-{change}-{pace}-{number}", programs[program], options, variables, sign)
+                for change in ("all", "one") for pace in ("fast", "120")
+                for name, program, options, variables, sign in cases(change, pace)]
+        for one in turn if number % 2 else reversed(turn):
+            run(*one)
+    if turns > 1:
+        for pace in ("120", "fast"):
+            most, name, change = apart(pace)
+            print(f"round {turns}, {pace}: medians within {100 * most:.1f}% of those of the round before, at most in {name}-{change}", flush=True)
+        if most <= APART:
+            break
 print((a.out / "about.txt").read_text())
 subprocess.run([sys.executable, BENCH / "table.py", a.out], check=True)
