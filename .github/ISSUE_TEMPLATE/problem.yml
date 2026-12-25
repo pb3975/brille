@@ -12,7 +12,7 @@ body:
     id: script
     attributes:
       label: A script that shows it, or what --tree prints
-      description: The best that you can give us, since it does the same on every computer. The README says how, under "Without a window".
+      description: The best that you can give us, since we can run it too. The README says how, under "Without a window".
       render: text
   - type: input
     id: desktop

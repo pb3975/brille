@@ -9,6 +9,6 @@ These come from outside, and can be made to do harm:
 
 A way for one of these to run code, to read or change a file that nobody chose, or to get an app's data out is what matters most. A picture or a paste that makes an app panic, hang or take all memory is a bug too. Open a normal issue for that.
 
-Rattle's prover checks all code here for memory safety, and [What is proved](README.md#what-is-proved) says what that covers. Rattle itself is a research preview that isn't security audited, and has known holes. If you find a hole in it all the same, something that we take on trust is wrong, most likely in Rattle. Then please tell [its makers](https://github.com/anthropics/rattle) as well. Programs from `tools/build.sh` aren't checked, so try it with one that Bazel made.
+Rattle's prover checks the library and its examples for memory safety, and [What is proved](README.md#what-is-proved) says what that covers. Rattle itself is a research preview that isn't security audited, and has known holes. If you find a hole in it all the same, something that we take on trust is wrong, most likely in Rattle. Then please tell [its makers](https://github.com/anthropics/rattle) as well. Programs from `tools/build.sh` aren't checked, so try it with one that Bazel made.
 
 X11 lets each program on a display read the keys and the windows of all others. That is how X11 works, and Brille can't change it.

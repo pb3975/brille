@@ -8,7 +8,7 @@ Reports help most now, above all of these three kinds:
 
 What is about one of the six apps, such as a file that came back changed, belongs to [brille-apps](https://github.com/pb3975/brille-apps/issues).
 
-For a bug in how something looks or acts, a `--script` that shows it is best, since it does the same on every computer. `--tree` prints what is in a window. [The README](README.md#without-a-window) has both.
+For a bug in how something looks or acts, a `--script` that shows it is best, since we can run it too. `--tree` prints what is in a window. [The README](README.md#without-a-window) has both.
 
 For code, read [AGENTS.md](AGENTS.md) first. It has the layout, the commands and the rules. A change is ready when `tools/test.sh`, `tools/window_test.py` and `tools/outside_test.sh` pass, and `tools/bazel.sh test //...` proves it. A repair needs a test that fails without it. Before you start on something large, open an issue and ask.
 
