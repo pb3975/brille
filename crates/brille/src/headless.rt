@@ -1,6 +1,7 @@
 //! Runs an app with no window, on a clock of its own: it saves pictures, prints the tree, and follows a script.
 //!
-//! The same script gives the same pixels each time, on any machine.
+//! The same script gives the same pixels each time, on any machine, unless the app reads something that changes, such as
+//! the load of the computer, or the script waits for a thread with `wake`.
 
 use super::app::{App, Timers};
 use super::input::{Button, Key, KeyPress, Mods, Tx};
@@ -28,7 +29,8 @@ pub struct Options {
 
 const USAGE: &str = "options:
   --snap FILE       save a picture as PNG, once everything that moves has arrived
-  --tree            print every element: its role, its text, its key and its place
+  --tree            print what is in the window: the role, text, key and place of each element, without those that
+                    are only there for the layout or as decoration
   --script FILE     follow a script, with one step a line; - reads it from standard input
   --scene NAME      start in this scene
   --scenes          list the scenes
@@ -57,7 +59,7 @@ steps of a script:
   wait SECONDS      let time pass; settle waits until nothing moves
   wake SECONDS      wait until another thread wakes the app, for at most this much real time
   snap FILE         save a picture as things are now; settle first if something moves
-  tree              print every element
+  tree              print what --tree does
   expect TEXT       fail unless some element shows exactly this
   includes TEXT     the same if it shows more than this
   absent TEXT       fail if one does
