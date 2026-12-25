@@ -1,0 +1,2 @@
+examples/gallery the library's components
+examples/counter the app at the top of its README

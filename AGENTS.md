@@ -28,8 +28,8 @@ Only `crates/kernel` has contracts. The rest is in the Rust dialect, for which t
 | `tools/test.sh [FOLDER]` | Runs the tests of one crate or of all, with no proofs |
 | `tools/window_test.py` | Drives `build/dev/gallery` in a private X11 display, and compares each pixel with a run without a window. Build that first |
 | `tools/outside_test.sh` | Does what the README says about an app of your own, word for word, with the last commit. With `--proofs`, it proves that app too |
-| `tools/bazel.sh test //...` | Proves everything and runs the tests. `//crates/kit/...` is one crate and what is below it |
-| `tools/package.sh` | Proves and packs the programs of a release, the gallery and the counter |
+| `tools/bazel.sh test //...` | Proves all of this repository and runs the tests. `//crates/kit/...` is one crate and what is below it |
+| `tools/package.sh` | Proves and packs the programs of a release, which are in `tools/packed.txt` |
 | `tools/library.sh` | Builds Rattle's library from its source, if you have made the compiler yourself |
 | `tools/pack-rattle.sh` | Makes the files that `tools/get-rattle.sh` gets, once for each version of Rattle |
 
