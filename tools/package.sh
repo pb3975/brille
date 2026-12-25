@@ -27,20 +27,23 @@ done < tools/packed.txt
 work=$(mktemp -d)
 trap 'rm -rf "$work"' EXIT
 to=$work/$name
-mkdir -p "$out" "$to/licenses/rattle/library"
+mkdir -p "$out" "$to/licenses/rattle"
 for crate in "${crates[@]}"; do cp -L "bazel-bin/$crate/$(crate_name "$crate")" "$to/brille-$(crate_name "$crate")"; done
 cp LICENSE NOTICE "$to/"
 cp fonts/OFL-*.txt "$to/licenses/"
 rattle=$toolchain/rattle-src
 cp "$rattle/rattle/LICENSE" "$to/licenses/rattle/"
-# Rattle has two of these. The second names the projects that parts of its library are from.
+# Rattle has two of these. The second names the projects that parts of its library are from or follow, and for each a
+# folder with its licenses, which is in third_party or in a crate of the library.
 cp "$rattle/NOTICE" "$to/licenses/rattle/NOTICE"
 cp "$rattle/rattle/NOTICE" "$to/licenses/rattle/NOTICE-third-parties"
-(cd "$rattle/rattle/library" && find . -path '*third_party*' -type f ! -name '*.rt' \
+(cd "$rattle/rattle" && find third_party library -path '*third_party*' -type f ! -name '*.rt' \
   \( -iname 'LICEN[CS]E*' -o -iname 'COPYING*' -o -iname 'COPYRIGHT*' -o -iname 'NOTICE*' -o -iname 'UNLICENSE*' \) \
-  -exec cp --parents -t "$to/licenses/rattle/library" {} +)
+  -exec cp --parents -t "$to/licenses/rattle" {} +)
 
-first=$(crate_name "${crates[0]}")
+first=$(crate_name "${crates[0]}") copies=
+# Brille's own programs open no files.
+[ -z "$brille" ] || copies=" Keep a copy of the files that you open with them."
 cat > "$to/README.txt" <<END
 $repository $version
 
@@ -49,8 +52,9 @@ https://github.com/pb3975/$repository, at commit $(git rev-parse HEAD)
 
 $programs
 Each is one file that needs nothing else and installs nothing. Start one with ./brille-$first, for example, or see
-what else it does with ./brille-$first --help. This is an alpha that few people have used, so keep a copy of what you
-open with one of them.
+what else it does with ./brille-$first --help.
+
+This is an alpha, which has only run in test sessions without a screen so far.$copies
 
 They need x86-64 Linux with an X11 display, which XWayland is too, and a processor with AVX2. Intel's Core processors
 have it since 2013, and all of AMD's Ryzen do. On one that lacks it they can't say so, and end with "Illegal
@@ -58,11 +62,13 @@ instruction". This prints 0 there:
 
   grep -cw avx2 /proc/cpuinfo
 
+A panic ends with those words too, but says before that what happened.
+
 Rattle's prover checked each of these programs, down to its machine code, for memory safety. Rattle is a research
 preview with known holes. The README of the repository says what the proofs mean, and what they don't.
 
 LICENSE and NOTICE are those of the programs and of Brille, which is in each of them. The folder licenses has those of
-the fonts, of Rattle, and of the projects that parts of Rattle's library are from.
+the fonts, of Rattle, and of the projects that parts of Rattle's library are from or follow.
 END
 
 rm -f "$out/$name.tar.gz"

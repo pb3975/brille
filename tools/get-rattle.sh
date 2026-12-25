@@ -6,7 +6,7 @@
 # again, and Bazelisk, which gets the right Bazel. .toolchain/bazelrc has Bazel take those results. With
 # --define checked=off it checks these proofs too.
 #
-# Rattle has no official builds. tools/pack-rattle.sh made these two files from its source, and README.md says how to
+# Rattle has no official builds. tools/pack-rattle.sh made these two files from its source, and AGENTS.md says how to
 # do that yourself. A file with a single other byte is refused.
 #
 # An app that has Brille as a submodule calls brille/tools/get-rattle.sh, and all of it goes into brille/.toolchain.

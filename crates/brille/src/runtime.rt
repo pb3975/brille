@@ -1096,8 +1096,8 @@ impl<S> Runtime<S> {
     // ---- The keyboard
 
     /// A key goes to the field that has the focus, then to each `on_key` from the focus up to the root, and then
-    /// does what it usually does: Tab moves the focus, Space and Enter press, Escape dismisses, and Ctrl+Shift+V and
-    /// Shift+Insert paste.
+    /// does what it usually does: Tab moves the focus, Space and Enter press, Escape dismisses, the Menu key and Shift+F10
+    /// open a menu, and Ctrl+Shift+V and Shift+Insert paste.
     pub fn key(&mut self, press: KeyPress) {
         self.settle();
         self.hold(press.key);
@@ -1229,6 +1229,17 @@ impl<S> Runtime<S> {
         all.map(place).filter(|p| *p >= place(ground)).max().map(|p| p.1)
     }
 
+    /// Runs the `on_menu` of what has the focus or is around it. The place is the middle of that, or the nearest that shows.
+    fn open_menu(&mut self) {
+        let from = self.core.focused().unwrap_or(self.core.ground());
+        if let (Some(run), Some(shown)) = (self.nearest(from, |h| h.menu.clone()), self.core.shown[from]) {
+            let (middle, clip) = (shown.rect.center(), shown.clip);
+            self.core.shows_focus = true;
+            run(&mut self.state, middle.x.max(clip.x).min(clip.right()), middle.y.max(clip.y).min(clip.bottom()));
+            self.is_stale = true;
+        }
+    }
+
     fn usual_key(&mut self, press: KeyPress) {
         // An `on_key` that passed the key on may still have changed the state.
         self.settle();
@@ -1238,6 +1249,8 @@ impl<S> Runtime<S> {
             // With Shift, that is. Alone, it never comes here.
             Key::Char('v') if press.mods.ctrl => self.pastes = true,
             Key::Insert if press.mods == Mods::SHIFT => self.pastes = true,
+            Key::Menu => self.open_menu(),
+            Key::F(10) if press.mods == Mods::SHIFT => self.open_menu(),
             Key::Enter | Key::Char(' ') => {
                 if let Some(i) = self.core.focused() {
                     self.core.shows_focus = true;

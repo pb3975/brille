@@ -1,8 +1,8 @@
 #!/bin/bash
-# outside_test.sh [--proofs]: makes an app in an empty folder, as "Your own app" in README.md says, and builds and tests
-# it there.
+# outside_test.sh [--proofs]: makes an app in an empty folder, as "Your own app" in docs/guide.md says, and builds and
+# tests it there.
 #
-# The files and the commands are the README's, word for word. Only Brille comes from the last commit here and not from
+# The files and the commands are the guide's, word for word. Only Brille comes from the last commit here and not from
 # GitHub, Rattle from this .toolchain, and the app prints what its window would show. With --proofs, Bazel proves it too,
 # which takes some minutes, since nothing from before counts in a new folder.
 set -euo pipefail
@@ -12,11 +12,14 @@ cd "${brille:-.}"
 home=$PWD shows='button "Add one"'
 git diff --quiet HEAD || echo "This tests the last commit, without what you changed since."
 
-# The block in README.md below the first line with these words.
-block() { awk -v words="$1" '!found { found = index($0, words); next } /^```/ { if (++fences == 2) exit; next } fences' "$home/README.md"; }
+# block WORDS [FILE]: the block in the guide, or in this file, below the first line with these words.
+block() {
+  awk -v words="$1" '!found { found = index($0, words); next } /^```/ { if (++fences == 2) exit; next } fences' \
+    "$home/${2:-docs/guide.md}"
+}
 
 cmp <(block '`BUILD.bazel` names') examples/counter/BUILD.bazel
-cmp <(block '## An app') <(sed '/^#\[cfg(test)\]/,$d' examples/counter/src/main.rt | sed '$d')
+cmp <(block '## An app' README.md) <(sed '/^#\[cfg(test)\]/,$d' examples/counter/src/main.rt | sed '$d')
 
 work=$(mktemp -d) proving=
 clean_up() {
@@ -33,7 +36,7 @@ eval "$(block 'In a new folder')"
 ln -s "$toolchain" brille/.toolchain
 for file in BUILD.bazel MODULE.bazel .bazelignore .gitignore; do
   block "\`$file\` " > $file
-  [ -s $file ] || stop "README.md has no $file"
+  [ -s $file ] || stop "docs/guide.md has no $file"
 done
 
 # No window opens with --tree.
@@ -65,4 +68,4 @@ refuses 's/"counter"/"brille_kit"/' 'are both crates named brille_kit'
 refuses 's/"counter"/"twin"/; s/kit:brille_kit/kit/' 'needs "@brille//crates/kit", but the crate there is "@brille//crates/kit:brille_kit"'
 refuses 's/"counter"/"twin"/; s/kit:/kitt:/' 'twin/BUILD.bazel needs "@brille//crates/kitt:brille_kit", but there is no'
 refuses 's/"counter"/"twin"/; s|//shared|//:counter|' 'needs "//:counter", but that is a rattle_binary'
-echo "What README.md says works."
+echo "What docs/guide.md says works."

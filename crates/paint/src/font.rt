@@ -1,7 +1,8 @@
 //! Reads TrueType fonts: which glyph a character has, how wide it is, and its outline.
 //!
-//! A font file is input that may be damaged. Every read outside it gives 0, so the worst that a bad font can do is
-//! to look wrong. There is no hinting and no OpenType layout, only the `kern` table's pairs.
+//! A font file is input that may be damaged. Every read outside it gives 0, and what a glyph is made of has a bound, so
+//! a bad font can look wrong or be slow, but it can't stop the program. There is no hinting and no OpenType layout, only
+//! the `kern` table's pairs.
 
 use super::faces;
 use super::geometry::Point;
@@ -78,8 +79,12 @@ impl Transform {
 
 const DEEPEST: u32 = 5;
 
-/// The most points in one glyph, so that a bad count can't ask for much memory.
-const MOST_POINTS: usize = 20_000;
+/// How much one glyph may still have, with all the glyphs that it is made of, which can be made of others in turn. One that
+/// has more stays empty.
+struct Rest {
+    points: usize,
+    parts: usize,
+}
 
 fn byte(data: &[u8], at: usize) -> u8 {
     match data.get(at) {
@@ -326,7 +331,7 @@ impl Face {
 
         let mut raster = Raster::new(width as usize, height as usize);
         let place = Transform { xx: scale, xy: 0.0, yx: 0.0, yy: -scale, dx: shift - left, dy: -top };
-        self.trace(at, place, 0, &mut raster);
+        self.trace(at, place, 0, &mut Rest { points: 20_000, parts: 256 }, &mut raster)?;
         Some(Bitmap {
             left: left as i32,
             top: top as i32,
@@ -336,20 +341,23 @@ impl Face {
         })
     }
 
-    fn trace(&self, at: usize, place: Transform, depth: u32, raster: &mut Raster) {
+    /// Gives `None` if the glyph has too much.
+    fn trace(&self, at: usize, place: Transform, depth: u32, rest: &mut Rest, raster: &mut Raster) -> Option<()> {
         let contours = signed(&self.data, at);
         if contours >= 0 {
-            self.trace_simple(at + 10, contours as usize, place, raster);
+            self.trace_simple(at + 10, contours as usize, place, rest, raster)
         } else if depth < DEEPEST {
-            self.trace_composite(at + 10, place, depth, raster);
+            self.trace_composite(at + 10, place, depth, rest, raster)
+        } else {
+            Some(())
         }
     }
 
-    fn trace_composite(&self, start: usize, place: Transform, depth: u32, raster: &mut Raster) {
+    fn trace_composite(&self, start: usize, place: Transform, depth: u32, rest: &mut Rest, raster: &mut Raster) -> Option<()> {
         let data = &self.data;
         let mut at = start;
-        // A bound on the parts, since a bad font may never say that it is done.
-        for _ in 0..64 {
+        loop {
+            rest.parts = rest.parts.checked_sub(1)?;
             let flags = unsigned(data, at);
             let glyph = unsigned(data, at + 2) as u16;
             at += 4;
@@ -376,23 +384,21 @@ impl Face {
                 at += 8;
             }
             if let Some(part) = self.outline(glyph) {
-                self.trace(part, place.after(inner), depth + 1, raster);
+                self.trace(part, place.after(inner), depth + 1, rest, raster)?;
             }
             if flags & 0x20 == 0 {
-                return;
+                return Some(());
             }
         }
     }
 
-    fn trace_simple(&self, start: usize, contours: usize, place: Transform, raster: &mut Raster) {
+    fn trace_simple(&self, start: usize, contours: usize, place: Transform, rest: &mut Rest, raster: &mut Raster) -> Option<()> {
         let data = &self.data;
         if contours == 0 {
-            return;
+            return Some(());
         }
         let count = unsigned(data, start + contours * 2 - 2) as usize + 1;
-        if count > MOST_POINTS {
-            return;
-        }
+        rest.points = rest.points.checked_sub(count)?;
         let mut at = start + contours * 2 + 2 + unsigned(data, start + contours * 2) as usize;
 
         let mut flags: Vec<u8> = Vec::with_capacity(count);
@@ -418,7 +424,7 @@ impl Face {
         for contour in 0..contours {
             let last = unsigned(data, start + contour * 2) as usize;
             if last >= count || last < first {
-                return;
+                break;
             }
             let mut points = Vec::with_capacity(last - first + 1);
             for i in first..last + 1 {
@@ -427,6 +433,7 @@ impl Face {
             trace_contour(&points, raster);
             first = last + 1;
         }
+        Some(())
     }
 }
 
@@ -572,6 +579,71 @@ mod tests {
         let dash = face.draw(face.glyph('—'), 64.0, 0.0).unwrap();
         let most = dash.coverage.iter().fold(0, |a: u8, b| a.max(*b));
         assert_eq!(most, 255);
+    }
+
+    /// A font with these outlines and nothing else. One table does for all that have only a few numbers.
+    fn font_of(outlines: &[Vec<u8>]) -> Face {
+        let mut numbers = vec![0; 54];
+        // How many glyphs there are, the units of a letter's height, and that `loca` has long numbers.
+        numbers[5] = outlines.len() as u8;
+        numbers[18] = 4;
+        numbers[51] = 1;
+        let mut loca = vec![0; 4];
+        let mut glyf = Vec::new();
+        for outline in outlines {
+            glyf.extend_from_slice(outline);
+            loca.extend_from_slice(&(glyf.len() as u32).to_be_bytes());
+        }
+        let tables = [(b"head", 0), (b"hhea", 0), (b"maxp", 0), (b"hmtx", 0), (b"cmap", 0), (b"loca", 1), (b"glyf", 2)];
+        let contents = [numbers, loca, glyf];
+        let mut data = vec![0, 1, 0, 0, 0, tables.len() as u8, 0, 0, 0, 0, 0, 0];
+        for (tag, i) in tables {
+            let start = 12 + tables.len() * 16 + contents[..i].iter().map(|table| table.len()).sum::<usize>();
+            data.extend_from_slice(tag);
+            for number in [0, start, contents[i].len()] {
+                data.extend_from_slice(&(number as u32).to_be_bytes());
+            }
+        }
+        contents.iter().for_each(|table| data.extend_from_slice(table));
+        Face::parse(data).unwrap()
+    }
+
+    /// Five glyphs, each of which is made of the next one several times, and then an outline with this many points.
+    fn nested(parts: usize, points: usize) -> Face {
+        let bounds = [0, 0, 0, 0, 4, 0, 4, 0];
+        let mut outlines = Vec::new();
+        for next in 1..6 {
+            let mut outline = vec![0xff, 0xff];
+            outline.extend_from_slice(&bounds);
+            for part in 1..parts + 1 {
+                outline.extend_from_slice(&[0, if part < parts { 0x20 } else { 0 }, 0, next, 0, 0]);
+            }
+            outlines.push(outline);
+        }
+        // All points are on the outline, and the first three make a triangle: (0, 0), (1024, 0) and (0, 1024).
+        let mut outline = vec![0, 1];
+        outline.extend_from_slice(&bounds);
+        outline.extend_from_slice(&((points - 1) as u16).to_be_bytes());
+        outline.extend_from_slice(&[0, 0, 0x31, 0x21, 1]);
+        outline.resize(outline.len() + points - 3, 0x31);
+        outline.extend_from_slice(&[4, 0, 0xfc, 0, 4, 0]);
+        outlines.push(outline);
+        font_of(&outlines)
+    }
+
+    #[test]
+    fn a_glyph_can_be_made_of_others() {
+        let glyph = nested(2, 3).draw(0, 20.0, 0.0).unwrap();
+        let covered: f32 = glyph.coverage.iter().map(|c| *c as f32 / 255.0).sum();
+        assert!(covered > 200.0 && covered < 230.0, "{covered}");
+    }
+
+    /// Without a bound on all of it together, the first of these has a billion outlines, and draws for days.
+    #[test]
+    fn a_glyph_that_is_made_of_too_much_is_empty() {
+        for (parts, points) in [(64, 20_000), (64, 3), (2, 1_000), (1, 20_001)] {
+            assert!(nested(parts, points).draw(0, 20.0, 0.0).is_none(), "{parts} {points}");
+        }
     }
 
     /// Damage must not stop the program, whatever it does to the glyphs.

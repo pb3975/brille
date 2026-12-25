@@ -162,6 +162,7 @@ fn to_key(symbol: u32) -> Option<Key> {
         0xff56 | 0xff9b => Key::PageDown,
         0xff57 | 0xff9c => Key::End,
         0xff63 | 0xff9e => Key::Insert,
+        0xff67 => Key::Menu,
         0xffbe..=0xffc9 => Key::F((symbol - 0xffbe + 1) as u8),
         0xffe1 => Key::LeftShift,
         0xffe2 => Key::RightShift,
@@ -248,11 +249,12 @@ mod tests {
     use super::*;
 
     fn keyboard() -> Keyboard {
-        // `a`, Tab, the keypad's 4, and `e` with the euro on its third level.
+        // `a`, Tab, the keypad's 4, `e` with the euro on its third level, and the key for menus.
         let mut symbols = vec![0x61, 0x41, 0, 0, 0, 0];
         symbols.extend_from_slice(&[0xff09, LEFT_TAB, 0, 0, 0, 0]);
         symbols.extend_from_slice(&[0xff96, 0xffb4, 0, 0, 0, 0]);
         symbols.extend_from_slice(&[0x65, 0x45, 0, 0, 0x20ac, 0]);
+        symbols.extend_from_slice(&[0xff67, 0, 0, 0, 0, 0]);
         Keyboard { first: 8, per_key: 6, symbols, accent: None }
     }
 
@@ -282,6 +284,11 @@ mod tests {
     #[test]
     fn tab_goes_back_with_shift() {
         assert_eq!(keyboard().read(9, SHIFT), Some(KeyPress { key: Key::Tab, mods: Mods::SHIFT }));
+    }
+
+    #[test]
+    fn the_key_for_menus() {
+        assert_eq!(keyboard().read(12, 0), Some(KeyPress { key: Key::Menu, mods: Mods::NONE }));
     }
 
     #[test]

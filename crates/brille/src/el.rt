@@ -648,7 +648,9 @@ impl<S> El<S> {
         self
     }
 
-    /// Runs on a click with the right button, with its place in the window, which is where to show a menu.
+    /// Runs on a click with the right button, with its place in the window, which is where to show a menu. If it or
+    /// something in it has the focus, it also runs on the Menu key and on Shift+F10, with the middle of what has it. For the
+    /// root it runs on these if nothing has the focus, too.
     pub fn on_menu<F: Fn(&mut S, f32, f32) + 'static>(mut self, run: F) -> Self {
         self.on.menu = Some(Rc::new(run));
         self

@@ -17,6 +17,8 @@ pub enum Key {
     PageUp,
     PageDown,
     Insert,
+    /// The one with a menu on it, which does what a click with the right button does.
+    Menu,
     /// F1 to F12.
     F(u8),
     /// These two by themselves, for games. Otherwise see `Mods`.
@@ -42,6 +44,7 @@ impl Key {
             "PageUp" => Key::PageUp,
             "PageDown" => Key::PageDown,
             "Insert" => Key::Insert,
+            "Menu" => Key::Menu,
             "LeftShift" => Key::LeftShift,
             "RightShift" => Key::RightShift,
             "Space" => Key::Char(' '),
