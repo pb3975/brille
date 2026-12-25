@@ -3,10 +3,11 @@
 
     bench/measure.py OUT --rune FOLDER --gpui FOLDER
 
-The folders are checkouts of the two with the patches from here. It builds all three for the same instructions of the
-CPU, then runs every case three times, in turns and each in a process of its own, and writes the time of every frame into
-OUT. It goes on until the medians of three runs are within 3% of those of the three before. Those of 120 frames a second
-don't have to be, since the clock of the CPU differs from run to run then. bench/table.py makes the table from all runs.
+The folders are checkouts of the two with the patches from here. It builds all three for the same instructions of the CPU
+and as fast as they get, then runs every case three times, in turns and each in a process of its own, and writes the time of every frame into
+OUT. It goes on until the medians of three runs are within 3% or 0.01 ms of those of the three before. Those of 120 frames
+a second don't have to be, since the clock of the CPU differs from run to run then. bench/table.py makes the table from
+all runs.
 
 The computer has to be quiet: one other busy core makes the painters a quarter slower. Before each run it waits until
 it is, for a minute at most. A run in which other programs were busy is done again, up to four times, and each file says
@@ -28,9 +29,10 @@ import table
 BENCH = Path(__file__).resolve().parent
 BRILLE = BENCH.parent
 COMMITS = {"rune": "6b12813ddc7f6b9ff3ba2060353fcb46e2cd7e8e", "gpui": "3a887c8b1ecff68d0783a5383626f877ffda44fb"}
-WARM = 240  # Frames before those that count. Each program leaves out as many.
-# Rattle always builds for x86-64-v3, which has AVX2. Rust builds for any x86-64 unless it is told otherwise.
-RUST = {"RUSTFLAGS": "-C target-cpu=x86-64-v3"}
+# Rattle always builds for x86-64-v3, which has AVX2. Rust builds for any x86-64 unless it is told otherwise. The profiles
+# that Rune and GPUI have for measuring link in less than the fastest way.
+RUST = {"RUSTFLAGS": "-C target-cpu=x86-64-v3", "CARGO_PROFILE_PERF_LTO": "fat", "CARGO_PROFILE_PERF_CODEGEN_UNITS": "1",
+        "CARGO_PROFILE_BENCH_LTO": "fat"}
 APART = 0.03  # How far the medians of two rounds may be apart.
 OTHERS = 2  # How busy other programs may be, in percent of the whole computer.
 
@@ -97,6 +99,7 @@ def cases(change, pace):
         found += [
             ("brille-full", "brille", [], {**frames, **full}, "Brille 6656000 " + painted),
             ("rune-cpu-full", "rune", ["cpu"], {**frames, **full}, "Rune painted 100.0%"),
+            ("rune-cpu-12-full", "rune", ["cpu"], {**frames, **full}, "Rune painted 100.0%"),
         ]
     if (change, pace) == ("one", "fast"):
         found += [
@@ -164,8 +167,9 @@ def apart(pace):
     found, _ = table.runs(a.out)
     shown = {(program, which) for _, programs, which, _ in table.ROWS for program in programs}
     middle = lambda some: table.statistics.median(m for m, _ in some)
-    return max((abs(middle(some[-a.runs:]) / middle(some[-2 * a.runs:-a.runs]) - 1), key[0], key[1])
-               for key, some in found.items() if key[2] == pace and (key[0], key[3]) in shown)
+    pairs = [(middle(some[-a.runs:]), middle(some[-2 * a.runs:-a.runs]), key) for key, some in found.items()]
+    return max((abs(new / old - 1) if abs(new - old) > 0.01 else 0, key[0], key[1])
+               for new, old, key in pairs if key[2] == pace and (key[0], key[3]) in shown)
 
 
 def about():
@@ -179,8 +183,8 @@ def about():
         f"Brille {commit}, {'not proved' if a.unproved else 'proved'}",
         f"Rune {COMMITS['rune']}, {output('rustc', '--version', cwd=a.rune)}",
         f"GPUI {COMMITS['gpui']}, {output('rustc', '--version', cwd=a.gpui)}",
-        f"RUSTFLAGS={RUST['RUSTFLAGS']}",
-        f"Each run has {a.frames} frames, after {WARM} that don't count",
+        " ".join(f"{k}={v}" for k, v in RUST.items()),
+        f"Each run has {a.frames} frames. Those before don't count: 240, and a second",
     ]) + "\n"
 
 

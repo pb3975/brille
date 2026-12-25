@@ -105,10 +105,10 @@ index 00000000..c1dda5bb
 +workspace = true
 diff --git a/examples/cards/src/main.rs b/examples/cards/src/main.rs
 new file mode 100644
-index 00000000..92b64512
+index 00000000..45a34c04
 --- /dev/null
 +++ b/examples/cards/src/main.rs
-@@ -0,0 +1,162 @@
+@@ -0,0 +1,170 @@
 +//! 48 cards, the scene of `perf-bench`'s `static_repaint`. `cards` counts in every badge each frame, and with
 +//! CARDS=one only in the first. KEEP=1 has each card in a `memo`, so that only those with another badge are built again.
 +//! `cards list` times what comes before the pixels: the view, the layout and the draw list. `cards cpu` also paints them
@@ -169,6 +169,9 @@ index 00000000..92b64512
 +    tx.instant();
 +}
 +
++/// Whether frame i is the first that counts: after 240 and a full second, since the CPU's clock takes 0.2 s to go up.
++fn is_warm(epoch: Instant, i: usize) -> bool { i >= 240 && epoch.elapsed() >= Duration::from_secs(1) }
++
 +fn pause(epoch: Instant, i: usize) {
 +    std::thread::sleep((epoch + Duration::from_secs_f64(i as f64 / 120.)).saturating_duration_since(Instant::now()));
 +}
@@ -190,8 +193,11 @@ index 00000000..92b64512
 +    let mut pixels = vec![0u8; if paints { (w * h * 4) as usize } else { 0 }];
 +    let (mut times, mut dirty, mut tiles) = (Vec::with_capacity(n), 0, 0);
 +    let epoch = Instant::now();
-+    for i in 0..240 + n {
++    let mut warm = usize::MAX;
++    for i in 0.. {
++        if times.len() == n { break; }
 +        if paced { pause(epoch, i); }
++        if warm == usize::MAX && is_warm(epoch, i) { warm = i; }
 +        let start = Instant::now();
 +        rt.update(next);
 +        rt.frame(1.0 / 120.0);
@@ -205,12 +211,12 @@ index 00000000..92b64512
 +                .fade_stops(rt.fade_stops())
 +                .font_smoothing(rt.font_smoothing());
 +            let painted = painter.paint(&scene, &mut Target::new(&mut pixels, w, h)).unwrap();
-+            if i >= 240 { (dirty, tiles) = (dirty + painted.dirty_tiles, tiles + painted.tiles); }
++            if i >= warm { (dirty, tiles) = (dirty + painted.dirty_tiles, tiles + painted.tiles); }
 +        }
 +        let done = if paints { start.elapsed() } else { Duration::ZERO };
 +        // The frame has made its whole draw list by itself.
 +        assert_eq!(rt.instances().len(), 4359);
-+        if i >= 240 { times.push((start.duration_since(epoch), list, done)); }
++        if i >= warm { times.push((start.duration_since(epoch), list, done)); }
 +    }
 +    eprintln!("Rune {} instances, {} glyphs", rt.instances().len(), rt.stats.glyphs);
 +    if paints { eprintln!("Rune painted {:.1}% of {w}x{h} with {threads} threads", 100. * dirty as f64 / tiles as f64); }
@@ -236,11 +242,13 @@ index 00000000..92b64512
 +        eprintln!("Rune adapter {info:?}, whole_frames_reason={:?}", runner.gpu().whole_frames_reason);
 +        assert_eq!(format!("{:?}", info.backend), "Vulkan");
 +        assert_eq!(format!("{:?}", info.device_type), "DiscreteGpu");
-+        let warm = 240;
++        let mut warm = usize::MAX;
 +        let mut samples = Vec::with_capacity(n);
 +        let epoch = Instant::now();
-+        for i in 0..warm+n {
++        for i in 0.. {
++            if samples.len() == n { break; }
 +            if paced { pause(epoch, i); }
++            if warm == usize::MAX && is_warm(epoch, i) { warm = i; }
 +            let start = Instant::now();
 +            runner.update(next);
 +            let timing = runner.step_frame().unwrap();

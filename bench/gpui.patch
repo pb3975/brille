@@ -1,8 +1,8 @@
 diff --git a/crates/gpui/src/app/bench_context.rs b/crates/gpui/src/app/bench_context.rs
-index 1bcbbff..429a8f7 100644
+index 1bcbbff..aeb9cb9 100644
 --- a/crates/gpui/src/app/bench_context.rs
 +++ b/crates/gpui/src/app/bench_context.rs
-@@ -901,7 +901,64 @@ impl<'a, 'measurement> BenchAppContext<'a, 'measurement> {
+@@ -901,7 +901,67 @@ impl<'a, 'measurement> BenchAppContext<'a, 'measurement> {
          });
      }
  
@@ -17,7 +17,8 @@ index 1bcbbff..429a8f7 100644
      fn bench_frames(&mut self, method: &str, mut step: impl FnMut()) {
 +        if let Ok(n) = std::env::var("CARD_FRAMES") {
 +            let n: usize = n.parse().unwrap();
-+            let warm = 240;
++            // The first frame that counts: after 240 and a full second, since the CPU's clock takes 0.2 s to go up.
++            let mut warm = usize::MAX;
 +            let gpu = std::env::var_os("NO_GPU").is_none();
 +            let paced = std::env::var_os("PACED").is_some();
 +            let mut samples = Vec::with_capacity(n);
@@ -26,11 +27,13 @@ index 1bcbbff..429a8f7 100644
 +            self.take_gpu_stats();
 +            let epoch = Instant::now();
 +            bencher.iter(|| {
-+                for i in 0..warm+n {
++                for i in 0.. {
++                    if samples.len() == n { break; }
 +                    if paced {
 +                        let deadline = epoch + Duration::from_secs_f64(i as f64/120.);
 +                        std::thread::sleep(deadline.saturating_duration_since(Instant::now()));
 +                    }
++                    if warm == usize::MAX && i >= 240 && epoch.elapsed() >= Duration::from_secs(1) { warm = i; }
 +                    self.dispatcher.run_ready_main_tasks_with(|| true, || {
 +                        self.dispatch_pending_frames(|| true);
 +                    });

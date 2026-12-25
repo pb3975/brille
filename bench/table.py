@@ -16,14 +16,16 @@ from pathlib import Path
 PREPARED, DONE = "prepared", "done"
 ALL, ONE = ("all", "every badge changes"), ("one", "one badge changes")
 KEPT = ("one", "one badge changes, and the app keeps the other cards")
+WHOLE = ("all", "every pixel drawn again")
 # The rows: what they say, the programs in each column, which time, and what changes.
 ROWS = [
     ("Prepared on one core", ("brille-list", "rune-list", "gpui-list"), PREPARED, (ALL, ONE)),
     ("Prepared on one core", (None, "rune-list-keep", "gpui-list-keep"), PREPARED, [KEPT]),
     ("Painted on one core", ("brille", "rune-cpu", None), DONE, (ALL, ONE)),
     ("Painted on one core", (None, "rune-cpu-keep", None), DONE, [KEPT]),
-    ("Painted on one core", ("brille-full", "rune-cpu-full", None), DONE, [("all", "every pixel drawn again")]),
+    ("Painted on one core", ("brille-full", "rune-cpu-full", None), DONE, [WHOLE]),
     ("Painted with up to 12 threads", (None, "rune-cpu-12", None), DONE, (ALL, ONE)),
+    ("Painted with up to 12 threads", (None, "rune-cpu-12-full", None), DONE, [WHOLE]),
     ("On the graphics card", (None, "rune-gpu", "gpui-gpu"), DONE, (ALL, ONE)),
 ]
 PACES = {"fast": "One frame right after the other", "120": "120 frames a second"}
