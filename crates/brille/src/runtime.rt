@@ -1045,7 +1045,7 @@ impl<S> Runtime<S> {
         // The older keys to copy and to cut.
         match press.key {
             Key::Insert if press.mods == Mods::CTRL => press.key = Key::Char('c'),
-            Key::Delete if press.mods == Mods::SHIFT && from != to => press = KeyPress { key: Key::Char('x'), mods: Mods::CTRL },
+            Key::Delete if press.mods == Mods::SHIFT && from != to && !is_secret => press = KeyPress { key: Key::Char('x'), mods: Mods::CTRL },
             _ => {}
         }
         let mods = press.mods;

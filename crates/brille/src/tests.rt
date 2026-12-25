@@ -1276,6 +1276,14 @@ fn a_field_copies_cuts_and_pastes_with_insert_and_delete() {
     press(&mut r, Key::Home, Mods::NONE);
     press(&mut r, Key::Delete, Mods::SHIFT);
     assert_eq!((r.take_copied(), r.state.text()), (None, "b"));
+    // A password never gets to the clipboard, but it can be deleted.
+    let mut r = show(TextEdit::new("secret"), |edit: &TextEdit, _| text_input(edit).secret().key("name").on_edit(|edit: &mut TextEdit| edit));
+    r.click("name");
+    press(&mut r, Key::Char('a'), Mods::CTRL);
+    press(&mut r, Key::Char('x'), Mods::CTRL);
+    assert_eq!((r.take_copied(), r.state.text()), (None, "secret"));
+    press(&mut r, Key::Delete, Mods::SHIFT);
+    assert_eq!((r.take_copied(), r.state.text()), (None, ""));
 }
 
 #[test]
