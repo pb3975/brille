@@ -60,7 +60,7 @@ Give a `key` to every element that a test, a script or a person's focus has to f
 - `on_dismiss_tx` is for a list that gives the focus back when it closes. In the handler that opens it, leave the focus alone: `tx.focus` is stronger than `.autofocus()`.
 - Ctrl+C with nothing selected isn't used by a field, so the root's `on_key` can copy what the window is about.
 - Fields also know Ctrl+Insert, Shift+Delete and Shift+Insert, to copy, cut and paste. An app whose canvas copies has to take the first two itself. Shift+Insert gives it the text by `on_paste`, as Ctrl+V does.
-- A right click gives its place to `.on_menu`. Keep that place in the state, and show the kit's `context_menu` there.
+- A right click gives its place to `.on_menu`, and so do the Menu key and Shift+F10 for what has the focus. Keep that place in the state, and show the kit's `context_menu` there.
 - `.scroll_to_end()` is for a log or a chat: it stays at the end as more comes, unless a person has scrolled away.
 - An app can have fonts of its own: `fonts/build.py` makes a `faces.rt` from `.ttf` files, `Fonts::add` takes each face and gives its number for `Font::new`, and `App::fonts` hands them to the window. [Tally's type_.rt](https://github.com/pb3975/brille-apps/blob/main/tally/src/type_.rt) is all of that in a few lines.
 - The fonts have the letters of most languages of Europe, Greek and Cyrillic ones too, and a few signs. `Fonts::has` says whether a character is there, and a test can check a whole window with it, as [Adder's](https://github.com/pb3975/brille-apps/blob/main/adder/src/tests.rt) does.
