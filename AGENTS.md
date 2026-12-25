@@ -21,27 +21,36 @@ Only `crates/kernel` has contracts. The rest is in the Rust dialect, for which t
 
 ## Commands
 
+[The README](README.md#building) has those that build, test and prove everything. For one crate, they are `tools/test.sh crates/kit` and `tools/bazel.sh test //crates/kit/...`, which also proves what is below it. The others:
+
 | Command | What it does |
 |---|---|
+| `tools/window_test.py` | Uses `build/dev/gallery` in a real X11 window, and compares every pixel with a headless run. Build that first. It also builds a small app of its own, `tools/probe`. Needs Python, Xvfb and xdotool |
+| `tools/outside_test.sh` | Makes an app in an empty folder as [the guide](docs/guide.md#your-own-app) says, word for word and with the last commit, and builds and tests it. With `--proofs`, Bazel proves it too |
 | `tools/get-rattle.sh` | Gets the compiler and its library, for all but proving. With `--proofs`, for proving too |
-| `tools/build.sh [--o3] FOLDER` | Builds `build/dev/NAME`, or `build/o3/NAME`, with no proofs |
-| `tools/test.sh [FOLDER]` | Runs the tests of one crate or of all, with no proofs |
-| `tools/window_test.py` | Drives `build/dev/gallery` in a private X11 display, and compares each pixel with a run without a window. Build that first |
-| `tools/outside_test.sh` | Does what the README says about an app of your own, word for word, with the last commit. With `--proofs`, it proves that app too |
-| `tools/bazel.sh test //...` | Proves all of this repository and runs the tests. `//crates/kit/...` is one crate and what is below it |
 | `tools/package.sh` | Proves and packs the programs of a release, which are in `tools/packed.txt` |
 | `tools/library.sh` | Builds Rattle's library from its source, if you have made the compiler yourself |
 | `tools/pack-rattle.sh` | Makes the files that `tools/get-rattle.sh` gets, once for each version of Rattle |
 
 Several clones can share a toolchain: link `.toolchain` to that of the first.
 
+## Making the compiler yourself
+
+This is for whoever doesn't want to trust ours, and for a new version of Rattle. It takes [rustup](https://rustup.rs) and 32 GB of memory. Begin with a new clone of Brille, or move `.toolchain` away, since what `tools/get-rattle.sh` puts there would be in the way.
+
+1. Clone [Rattle](https://github.com/anthropics/rattle) into `.toolchain/rattle-src`, at commit `3237c14`, and [build its compiler](https://github.com/anthropics/rattle/blob/main/rattle/README.md#building-from-source), which makes `.toolchain/rattle-src/rattle/build/rattle`. Rattle's own estimate is four to six hours on 12 cores. If your system's coreutils aren't GNU's, as on recent Ubuntu, put GNU's first in the `PATH`.
+2. Link it to where the scripts look: `mkdir -p .toolchain/bin && ln -s ../rattle-src/rattle/build/rattle .toolchain/bin/rattle`
+3. Run `tools/library.sh`, which builds Rattle's standard library, with no proofs. It took under 3 minutes on the 32 threads of a Ryzen 9 9955HX. This and the proofs need [Bazelisk](https://bazel.build/install/bazelisk), installed as `bazel`.
+
+`tools/bazel.sh test //...` then checks the proofs of Rattle's library too.
+
 ## CI
 
-`.github/workflows/ci.yml` runs on each push to `main` and on each pull request. One job builds, tests, drives a real window under Xvfb, and makes an app as the README says. The other proves everything. Once a week and when it is started by hand, that one also checks the proofs of Rattle's own library. While the repository is private, its variable `CI_RUNS_ON` keeps them on our own runners. Those only serve private repositories, so delete the variable when the repository becomes public.
+`.github/workflows/ci.yml` runs on each push to `main` and on each pull request. One job builds, tests, drives a real window under Xvfb, and makes an app as the guide says. The other proves everything. Once a week and when it is started by hand, that one also checks the proofs of Rattle's own library. While the repository is private, its variable `CI_RUNS_ON` keeps them on our own runners. Those only serve private repositories, so delete the variable when the repository becomes public.
 
 ## Releases
 
-A new version of Rattle: build its compiler, run `tools/pack-rattle.sh`, put both files in a release named `rattle-COMMIT`, and the commit and the sums in `tools/get-rattle.sh`. brille-apps gets it from here too. A new version of Brille: change `version` in `MODULE.bazel`, commit, run `tools/package.sh`, and put both files from `build/release` in a release named `vVERSION`.
+A new version of Rattle: [build its compiler](#making-the-compiler-yourself), run `tools/pack-rattle.sh`, put both files in a release named `rattle-COMMIT`, and the commit and the sums in `tools/get-rattle.sh`. brille-apps gets it from here too. A new version of Brille: change `version` in `MODULE.bazel`, commit, run `tools/package.sh`, and put both files from `build/release` in a release named `vVERSION`.
 
 ## Rules
 

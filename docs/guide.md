@@ -1,21 +1,98 @@
 # Building an app with Brille
 
-This is for whoever writes an app, a person or an agent. The [README](../README.md) shows what an app looks like. The sources are short and say the rest: [el.rt](../crates/brille/src/el.rt) has every property of an element, [canvas.rt](../crates/brille/src/canvas.rt) the painter, [input.rt](../crates/brille/src/input.rt) what a handler gets, [app.rt](../crates/brille/src/app.rt) the window, [tok.rt](../crates/brille/src/tok.rt) the colors and type, and [the kit](../crates/kit/src) the components. [The monitor](../examples/monitor/src/main.rt) is a small app that is complete.
+This is for whoever writes an app, a person or an agent. The [README](../README.md) shows what an app looks like, and how to get Brille and Rattle. The sources are short and say the rest: [el.rt](../crates/brille/src/el.rt) has every property of an element, [canvas.rt](../crates/brille/src/canvas.rt) the painter, [input.rt](../crates/brille/src/input.rt) what a handler gets, [app.rt](../crates/brille/src/app.rt) the window, [tok.rt](../crates/brille/src/tok.rt) the colors and type, and [the kit](../crates/kit/src) the components. [The monitor](../examples/monitor/src/main.rt) is a small app that is complete.
+
+## Your own app
+
+An app is a repository with Brille in it as a submodule, so that each version of it says which version of Brille it needs. For a try, a folder in a clone of Brille is enough, as [the counter](../examples/counter) is. The tools are at `tools/` there.
+
+In a new folder, with the counter for a start:
+
+```sh
+git init
+git submodule add https://github.com/pb3975/brille.git
+cp -r brille/examples/counter/src .
+```
+
+This copy of Brille needs Rattle too: `brille/tools/get-rattle.sh` gets it, with `--proofs` if you want to prove your app. If you have it in another clone already, link that instead: `ln -s /PATH/TO/brille/.toolchain brille/.toolchain`.
+
+Then add four files. `BUILD.bazel` names the app and what it needs, each on a line of its own:
+
+```python
+load("@rattle//bazel:rules.bzl", "rattle_binary", "rattle_test")
+
+rattle_binary(
+    name = "counter",
+    o3 = True,
+    deps = [
+        "@brille//crates/brille",
+        "@brille//crates/kit:brille_kit",
+        "@rattle//library/std",
+    ],
+)
+
+rattle_test(
+    name = "test",
+    crate = ":counter",
+)
+```
+
+`MODULE.bazel` says where Bazel finds Brille and Rattle:
+
+```python
+module(name = "counter")
+
+bazel_dep(name = "brille")
+local_path_override(
+    module_name = "brille",
+    path = "brille",
+)
+
+bazel_dep(name = "rattle")
+local_path_override(
+    module_name = "rattle",
+    path = "brille/.toolchain/rattle-src/rattle",
+)
+```
+
+`.bazelignore` keeps Bazel's `//...` out of Brille's folder:
+
+```
+brille
+build
+```
+
+And `.gitignore` leaves out what was built:
+
+```
+build/
+bazel-*
+```
+
+These are the commands. The `.` stands for the app in the root of the repository:
+
+```sh
+brille/tools/build.sh . && build/dev/counter   # builds it with no proofs, and opens its window
+brille/tools/build.sh --o3 .                   # the same, optimized, in build/o3
+brille/tools/test.sh                           # runs the tests, with no proofs
+brille/tools/bazel.sh test //...               # proves it and all that is below it, and runs the tests
+bazel-bin/counter                              # the proved program
+```
+
+- The first proof is one of Brille too. It took 2 minutes on 4 threads of a Ryzen 9 9955HX, and 11 GB of disk with the toolchain. After that, only what you change is proved again.
+- `brille/tools/test.sh FOLDER` runs the tests of one crate.
+- Painting takes twice as long without `--o3`, or without `o3 = True` in the rule of a proved program.
+- All tools take the nearest folder upward with a `MODULE.bazel` as the root, so they work from any folder of the repository. Without that file, call them from the root. All paths go from there, and `build/` is there too.
+- Bazel also writes `MODULE.bazel.lock`. Commit it with the other files.
+- Whoever clones your app needs `git clone --recurse-submodules`.
+
+[brille-apps](https://github.com/pb3975/brille-apps) is a repository of this kind.
 
 ## A crate
 
-An app is a repository with Brille as a submodule in `brille/`, and the README has [every file of a first one](../README.md#your-own-app). For a try, a folder in a clone of Brille is enough, as [the counter](../examples/counter) is.
+An app can have more crates. Each is a folder with a `BUILD.bazel` and a `src/main.rt`, or a `src/lib.rt` if it is for others to use. Its rule is `rattle_binary`, or for others `rattle_library`, which has no `o3`, as in [the kit's](../crates/kit/BUILD.bazel). The rule's name is the crate's name, and so an identifier, and no two crates of a program can share one. Every dependency in `deps` is on a line of its own, since `tools/build.sh` reads them too. It knows two kinds: `"//folder"` is a crate in the same repository, and `"@brille//crates/kit:brille_kit"` one of Brille's, from anywhere. After the colon is the crate's name. Without a colon, the crate must be named like its folder. More modules are more files in `src/`, with `mod name;` in `main.rt`. If it has tests, it needs the rule `rattle_test` too, as the counter has, or `tools/bazel.sh test //...` leaves them out.
 
-A crate is a folder with a `BUILD.bazel` and a `src/main.rt`, or a `src/lib.rt` if it is for others to use. Its rule is `rattle_binary`, or `rattle_library` if it is for others to use, and that one takes no `o3`. The rule's name is the crate's name, and so an identifier, and no two crates of a program can share one. Every dependency in `deps` is on a line of its own, since `tools/build.sh` reads them too. It knows two kinds: `"//folder"` is a crate in the same repository, and `"@brille//crates/kit:brille_kit"` one of Brille's, from anywhere. After the colon is the crate's name. Without a colon, the crate must be named like its folder. More modules are more files in `src/`, with `mod name;` in `main.rt`. If it has tests, it needs the rule `rattle_test` too, as the counter has, or `tools/bazel.sh test //...` leaves them out. Give the first rule `const_eval = True` if a `const` or a `static` calls a function of another crate, the standard library included, as `const BIG: Font = Font::new(..)` and `static COUNT: AtomicUsize = AtomicUsize::new(0)` do, or if there is a `thread_local!`. Builds without proofs don't need it, and `tools/bazel.sh test //...` fails without it.
-
-| | |
-|---|---|
-| `brille/tools/build.sh FOLDER` | builds `build/dev/NAME` in about a second, with no proofs |
-| `brille/tools/build.sh --o3 FOLDER` | the same, optimized, as `build/o3/NAME`. Measure speed with this one |
-| `brille/tools/test.sh FOLDER` | runs its tests, each in a process of its own. Without a folder, it runs those of every crate in the repository |
-| `brille/tools/bazel.sh test //...` | proves every crate in the repository and runs its tests |
-
-The tools work in the repository that you call them from, and put `build/` there. Its root is the nearest folder upward with a `MODULE.bazel`, or else the current one. All paths go from that root, and `.` is a crate in the root itself. In a clone of Brille, the tools are at `tools/`.
+Give the first rule `const_eval = True` if a `const` or a `static` calls a function of another crate, the standard library included, as `const BIG: Font = Font::new(..)` and `static COUNT: AtomicUsize = AtomicUsize::new(0)` do, or if there is a `thread_local!`. Builds without proofs don't need it, and `tools/bazel.sh test //...` fails without it.
 
 ## The language
 
@@ -24,7 +101,7 @@ A crate whose `main.rt` or `lib.rt` starts with `#![dialect(Rust)]` is Rust to r
 - **No `unsafe`.** Rattle proves that code without it has no undefined behavior, and nearly always there is nothing for you to write. But the system calls in `std::os::linux` have conditions that only the prover checks: the count that `poll` gets has to fit its list, for example. A build without proofs takes a wrong one and can corrupt memory, though no `unsafe` is in sight. If the prover can't see by itself that a call is right, it needs [a proof](../crates/brille/proofs/Lib.antt), as Brille's own call of `poll` has.
 - A panic ends the program, as an index out of range does, or an integer that overflows. Use `get`, `checked_add`, `saturating_sub` or `wrapping_mul` where a value comes from outside.
 - `include_bytes!` and a build script aren't there. Text can come from a file with `include_str!`. Other data goes in the source, as in [faces.rt](../crates/paint/src/faces.rt).
-- A `static` that holds a pointer, as a `&[u8]` or a `&str` does, can't be proved yet when another crate reads it. Keep it private, and give it out with a function.
+- A `static` that holds about 10,000 numbers or bytes, or more, such as a font, can't be proved yet when another crate reads it. Keep it private, and give it out with a function.
 
 ## State, view, handlers
 
@@ -63,7 +140,7 @@ Give a `key` to every element that a test, a script or a person's focus has to f
 - A right click gives its place to `.on_menu`, and so do the Menu key and Shift+F10 for what has the focus. Keep that place in the state, and show the kit's `context_menu` there.
 - `.scroll_to_end()` is for a log or a chat: it stays at the end as more comes, unless a person has scrolled away.
 - An app can have fonts of its own: `fonts/build.py` makes a `faces.rt` from `.ttf` files, `Fonts::add` takes each face and gives its number for `Font::new`, and `App::fonts` hands them to the window. [Tally's type_.rt](https://github.com/pb3975/brille-apps/blob/main/tally/src/type_.rt) is all of that in a few lines.
-- The fonts have the letters of most languages of Europe, Greek and Cyrillic ones too, and a few signs. `Fonts::has` says whether a character is there, and a test can check a whole window with it, as [Adder's](https://github.com/pb3975/brille-apps/blob/main/adder/src/tests.rt) does.
+- The fonts have the letters of most languages of Europe, Greek and Cyrillic ones too, and a few signs, but no emoji. `Fonts::has` says whether a character is there, and a test can check a whole window with it, as [Adder's](https://github.com/pb3975/brille-apps/blob/main/adder/src/tests.rt) does.
 
 ## Things that move
 
