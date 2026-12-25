@@ -76,14 +76,14 @@ fn measure(all: bool, whole: bool, paced: bool, count: usize) -> (Vec<Sample>, u
     let mut pixels = 0u64;
     let epoch = Instant::now();
     for i in 0..240 + count {
-        if whole {
-            r.invalidate();
-        }
         if paced {
             let due = epoch + Duration::from_nanos(i as u64 * 1_000_000_000 / 120);
             std::thread::sleep(due.saturating_duration_since(Instant::now()));
         }
         let start = Instant::now();
+        if whole {
+            r.invalidate();
+        }
         step(&mut r.state);
         r.touch();
         r.frame(1.0 / 120.0);

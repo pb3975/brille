@@ -106,52 +106,89 @@ index e696df4..cd86134 100644
  harness = false
 diff --git a/crates/gpui_platform/benches/cards.rs b/crates/gpui_platform/benches/cards.rs
 new file mode 100644
-index 0000000..48e1457
+index 0000000..2bfec2a
 --- /dev/null
 +++ b/crates/gpui_platform/benches/cards.rs
-@@ -0,0 +1,76 @@
-+//! The 48 cards of Rune's `perf-bench`, for a comparison. Every badge, or only the first, changes each frame.
+@@ -0,0 +1,130 @@
++//! The 48 cards of Rune's `perf-bench`, for a comparison. Every badge, or only the first, changes each frame. With KEEP=1
++//! each card is a view of its own, `cached` as the panes in `realistic_ui.rs` are.
 +use std::{borrow::Cow, fmt, time::Duration};
 +
 +use gpui::prelude::*;
-+use gpui::{BenchAppContext, Context, FontWeight, SharedString, Window, div, px, rgb, rgba, size};
++use gpui::{
++    BenchAppContext, BenchWindowContext, Context, Div, Entity, FontWeight, SharedString, StyleRefinement, Window, div, px, rgb, rgba, size,
++};
 +
 +struct Card { title: SharedString, subtitle: SharedString, badge: SharedString }
++
++fn new_cards() -> impl Iterator<Item = Card> {
++    (0..48).map(|i| Card {
++        title: format!("Service Node {i:02}").into(),
++        subtitle: format!("Steady-state telemetry tile {i} reporting latency, throughput, and cache health.").into(),
++        badge: format!("OK-{}", 100 + i).into(),
++    })
++}
++
++impl Card {
++    fn step(&mut self, i: usize, tick: usize) { self.badge = format!("OK-{}", 100 + (i + tick) % 900).into(); }
++
++    fn show(&self) -> Div {
++        div().w(px(292.)).p(px(12.)).flex().flex_col().gap(px(6.)).rounded(px(8.))
++            .bg(rgb(0x3c4148)).border_1().border_color(rgba(0xffffff17))
++            .child(div().w_full().flex().items_center().justify_between()
++                .child(div().text_size(px(14.)).font_weight(FontWeight::SEMIBOLD).text_color(gpui::white()).child(self.title.clone()))
++                .child(div().px(px(6.)).py(px(2.)).rounded(px(4.)).bg(rgba(0x4d94fa33)).text_size(px(11.))
++                    .text_color(rgb(0x4d94fa)).child(self.badge.clone())))
++            .child(div().w_full().text_size(px(12.)).text_color(rgba(0xffffffb8)).child(self.subtitle.clone()))
++    }
++}
++
++fn window_of(cards: impl IntoIterator<Item = impl IntoElement>) -> Div {
++    div().size_full().bg(rgb(0x20232a)).p(px(16.)).font_family("IBM Plex Sans")
++        .child(div().w_full().flex().flex_wrap().gap(px(12.)).children(cards))
++}
++
++/// All cards in one view.
 +struct Cards { cards: Vec<Card>, tick: usize }
 +
 +impl Cards {
-+    fn new() -> Self {
-+        let cards = (0..48).map(|i| Card {
-+            title: format!("Service Node {i:02}").into(),
-+            subtitle: format!("Steady-state telemetry tile {i} reporting latency, throughput, and cache health.").into(),
-+            badge: format!("OK-{}", 100 + i).into(),
-+        }).collect();
-+        Self { cards, tick: 0 }
-+    }
-+    fn step(&mut self, all: bool) {
++    fn step(&mut self, count: usize) {
 +        self.tick += 1;
-+        let count = if all { self.cards.len() } else { 1 };
-+        for (i, card) in self.cards.iter_mut().take(count).enumerate() {
-+            card.badge = format!("OK-{}", 100 + (i + self.tick) % 900).into();
-+        }
++        for (i, card) in self.cards.iter_mut().take(count).enumerate() { card.step(i, self.tick); }
 +    }
 +}
 +
 +impl Render for Cards {
 +    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
-+        div().size_full().bg(rgb(0x20232a)).p(px(16.)).font_family("IBM Plex Sans").child(
-+            div().w_full().flex().flex_wrap().gap(px(12.)).children(self.cards.iter().enumerate().map(|(i, c)| {
-+                div().id(("card", i)).w(px(292.)).p(px(12.)).flex().flex_col().gap(px(6.)).rounded(px(8.))
-+                    .bg(rgb(0x3c4148)).border_1().border_color(rgba(0xffffff17))
-+                    .child(div().w_full().flex().items_center().justify_between()
-+                        .child(div().text_size(px(14.)).font_weight(FontWeight::SEMIBOLD).text_color(gpui::white()).child(c.title.clone()))
-+                        .child(div().px(px(6.)).py(px(2.)).rounded(px(4.)).bg(rgba(0x4d94fa33)).text_size(px(11.))
-+                            .text_color(rgb(0x4d94fa)).child(c.badge.clone())))
-+                    .child(div().w_full().text_size(px(12.)).text_color(rgba(0xffffffb8)).child(c.subtitle.clone()))
-+            })),
-+        )
++        window_of(self.cards.iter().enumerate().map(|(i, c)| c.show().id(("card", i))))
 +    }
 +}
++
++/// Each card in one of its own.
++struct KeptCards { cards: Vec<Entity<Card>>, tick: usize }
++
++impl KeptCards {
++    fn step(&mut self, count: usize, cx: &mut Context<Self>) {
++        self.tick += 1;
++        for (i, card) in self.cards.iter().take(count).enumerate() {
++            card.update(cx, |card, cx| { card.step(i, self.tick); cx.notify(); });
++        }
++    }
++}
++
++impl Render for KeptCards {
++    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
++        // The height is what a card has without `cached`, which needs one.
++        let size = StyleRefinement::default().w(px(292.)).h(px(CARD_HEIGHT));
++        window_of(self.cards.iter().map(|card| card.clone().cached(size.clone())))
++    }
++}
++
++impl Render for Card {
++    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement { self.show() }
++}
++
++const CARD_HEIGHT: f32 = 93.5;
 +
 +#[derive(Clone, Copy)]
 +enum Change { All, One }
@@ -160,23 +197,39 @@ index 0000000..48e1457
 +}
 +fn changes() -> impl IntoIterator<Item = Change> { [Change::All, Change::One] }
 +
++/// The scene is the same with KEEP=1 and without.
++fn check(cx: &mut BenchAppContext, window: &mut BenchWindowContext) {
++    cx.run_until_idle();
++    window.update(|window, _| {
++        let scene = window.rendered_scene();
++        let counts = scene.primitive_counts();
++        eprintln!("cards: {} glyphs, {} quads, scale {}", counts.monochrome_sprites + counts.subpixel_sprites, counts.quads, window.scale_factor());
++        assert_eq!((counts.monochrome_sprites + counts.subpixel_sprites, counts.quads), (4262, 673));
++        let mut sizes = scene.quads.iter().map(|quad| quad.bounds.size).filter(|size| size.width.0 == 584.);
++        assert!(sizes.all(|size| size.height.0 == 2. * CARD_HEIGHT));
++    });
++}
++
 +#[gpui::bench(inputs = changes(), input_name = "change", group = "Cards", fps = 120)]
 +fn cards(change: &Change, cx: &mut BenchAppContext) {
-+    let all = matches!(change, Change::All);
++    let count = if matches!(change, Change::All) { 48 } else { 1 };
 +    cx.update(|cx| cx.text_system().add_fonts(vec![
 +        Cow::Borrowed(include_bytes!("../../../assets/fonts/ibm-plex-sans/IBMPlexSans-Regular.ttf").as_slice()),
 +        Cow::Borrowed(include_bytes!("../../../assets/fonts/ibm-plex-sans/IBMPlexSans-SemiBold.ttf").as_slice()),
 +    ])).expect("fonts");
 +    let mut window = cx.add_empty_window();
 +    window.simulate_resize(size(px(1280.), px(1300.)));
-+    let view = window.update(|window, cx| window.replace_root(cx, |_, _| Cards::new()));
-+    cx.run_until_idle();
-+    window.update(|window, _| {
-+        let counts = window.rendered_scene().primitive_counts();
-+        eprintln!("cards: {} glyphs, {} quads, scale {}", counts.monochrome_sprites + counts.subpixel_sprites, counts.quads, window.scale_factor());
-+        assert!(counts.monochrome_sprites + counts.subpixel_sprites > 2000);
-+    });
-+    cx.bench_renderer(view, |view, _, cx| { view.step(all); cx.notify(); });
++    if std::env::var_os("KEEP").is_some() {
++        let view = window.update(|window, cx| window.replace_root(cx, |_, cx| KeptCards {
++            cards: new_cards().map(|card| cx.new(|_| card)).collect(), tick: 0,
++        }));
++        check(cx, &mut window);
++        cx.bench_renderer(view, move |view, _, cx| view.step(count, cx));
++    } else {
++        let view = window.update(|window, cx| window.replace_root(cx, |_, _| Cards { cards: new_cards().collect(), tick: 0 }));
++        check(cx, &mut window);
++        cx.bench_renderer(view, move |view, _, cx| { view.step(count); cx.notify(); });
++    }
 +}
 +
 +gpui::bench_group! {
@@ -185,7 +238,8 @@ index 0000000..48e1457
 +        .measurement_time(Duration::from_secs(5)).without_plots();
 +    targets = cards
 +}
-+gpui::bench_main!(benches);
++// Without this, it counts allocations, which takes time.
++gpui::bench_main!(allocator = none; benches);
 diff --git a/crates/gpui_renderer_wgpu/src/wgpu_renderer.rs b/crates/gpui_renderer_wgpu/src/wgpu_renderer.rs
 index 0e4b570..60af29e 100644
 --- a/crates/gpui_renderer_wgpu/src/wgpu_renderer.rs

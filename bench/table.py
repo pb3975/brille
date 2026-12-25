@@ -15,10 +15,13 @@ from pathlib import Path
 
 PREPARED, DONE = "prepared", "done"
 ALL, ONE = ("all", "every badge changes"), ("one", "one badge changes")
+KEPT = ("one", "one badge changes, and the app keeps the other cards")
 # The rows: what they say, the programs in each column, which time, and what changes.
 ROWS = [
     ("Prepared on one core", ("brille", "rune-list", "gpui-list"), PREPARED, (ALL, ONE)),
+    ("Prepared on one core", (None, "rune-list-keep", "gpui-list-keep"), PREPARED, [KEPT]),
     ("Painted on one core", ("brille", "rune-cpu", None), DONE, (ALL, ONE)),
+    ("Painted on one core", (None, "rune-cpu-keep", None), DONE, [KEPT]),
     ("Painted on one core", ("brille-full", None, None), DONE, [("all", "every pixel drawn again")]),
     ("Painted with up to 12 threads", (None, "rune-cpu-12", None), DONE, (ALL, ONE)),
     ("On the graphics card", (None, "rune-gpu", "gpui-gpu"), DONE, (ALL, ONE)),
@@ -46,13 +49,13 @@ def read(lines):
 
 
 def runs(folder):
-    """The median and the 95% of every run, by its program, change, pace and which time. And the runs that began while
-    the computer was busy."""
+    """The median and the 95% of every run in turn, by its program, change, pace and which time. And the runs during or
+    before which the computer was busy with something else."""
     found, busy = {}, []
-    for path in sorted(folder.glob("*.txt")):
+    for path in sorted(folder.glob("*.txt"), key=lambda path: (len(path.stem), path.stem)):
         text = path.read_text()
-        load = re.search(r"^# busy before: this core (\d+) %, its other thread (\d+) %, all (\d+) %", text, re.M)
-        if load and (max(int(load[1]), int(load[2])) > 10 or int(load[3]) > 8):
+        load = re.search(r"^# busy before: this core (\d+) %, its other thread (\d+) %, all (\d+) %(?:.* during it (\d+) %)?", text, re.M)
+        if load and (max(int(load[1]), int(load[2])) > 10 or max(int(load[3]), int(load[4] or 0)) > 8):
             busy.append(path.stem)
         name = re.fullmatch(r"(.+)-(all|one)-(fast|120)-\d+", path.stem)
         if name:
@@ -92,7 +95,7 @@ def main():
     counts = sorted({len(some) for some in found.values()})
     print(f"Each number is the median of {' or '.join(map(str, counts))} run{'s' * (counts != [1])}.")
     if busy:
-        print(f"{len(busy)} runs began while the computer was busy, so these times don't count: {' '.join(busy)}")
+        print(f"{len(busy)} runs were on a busy computer, so these times don't count: {' '.join(busy)}")
 
 
 if __name__ == "__main__":

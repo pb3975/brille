@@ -138,14 +138,15 @@ index 00000000..c1dda5bb
 +workspace = true
 diff --git a/examples/cards/src/main.rs b/examples/cards/src/main.rs
 new file mode 100644
-index 00000000..90b91cc6
+index 00000000..385b2649
 --- /dev/null
 +++ b/examples/cards/src/main.rs
-@@ -0,0 +1,122 @@
+@@ -0,0 +1,128 @@
 +//! 48 cards, the scene of `perf-bench`'s `static_repaint`. `cards` counts in every badge each frame, and with
-+//! CARDS=one only in the first. `--frames N` runs N frames with no window; `cards list` times what comes before the
-+//! pixels: the view, the layout and the draw list.
-+use rune::{AppSpec, Color, Cx, El, Env, Runtime, TextStyle, col, el, row, text};
++//! CARDS=one only in the first. KEEP=1 has each card in a `memo`, so that only those with another badge are built again.
++//! `--frames N` runs N frames with no window; `cards list` times what comes before the pixels: the view, the layout and
++//! the draw list.
++use rune::{AppSpec, Color, Cx, El, Env, Runtime, TextStyle, col, el, memo, row, text};
 +
 +const BG: Color = Color { r: 0.015, g: 0.017, b: 0.022, a: 1.0 };
 +const CARD_BG: Color = Color { r: 0.045, g: 0.052, b: 0.068, a: 1.0 };
@@ -153,7 +154,7 @@ index 00000000..90b91cc6
 +const ACCENT: Color = Color { r: 0.30, g: 0.58, b: 0.98, a: 1.0 };
 +
 +struct Card { title: String, subtitle: String, badge: String }
-+struct State { cards: Vec<Card>, tick: usize, all: bool }
++struct State { cards: Vec<Card>, tick: usize, all: bool, keep: bool }
 +
 +impl State {
 +    fn new() -> State {
@@ -162,7 +163,8 @@ index 00000000..90b91cc6
 +            subtitle: format!("Steady-state telemetry tile {i} reporting latency, throughput, and cache health."),
 +            badge: format!("OK-{}", 100 + i),
 +        }).collect();
-+        State { cards, tick: 0, all: std::env::var("CARDS").map_or(true, |v| v != "one") }
++        let all = std::env::var("CARDS").map_or(true, |v| v != "one");
++        State { cards, tick: 0, all, keep: std::env::var_os("KEEP").is_some() }
 +    }
 +    fn step(&mut self) {
 +        self.tick += 1;
@@ -173,15 +175,19 @@ index 00000000..90b91cc6
 +    }
 +}
 +
++fn card(c: &Card) -> El {
++    let badge = el().px(6.0).py(2.0).radius(4.0).fill(ACCENT.alpha(0.20))
++        .child(text(c.badge.as_str()).font(TextStyle::new(11.0, 500.0)).color(ACCENT));
++    let header = row().w_full().center_y().justify_between()
++        .child(text(c.title.as_str()).font(TextStyle::new(14.0, 600.0)).color(Color::WHITE)).child(badge);
++    let body = text(c.subtitle.as_str()).font(TextStyle::new(12.0, 400.0)).color(Color::WHITE.alpha(0.72)).wrap().w_full();
++    col().w(292.0).padding(12.0).gap(6.0).radius(8.0).fill(CARD_BG).border(1.0, BORDER).child(header).child(body)
++}
++
 +fn view(s: &State, _: &mut Cx<State>) -> El {
 +    let cards = s.cards.iter().enumerate().map(|(i, c)| {
-+        let badge = el().px(6.0).py(2.0).radius(4.0).fill(ACCENT.alpha(0.20))
-+            .child(text(c.badge.as_str()).font(TextStyle::new(11.0, 500.0)).color(ACCENT));
-+        let header = row().w_full().center_y().justify_between()
-+            .child(text(c.title.as_str()).font(TextStyle::new(14.0, 600.0)).color(Color::WHITE)).child(badge);
-+        let body = text(c.subtitle.as_str()).font(TextStyle::new(12.0, 400.0)).color(Color::WHITE.alpha(0.72)).wrap().w_full();
-+        col().key(format!("card-{i}")).w(292.0).padding(12.0).gap(6.0).radius(8.0).fill(CARD_BG).border(1.0, BORDER)
-+            .child(header).child(body)
++        let key = format!("card-{i}");
++        if s.keep { memo(key, &c.badge, || card(c)) } else { card(c).key(key) }
 +    });
 +    let grid = row().key("grid").w_full().flex_wrap().gap(12.0).children(cards);
 +    col().key("root").w_full().h_full().fill(BG).padding(16.0).child(grid)
