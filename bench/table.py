@@ -50,12 +50,12 @@ def read(lines):
 
 def runs(folder):
     """The median and the 95% of every run in turn, by its program, change, pace and which time. And the runs during or
-    before which the computer was busy with something else."""
+    before which the computer was busy with something else: before the first measurement's by 8%, and later by 2%."""
     found, busy = {}, []
     for path in sorted(folder.glob("*.txt"), key=lambda path: (len(path.stem), path.stem)):
         text = path.read_text()
         load = re.search(r"^# busy before: this core (\d+) %, its other thread (\d+) %, all (\d+) %(?:.* during it (\d+) %)?", text, re.M)
-        if load and (max(int(load[1]), int(load[2])) > 10 or max(int(load[3]), int(load[4] or 0)) > 8):
+        if load and (max(int(load[1]), int(load[2])) > 10 or max(int(load[3]), int(load[4] or 0)) > (8 if load[4] is None else 2)):
             busy.append(path.stem)
         name = re.fullmatch(r"(.+)-(all|one)-(fast|120)-\d+", path.stem)
         if name:
@@ -95,7 +95,7 @@ def main():
     counts = sorted({len(some) for some in found.values()})
     print(f"Each number is the median of {' or '.join(map(str, counts))} run{'s' * (counts != [1])}.")
     if busy:
-        print(f"{len(busy)} runs were on a busy computer, so these times don't count: {' '.join(busy)}")
+        print(f"{len(busy)} runs were on a busy computer, which makes these times longer: {' '.join(busy)}")
 
 
 if __name__ == "__main__":

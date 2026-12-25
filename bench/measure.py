@@ -5,12 +5,12 @@
 
 The folders are checkouts of the two with the patches from here. It builds all three for the same instructions of the
 CPU, then runs every case three times, in turns and each in a process of its own, and writes the time of every frame into
-OUT. It goes on until the medians of three runs are within 3% of those of the three before. bench/table.py makes the
-table from all of them.
+OUT. It goes on until the medians of three runs are within 3% of those of the three before. Those of 120 frames a second
+don't have to be, since the clock of the CPU differs from run to run then. bench/table.py makes the table from all runs.
 
-The computer has to be quiet. Before each run it waits until it is, for a minute at most. A run in which other programs
-were busy is done again, up to four times, and each file says how busy they were. All of it takes about 15 minutes, and
-the first build of the two a few more.
+The computer has to be quiet: one other busy core makes the painters a quarter slower. Before each run it waits until
+it is, for a minute at most. A run in which other programs were busy is done again, up to four times, and each file says
+how busy they were. All of it takes 20 to 60 minutes, and the first build of the two a few more.
 """
 import argparse
 import json
@@ -32,6 +32,7 @@ WARM = 240  # Frames before those that count. Each program leaves out as many.
 # Rattle always builds for x86-64-v3, which has AVX2. Rust builds for any x86-64 unless it is told otherwise.
 RUST = {"RUSTFLAGS": "-C target-cpu=x86-64-v3"}
 APART = 0.03  # How far the medians of two rounds may be apart.
+OTHERS = 2  # How busy other programs may be, in percent of the whole computer.
 
 a = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
 a.add_argument("out", type=Path, help="a new folder for the samples")
@@ -134,14 +135,14 @@ def run(name, program, options, variables, sign):
         until = time.monotonic() + a.wait
         while True:
             own, beside, whole = busy()
-            if (own < 10 and beside < 10 and whole < 8) or time.monotonic() > until:
+            if (own < 10 and beside < 10 and whole < OTHERS) or time.monotonic() > until:
                 break
         before, used = ticks()[-1], sum(resource.getrusage(resource.RUSAGE_CHILDREN)[:2])
         done = subprocess.run([program, *options], env=clean | variables, capture_output=True, text=True, timeout=600,
                               cwd=a.out, preexec_fn=lambda: os.sched_setaffinity(0, cores))
         after, used = ticks()[-1], sum(resource.getrusage(resource.RUSAGE_CHILDREN)[:2]) - used
         others = max(0.0, 100 * (after[0] - before[0] - 100 * used) / (after[1] - before[1]))
-        is_quiet = own < 10 and beside < 10 and whole < 8 and others < 8
+        is_quiet = own < 10 and beside < 10 and whole < OTHERS and others < OTHERS
         if is_quiet:
             break
     lines = done.stdout.splitlines()
@@ -157,11 +158,14 @@ def run(name, program, options, variables, sign):
     print(name, "" if is_quiet else "while the computer was busy", flush=True)
 
 
-def apart():
-    """How far the medians of the last round are from those of the one before, at most, and where."""
+def apart(pace):
+    """How far the medians of the last round are from those of the one before, at most, and where. Only of the times that
+    are in the table."""
     found, _ = table.runs(a.out)
+    shown = {(program, which) for _, programs, which, _ in table.ROWS for program in programs}
     middle = lambda some: table.statistics.median(m for m, _ in some)
-    return max((abs(middle(some[-a.runs:]) / middle(some[-2 * a.runs:-a.runs]) - 1), " ".join(key)) for key, some in found.items())
+    return max((abs(middle(some[-a.runs:]) / middle(some[-2 * a.runs:-a.runs]) - 1), key[0], key[1])
+               for key, some in found.items() if key[2] == pace and (key[0], key[3]) in shown)
 
 
 def about():
@@ -196,8 +200,9 @@ for turns in range(1, a.rounds + 1):
         for one in turn if number % 2 else reversed(turn):
             run(*one)
     if turns > 1:
-        most, where = apart()
-        print(f"round {turns}: medians within {100 * most:.1f}% of those of the round before, which is {where}", flush=True)
+        for pace in ("120", "fast"):
+            most, name, change = apart(pace)
+            print(f"round {turns}, {pace}: medians within {100 * most:.1f}% of those of the round before, at most in {name}-{change}", flush=True)
         if most <= APART:
             break
 print((a.out / "about.txt").read_text())
