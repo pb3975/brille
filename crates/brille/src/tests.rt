@@ -876,6 +876,45 @@ fn a_view_knows_whether_the_window_has_the_keyboard() {
 }
 
 #[test]
+fn a_game_pauses_when_its_window_loses_the_keyboard() {
+    #[derive(Default)]
+    struct Game {
+        steps: u32,
+        is_paused: std::cell::Cell<bool>,
+    }
+    fn view(s: &Game, cx: &Cx) -> El<Game> {
+        if !cx.is_active() {
+            s.is_paused.set(true);
+        }
+        text(if s.is_paused.get() { "Paused" } else { "" }).on_key(|s: &mut Game, _, _: &mut Tx| {
+            s.is_paused.set(false);
+            true
+        })
+    }
+    let mut r = show(Game::default(), view);
+    r.on_frame(|s: &mut Game, _| {
+        let is_running = !s.is_paused.get();
+        s.steps += is_running as u32;
+        is_running
+    });
+    let run = |r: &mut Runtime<Game>| ((0..5).map(|_| r.frame(0.01).is_moving).collect::<Vec<_>>(), r.state.steps);
+    assert_eq!(run(&mut r), (vec![true; 5], 5));
+    // Nothing else happens, and it comes to rest.
+    r.set_active(false);
+    assert_eq!(run(&mut r), (vec![false; 5], 5));
+    assert!(r.find_text("Paused").is_some());
+    // It waits for a key, and goes on with the first one.
+    r.set_active(true);
+    assert_eq!(run(&mut r), (vec![false; 5], 5));
+    press(&mut r, Key::Char('a'));
+    assert_eq!(run(&mut r), (vec![true; 5], 10));
+    // A window that is minimized has no frame before it is back.
+    r.set_active(false);
+    r.set_active(true);
+    assert_eq!(run(&mut r), (vec![false; 5], 10));
+}
+
+#[test]
 fn a_picture_is_the_same_as_the_canvas() {
     let fonts = Rc::new(Fonts::new());
     let draw = |p: &mut Painter| {
@@ -1177,6 +1216,66 @@ fn a_menu_closes_when_another_window_gets_the_keyboard() {
     r.set_active(true);
     r.set_active(false);
     assert_eq!(r.state, (true, false));
+}
+
+#[test]
+fn no_menu_covers_the_question_of_a_window_that_closes() {
+    #[derive(Default)]
+    struct State {
+        /// How many are open, each on a line of the one before.
+        menus: usize,
+        asks: bool,
+        is_saved: bool,
+        /// A list that its handler leaves open.
+        is_stuck: bool,
+    }
+    fn view(s: &State, _: &Cx) -> El<State> {
+        let menu = |i: usize, on: &str| {
+            col().key(&format!("menu{i}")).size(200.0, 60.0).fill(rgb(0x808080)).anchored(on, Side::Below, Align::Start, 0.0).modal()
+                .on_dismiss(|s: &mut State| if !s.is_stuck { s.menus -= 1 })
+        };
+        let save = el().key("save").size(60.0, 20.0).on_press(|s: &mut State| s.is_saved = true);
+        let line = el().key("line").size(200.0, 20.0).focusable(true);
+        col().full().child(el().key("face").size(20.0, 20.0)).maybe(s.asks.then(|| col().key("question").cover().center().modal().child(save)))
+            .maybe((s.menus > 0).then(|| menu(0, "face").child(line))).maybe((s.menus > 1).then(|| menu(1, "line")))
+    }
+    fn ask(s: &mut State, _: &mut Tx) -> bool {
+        s.asks = !s.is_saved;
+        s.is_saved
+    }
+    let mut r = show(State { menus: 2, ..State::default() }, view);
+    r.frame(0.0);
+    assert!(!r.may_close(ask));
+    assert_eq!((r.state.menus, r.focused().as_deref()), (0, Some("save")));
+    r.click("save");
+    assert!(r.state.is_saved && r.may_close(ask));
+    // All of them close when another window gets the keyboard, too.
+    let mut r = show(State { menus: 2, ..State::default() }, view);
+    r.set_active(false);
+    assert_eq!(r.state.menus, 0);
+    let mut r = show(State { menus: 1, is_stuck: true, ..State::default() }, view);
+    assert!(!r.may_close(ask));
+}
+
+#[test]
+fn a_field_copies_cuts_and_pastes_with_insert_and_delete() {
+    let mut r = show(TextEdit::new("one two"), |edit: &TextEdit, _| text_input(edit).key("name").on_edit(|edit: &mut TextEdit| edit));
+    r.click("name");
+    let press = |r: &mut Runtime<TextEdit>, key: Key, mods: Mods| r.key(KeyPress { key, mods });
+    press(&mut r, Key::Char('a'), Mods::CTRL);
+    press(&mut r, Key::Insert, Mods::CTRL);
+    assert_eq!((r.take_copied().as_deref(), r.state.text()), (Some("one two"), "one two"));
+    press(&mut r, Key::Delete, Mods::SHIFT);
+    assert_eq!((r.take_copied().as_deref(), r.state.text()), (Some("one two"), ""));
+    press(&mut r, Key::Insert, Mods::NONE);
+    assert!(!r.take_pastes());
+    press(&mut r, Key::Insert, Mods::SHIFT);
+    assert!(r.take_pastes());
+    // With nothing selected it only deletes.
+    r.paste("ab");
+    press(&mut r, Key::Home, Mods::NONE);
+    press(&mut r, Key::Delete, Mods::SHIFT);
+    assert_eq!((r.take_copied(), r.state.text()), (None, "b"));
 }
 
 #[test]

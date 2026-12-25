@@ -64,16 +64,23 @@ STEPS = [
         *FIELD, ["key", "ctrl+c"], ["key", "Delete"], lambda other: other.expect("UTF8_STRING", (HELD + "x").encode()),
         lambda other: other.expect("STRING", (HELD + "x").encode("latin-1", "replace")), ["key", "ctrl+v"], ["key", "Tab"]],
      [*FIELD_HEADLESS, "paste " + HELD, "key Tab"]),
+    ("the clipboard with Insert and Delete", [
+        *FIELD, ["type", "ab"], ["key", "ctrl+a", "ctrl+Insert", "End", "shift+Insert"], ["key", "ctrl+a", "shift+Delete"],
+        ["key", "shift+Insert", "shift+Insert"], ["key", "Tab"]],
+     [*FIELD_HEADLESS, "type abababab", "key Tab"]),
     # The window is busy when its copy is asked for, and another app is quicker.
     ("a copy that comes too late", [
-        *FIELD, lambda other: other.app.send_signal(signal.SIGSTOP), ["key", "ctrl+c"], lambda other: other.offer({"UTF8_STRING": b"newer"}),
+        lambda other: other.offer({"UTF8_STRING": b"older"}), *FIELD, lambda other: other.app.send_signal(signal.SIGSTOP), ["key", "ctrl+c"], lambda other: other.offer({"UTF8_STRING": b"newer"}),
         lambda other: other.app.send_signal(signal.SIGCONT), ["key", "ctrl+v"], ["key", "Tab"]],
      [*FIELD_HEADLESS, "paste newer", "key Tab"]),
     ("a paste that never comes", [lambda other: other.offer(None), *FIELD, ["key", "--delay", "0", "ctrl+v", "y", "Tab"]],
      [*FIELD_HEADLESS, "type y", "key Tab"]),
-    # However often it is asked for, the keys wait only once.
+    # However often it is asked for, the keys wait three seconds in all.
     ("many pastes that never come", [lambda other: other.offer(None), *FIELD, ["key", "--delay", "0", *["ctrl+v"] * 20, "z", "Tab"]],
      [*FIELD_HEADLESS, "type z", "key Tab"]),
+    ("a second paste before the first has come", [
+        lambda other: other.offer({"UTF8_STRING": b"both"}, busy=1.4), *FIELD, ["key", "--delay", "0", "ctrl+v", "ctrl+v", "y", "Tab"]],
+     [*FIELD_HEADLESS, "paste both", "type y", "key Tab"]),
     # The keys don't wait that long, and the text still gets to the field that it was meant for.
     ("a paste that comes late", [lambda other: other.offer({"UTF8_STRING": b"late"}, wait=1.1), *FIELD, ["key", "--delay", "0", "ctrl+v", "y", "Tab"]],
      [*FIELD_HEADLESS, "type y", "paste late", "key Tab"]),
@@ -228,10 +235,11 @@ class Other(threading.Thread):
     def change(self, window, name, kind, size, data):
         self.send(18, 0, struct.pack("<IIIBxxxI", window, name, kind, size, len(data) * 8 // size) + data)
 
-    def offer(self, texts, tells=True, wait=0.0):
-        """Has the clipboard from now on, with these texts by their kinds. With None it never answers."""
+    def offer(self, texts, tells=True, wait=0.0, busy=0.0):
+        """Has the clipboard from now on, with these texts by their kinds. With None it never answers. It waits before each
+        answer, and is busy before the first."""
         app = Other()
-        app.texts, app.tells, app.wait = texts, tells, wait
+        app.texts, app.tells, app.wait, app.busy = texts, tells, wait, busy
         app.send(22, 0, struct.pack("<III", app.window, app.atom("CLIPBOARD"), 0))
         # An answer to a last question shows that the server has read all of it.
         app.atom("sent")
@@ -244,7 +252,8 @@ class Other(threading.Thread):
                 continue
             texts = {self.atom(name): text for name, text in self.texts.items()}
             text = texts.get(kind)
-            time.sleep(self.wait)
+            time.sleep(self.busy + self.wait)
+            self.busy = 0
             if kind == self.atom("TARGETS") and self.tells:
                 self.change(window, name, 4, 32, struct.pack(f"<{len(texts)}I", *texts))
             elif text is None:
@@ -400,15 +409,39 @@ class Other(threading.Thread):
         self.atom("sent")
 
 
+class Hyprland(threading.Thread):
+    """Listens where Hyprland does, and answers as it would with a monitor of scale 2, or never."""
+
+    def __init__(self, folder, answers):
+        super().__init__(daemon=True)
+        place = folder / f"hypr/{answers}"
+        place.mkdir(parents=True)
+        self.answers, self.socket = answers, socket.socket(socket.AF_UNIX)
+        self.socket.bind(str(place / ".socket.sock"))
+        self.socket.listen()
+        self.start()
+
+    def run(self):
+        while True:
+            link, _ = self.socket.accept()
+            question = link.recv(1000)
+            if self.answers and question == b"[[BATCH]]j/getoption xwayland:force_zero_scaling;j/monitors":
+                link.sendall(b'{"option": "xwayland:force_zero_scaling", "bool": true, "set": true }\n\n\n')
+                link.sendall(b'[{\n    "name": "eDP-1",\n    "scale": 2,\n    "transform": 0,\n    "focused": true\n}]')
+                link.close()
+            else:
+                self.kept = link
+
+
 def write_theme(folder):
-    """A cursor theme with a square arrow in two sizes, and with a pipe under the name that is tried first."""
+    """A cursor theme with a square arrow in three sizes, and with a pipe under the name that is tried first."""
     (folder / "test/cursors").mkdir(parents=True)
     os.mkfifo(folder / "test/cursors/default")
     parts, pictures = b"", b""
-    for size in (10, 20):
-        parts += struct.pack("<III", 0xFFFD0002, size, 40 + len(pictures))
+    for size in (10, 20, 40):
+        parts += struct.pack("<III", 0xFFFD0002, size, 52 + len(pictures))
         pictures += struct.pack("<9I", 36, 0xFFFD0002, size, 1, size, size, 3, 4, 0) + bytes([size, 0, 0, 255]) * size * size
-    (folder / "test/cursors/left_ptr").write_bytes(b"Xcur" + struct.pack("<III", 16, 1, 2) + parts + pictures)
+    (folder / "test/cursors/left_ptr").write_bytes(b"Xcur" + struct.pack("<III", 16, 1, 3) + parts + pictures)
 
 
 def gallery():
@@ -446,7 +479,7 @@ def serve(folder, size):
 
 def same(name, folder, want):
     """Whether the window comes to look like this."""
-    for _ in range(60):
+    for _ in range(100):
         got = screen(folder / "Xvfb_screen0", len(want[0]) // 3, len(want))
         if got == want:
             break
@@ -537,6 +570,45 @@ def main():
         is_gone = window.wait(5) == 1
         failed |= not is_gone
         print(f"{'ok     ' if is_gone else 'FAILED '} a window that another app destroys")
+
+        other.change(other.root, other.atom("_NET_SUPPORTING_WM_CHECK"), 33, 32, struct.pack("<I", other.window))
+        for name, answers, manager, size in (("the scale that Hyprland tells", True, b"Hyprland :D", "476x520"),
+                                             ("a Hyprland that doesn't answer", False, b"Hyprland :D", "430x490"),
+                                             ("another display inside of Hyprland", True, b"Other", "430x490")):
+            other.change(other.window, other.atom("_NET_WM_NAME"), other.atom("UTF8_STRING"), 8, manager)
+            other.atom("sent")
+            place = folder / name.split()[-1]
+            Hyprland(place, answers)
+            theirs = {"XDG_RUNTIME_DIR": str(place), "HYPRLAND_INSTANCE_SIGNATURE": str(answers), "XCURSOR_THEME": "test"}
+            window = subprocess.Popen([program], env=env | theirs)
+            shown = run("xdotool", "search", "--sync", "--onlyvisible", "--name", "Gallery").split()[0]
+            failed |= not has_size(name, shown, size)
+            if size == "476x520":
+                run("xdotool", "mousemove", "301", "6")
+                time.sleep(0.2)
+                # Hyprland enlarges it by itself.
+                is_small = other.pointer()[0] == (20, 20, 3, 4)
+                failed |= not is_small
+                print(f"{'ok     ' if is_small else 'FAILED '} the pointer there")
+                run("xdotool", "mousemove", "300", "5")
+            other.close()
+            status |= window.wait(5)
+
+        subprocess.run(["tools/build.sh", "tools/probe"], cwd=HOME, check=True, stdout=subprocess.DEVNULL)
+        window = subprocess.Popen([HOME / "build/dev/probe"], env=env, stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True)
+        run("xdotool", "windowfocus", "--sync", run("xdotool", "search", "--sync", "--onlyvisible", "--name", "Probe"))
+        other.offer({"UTF8_STRING": b"text"})
+        run("xdotool", "key", "ctrl+shift+v", "ctrl+v")
+        heard = [window.stdout.readline().strip() for _ in range(2)]
+        is_heard = heard == ["Ctrl+Shift+V", "paste text"]
+        failed |= not is_heard
+        print("ok      an app's own use for Ctrl+Shift+V" if is_heard else f"FAILED  an app's own use for Ctrl+Shift+V: it heard {heard}")
+        # That is newer than the last key in the window, but the thread's copy is newer still.
+        other.offer({"UTF8_STRING": b"someone else's"})
+        window.stdin.write("a thread's\n")
+        window.stdin.flush()
+        other.expect("UTF8_STRING", b"a thread's")
+        print("ok      a copy from a thread")
         sys.exit(1 if failed or status else 0)
     finally:
         if window and window.poll() is None:

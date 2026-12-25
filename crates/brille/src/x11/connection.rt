@@ -135,11 +135,16 @@ impl Request {
         self
     }
 
-    pub fn finish(mut self) -> Vec<u8> {
+    pub fn finish(self) -> Vec<u8> {
+        self.finish_before(0)
+    }
+
+    /// The same for one whose last bytes come right behind it, which are this many.
+    fn finish_before(mut self, more: usize) -> Vec<u8> {
         while self.bytes.len() % 4 != 0 {
             self.bytes.push(0);
         }
-        let length = self.bytes.len() as u32 / 4;
+        let length = (self.bytes.len() + more) as u32 / 4;
         if length > 0xffff {
             // What is that long says so with a zero, and has its length after that.
             let mut bytes = Vec::with_capacity(self.bytes.len() + 4);
@@ -339,39 +344,57 @@ impl Connection {
 
     /// Adds a request to those that `flush` sends.
     pub fn send(&mut self, request: Request) {
+        self.send_before(request, 0);
+    }
+
+    /// The same for a request whose last bytes the caller adds to `outgoing` itself.
+    fn send_before(&mut self, request: Request, more: usize) {
         self.sent = self.sent.wrapping_add(1);
-        self.outgoing.extend_from_slice(&request.finish());
+        self.outgoing.extend_from_slice(&request.finish_before(more));
     }
 
     /// Sends the pixels of an area, in as many requests as the display's limit asks for. `row` gives those of a row in it.
-    pub fn put_pixels<'a>(&mut self, to: u32, context: u32, depth: u8, area: Bounds, row: impl Fn(usize) -> &'a [u32]) {
+    ///
+    /// They are copied only once, and each request goes out before the next is written in its place: a buffer for all the
+    /// megabytes of a window doesn't fit the processor's caches, which takes about twice the time.
+    pub fn put_pixels<'a>(
+        &mut self,
+        to: u32,
+        context: u32,
+        depth: u8,
+        area: Bounds,
+        row: impl Fn(usize) -> &'a [u32],
+    ) -> Result<(), String> {
         let across = (area.x.to - area.x.from) as usize;
         let rows = (self.most_data().min(PIXELS) / (across * 4)).max(1);
         let mut y = area.y.from as usize;
         let bottom = area.y.to as usize;
         while y < bottom {
             let count = rows.min(bottom - y);
-            let mut data = Vec::with_capacity(across * count * 4);
+            let head = Request::new(PUT_IMAGE, 2)
+                .long(to)
+                .long(context)
+                .short(across as u16)
+                .short(count as u16)
+                .short(area.x.from as u16)
+                .short(y as u16)
+                .byte(0)
+                .byte(depth)
+                .short(0);
+            self.send_before(head, across * count * 4);
             for y in y..y + count {
-                for pixel in row(y) {
-                    data.extend_from_slice(&pixel.to_le_bytes());
+                let start = self.outgoing.len();
+                self.outgoing.resize(start + across * 4, 0);
+                for (bytes, pixel) in self.outgoing[start..].chunks_exact_mut(4).zip(row(y)) {
+                    bytes.copy_from_slice(&pixel.to_le_bytes());
                 }
             }
-            self.send(
-                Request::new(PUT_IMAGE, 2)
-                    .long(to)
-                    .long(context)
-                    .short(across as u16)
-                    .short(count as u16)
-                    .short(area.x.from as u16)
-                    .short(y as u16)
-                    .byte(0)
-                    .byte(depth)
-                    .short(0)
-                    .data(&data),
-            );
             y += count;
+            if y < bottom {
+                self.flush()?;
+            }
         }
+        Ok(())
     }
 
     /// Sends an event to another app's window, or to whoever listens there for one of these kinds.
@@ -647,7 +670,7 @@ mod tests {
         }
         let body = Packet { bytes };
         assert_eq!([0, 1].map(|number| read_setup(&body, number).map(|setup| (setup.first_root, setup.root)).ok()), [Some((5, 5)), Some((5, 6))]);
-        assert!(read_setup(&body, 2).is_err());
+        assert_eq!(read_setup(&body, 2).err().as_deref(), Some("the display has no screen 2"));
     }
 
     #[test]
@@ -659,6 +682,32 @@ mod tests {
         assert_eq!((bytes.len(), &bytes[..5]), (0xffff * 4, &[18, 0, 0xff, 0xff, 7][..]));
         let bytes = Request::new(18, 0).data(&[7; 0xffff * 4]).finish();
         assert_eq!((bytes.len(), &bytes[..9]), (0x10001 * 4, &[18, 0, 0, 0, 1, 0, 1, 0, 7][..]));
+    }
+
+    #[test]
+    fn pixels_go_in_requests_of_whole_rows() {
+        // Room for three rows of three pixels each, and five of them.
+        let mut connection = Connection::to_nobody(28 + 40);
+        let (own, mut other) = UnixStream::pair().unwrap();
+        connection.stream = Stream::Local(own);
+        let row = |y: usize| [y as u32, 0x01020304, 0xff000000 | y as u32, 9];
+        let rows: Vec<[u32; 4]> = (0..10).map(row).collect();
+        connection.put_pixels(7, 8, 24, Bounds::new(20, 4, 23, 9), |y| &rows[y][..3]).unwrap();
+        connection.send(Request::new(FREE_PIXMAP, 0).long(7));
+        assert_eq!(connection.sent, 3);
+        connection.flush().unwrap();
+        drop(connection);
+        let mut got = Vec::new();
+        other.read_to_end(&mut got).unwrap();
+        let mut wanted = Vec::new();
+        for (y, count) in [(4u32, 3u32), (7, 2)] {
+            wanted.extend_from_slice(&longs(&[PUT_IMAGE as u32 | 2 << 8 | (6 + count * 3) << 16, 7, 8, 3 | count << 16, 20 | y << 16, 24 << 8]));
+            for y in y..y + count {
+                wanted.extend_from_slice(&longs(&row(y as usize)[..3]));
+            }
+        }
+        wanted.extend_from_slice(&longs(&[FREE_PIXMAP as u32 | 2 << 16, 7]));
+        assert_eq!(got, wanted);
     }
 
     #[test]

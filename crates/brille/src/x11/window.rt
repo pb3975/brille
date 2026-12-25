@@ -56,6 +56,8 @@ const FRAME: f32 = 1.0 / 120.0;
 const TOGETHER: f32 = 1.0;
 /// How long the window manager has for a size that the window asked for, before it asks once more.
 const AGAIN: f32 = 0.4;
+/// How long keys wait for pastes in all, however many of those are among them, in seconds.
+const LONGEST: f32 = 3.0;
 /// How far one notch of the wheel scrolls, in points.
 const NOTCH: f32 = 60.0;
 
@@ -113,6 +115,8 @@ struct Window {
     is_paused: bool,
     /// What waits.
     later: VecDeque<Packet>,
+    /// When the first of them began to wait. It starts anew once all have had their turn, or once a text has come.
+    waits_since: Option<Instant>,
     /// The keys that are down, by their numbers, and what each meant when it went down.
     held: Vec<(u8, Key)>,
     layout_event: Option<u8>,
@@ -251,6 +255,7 @@ impl Window {
             pastes_to: None,
             is_paused: false,
             later: VecDeque::new(),
+            waits_since: None,
             held: Vec::new(),
             layout_event,
             is_hidden: false,
@@ -394,7 +399,7 @@ impl Window {
     }
 
     /// Shows a frame, of which these areas are new, and those that lost their pixels.
-    fn show<S>(&mut self, runtime: &Runtime<S>, mut areas: Vec<Bounds>, exposed: Vec<Bounds>) {
+    fn show<S>(&mut self, runtime: &Runtime<S>, mut areas: Vec<Bounds>, exposed: Vec<Bounds>) -> Result<(), String> {
         let pixels = runtime.pixels();
         let size = pixels.bounds();
         if self.pixmap_size != size {
@@ -411,7 +416,7 @@ impl Window {
         let areas = inside(areas);
         for area in &areas {
             let (left, right) = (area.x.from as usize, area.x.to as usize);
-            self.connection.put_pixels(self.pixmap, self.context, 24, *area, |y| &pixels.row(y)[left..right]);
+            self.connection.put_pixels(self.pixmap, self.context, 24, *area, |y| &pixels.row(y)[left..right])?;
         }
         for area in areas.into_iter().chain(inside(exposed)) {
             let (x, y) = (area.x.from as u16, area.y.from as u16);
@@ -419,6 +424,7 @@ impl Window {
             let copy = Request::new(COPY_AREA, 0).long(self.pixmap).long(self.id).long(self.context);
             self.connection.send(copy.short(x).short(y).short(x).short(y).short(width).short(height));
         }
+        Ok(())
     }
 
     fn set_cursor(&mut self, cursor: Cursor) {
@@ -435,18 +441,29 @@ impl Window {
 
     /// Puts what is on the clipboard in the field that has the focus. If another app has it, that takes a while.
     fn paste<S>(&mut self, runtime: &mut Runtime<S>) {
-        // One that is still on its way has kept the keys waiting for as long as they do, and they don't wait again.
-        let is_late = self.clipboard.is_pasting();
         match self.clipboard.paste(&mut self.connection) {
             Some(text) => runtime.paste(&text),
-            None => (self.pastes_to, self.is_paused) = (runtime.pastes_to(), !is_late),
+            None => {
+                self.pastes_to = runtime.pastes_to();
+                self.waits_since = self.waits_since.or(Some(Instant::now()));
+                self.is_paused = self.patience() > 0.0;
+            }
         }
+    }
+
+    /// The seconds that the keys still wait for a paste.
+    fn patience(&self) -> f32 {
+        let waited = self.waits_since.map_or(0.0, |since| since.elapsed().as_secs_f32());
+        self.clipboard.patience().min(LONGEST - waited)
     }
 
     /// Goes on with what a person did after a paste, once that is there or has taken too long.
     fn end_pause(&mut self) {
         self.is_paused = false;
         let later = std::mem::take(&mut self.later);
+        if later.is_empty() {
+            self.waits_since = None;
+        }
         self.connection.put_back(later);
     }
 
@@ -457,8 +474,10 @@ impl Window {
         if self.clipboard.time_left().is_some_and(|left| left <= 0.0) {
             self.clipboard.give_up(&mut self.connection);
         }
-        let patience = self.clipboard.patience();
-        if self.is_paused && patience <= 0.0 {
+        let patience = self.patience();
+        if !self.is_paused {
+            self.waits_since = None;
+        } else if patience <= 0.0 {
             self.end_pause();
         }
         if self.is_paused { Some(patience) } else { self.clipboard.time_left() }
@@ -583,19 +602,20 @@ impl Window {
                     runtime.paste_to(self.pastes_to, &text);
                 }
                 if self.is_paused && !self.clipboard.is_pasting() {
+                    self.waits_since = None;
                     self.end_pause();
                 }
             }
         }
         // At once, since the next event may be a paste.
-        self.follow(runtime);
+        self.follow(runtime, self.used_at);
         Ok(())
     }
 
-    /// Does what handlers asked of the window.
-    fn follow<S>(&mut self, runtime: &mut Runtime<S>) {
+    /// Does what handlers asked of the window. `time` is the server's when a person asked for that.
+    fn follow<S>(&mut self, runtime: &mut Runtime<S>, time: u32) {
         if let Some(text) = runtime.take_copied() {
-            self.clipboard.copy(&mut self.connection, text, self.used_at);
+            self.clipboard.copy(&mut self.connection, text, time);
         }
         if !self.is_paused && runtime.take_pastes() {
             self.paste(runtime);
@@ -692,8 +712,9 @@ pub fn run<S>(app: App<S>) -> Result<(), String> {
         if window.is_closed || runtime.quits() {
             return Ok(());
         }
-        // A timer, another thread or `on_close` may have asked for something too.
-        window.follow(&mut runtime);
+        // Another thread or `on_close` may have asked for something too. No key did, so what is copied is as new as can be.
+        const NOW: u32 = 0;
+        window.follow(&mut runtime, NOW);
         let (width, height) = (window.width as f32 / window.scale, window.height as f32 / window.scale);
         runtime.resize(width, height, window.scale);
 
@@ -710,7 +731,7 @@ pub fn run<S>(app: App<S>) -> Result<(), String> {
         if is_shown && is_due {
             let areas = runtime.render();
             if !areas.is_empty() || !exposed.is_empty() {
-                window.show(&runtime, areas, exposed);
+                window.show(&runtime, areas, exposed)?;
                 window.connection.fence(window.id);
                 drawn = Some(now);
             }

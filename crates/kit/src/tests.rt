@@ -142,6 +142,29 @@ fn a_stepper_stops_at_its_range() {
 }
 
 #[test]
+fn an_app_hears_the_arrow_keys_with_ctrl_and_alt() {
+    fn view(heard: &u32, cx: &Cx) -> El<u32> {
+        col().full()
+            .child(slider(cx, "slider", "Slider", 0.5, 0.0..=1.0, 0.1, |_: &mut u32, _| panic!("it moved")))
+            .child(stepper(cx, "stepper", "Stepper", 5, 0..=9, |_: &mut u32, _| panic!("it changed")))
+            .child(segmented(cx, "size", &["S", "M", "L"], 1, |_: &mut u32, _| panic!("it chose")))
+            .on_key(|heard: &mut u32, press: KeyPress, _: &mut Tx| {
+                *heard += u32::from(press.key == Key::Left);
+                press.key == Key::Left
+            })
+    }
+    let mut r = Runtime::new(0, view, (400.0, 300.0), Env { is_dark: true, scale: 1.0 });
+    for key in ["slider", "stepper/less", "stepper/more", "size/0", "size/1"] {
+        press(&mut r, Key::Tab);
+        assert_eq!(r.focused().as_deref(), Some(key));
+        for mods in [Mods { ctrl: true, ..Mods::NONE }, Mods { alt: true, ..Mods::NONE }] {
+            r.key(KeyPress { key: Key::Left, mods });
+        }
+    }
+    assert_eq!(r.state, 10);
+}
+
+#[test]
 fn a_select_works_from_the_keyboard() {
     let mut r = start();
     r.click("region");
@@ -556,6 +579,21 @@ fn a_menu_bar_by_pointer_and_by_keys() {
     assert_eq!(r.state.open, Some(1));
     r.set_active(false);
     assert_eq!(r.state.open, None);
+}
+
+#[test]
+fn keys_leave_a_menu_that_has_nothing_to_pick() {
+    fn view(s: &Menus, cx: &Cx) -> El<Menus> {
+        let one = |is_off: bool| vec![MenuItem::new("One", "").off(is_off)];
+        let menus = [("File", one(false)), ("Edit", one(true)), ("View", one(false))];
+        col().full().child(menu_bar(cx, "menu", &menus, s.open, |s: &mut Menus, open| s.open = open, |_: &mut Menus, _, _, _: &mut Tx| {}))
+    }
+    let mut r = Runtime::new(Menus::default(), view, (400.0, 300.0), Env { is_dark: true, scale: 1.0 });
+    r.click("menu/0");
+    for (key, open) in [(Key::Right, 1), (Key::Right, 2), (Key::Left, 1), (Key::Left, 0), (Key::Left, 2), (Key::Right, 0)] {
+        press(&mut r, key);
+        assert_eq!(r.state.open, Some(open));
+    }
 }
 
 #[test]

@@ -1,0 +1,42 @@
+//! The app that `tools/window_test.py` uses for what the gallery doesn't do. It has its own use for Ctrl+Shift+V, prints
+//! what it hears, and copies each line that comes in, from a thread.
+
+#![dialect(Rust)]
+
+use brille::{App, Cx, El, Key, KeyPress, Tx, Waker, el};
+use std::sync::mpsc::{Receiver, channel};
+
+struct State {
+    lines: Receiver<String>,
+}
+
+fn view(_: &State, _: &Cx) -> El<State> {
+    el().full()
+        .on_key(|_: &mut State, press: KeyPress, _: &mut Tx| {
+            let is_ours = press.key == Key::Char('v') && press.mods.ctrl && press.mods.shift;
+            if is_ours {
+                println!("Ctrl+Shift+V");
+            }
+            is_ours
+        })
+        .on_paste(|_: &mut State, text: &str, _: &mut Tx| println!("paste {text}"))
+}
+
+fn main() -> u8 {
+    let (sender, lines) = channel();
+    let waker = Waker::new();
+    let own = waker.clone();
+    std::thread::spawn(move || {
+        for line in std::io::stdin().lines() {
+            let _ = sender.send(line.unwrap_or(String::new()));
+            own.wake();
+        }
+    });
+    App::new("Probe", (320.0, 200.0), State { lines }, view)
+        .on_wake(&waker, |s: &mut State, tx: &mut Tx| {
+            if let Ok(line) = s.lines.try_recv() {
+                tx.copy(&line);
+            }
+        })
+        .run()
+}

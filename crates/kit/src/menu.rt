@@ -136,8 +136,6 @@ impl MenuItem {
 
 /// What the lines of a menu do.
 struct Acts<S> {
-    /// Left and Right, which is `true`, go to the menu beside this one.
-    go: Option<Rc<dyn Fn(&mut S, bool)>>,
     close: Rc<dyn Fn(&mut S)>,
     run: Rc<dyn Fn(&mut S, usize, &mut Tx)>,
 }
@@ -170,18 +168,14 @@ fn lines<S: 'static>(cx: &Cx, key: &str, items: &[MenuItem], acts: Acts<S>) -> E
             line = line.checked(true);
         }
         if let Some(at) = usable.iter().position(|u| *u == i) {
-            let (all, name, go) = (usable.clone(), key.to_string(), acts.go.clone());
-            line = line.on_key(move |s: &mut S, press: KeyPress, tx: &mut Tx| {
+            let (all, name) = (usable.clone(), key.to_string());
+            line = line.on_key(move |_: &mut S, press: KeyPress, tx: &mut Tx| {
                 let count = all.len();
-                let to = match (press.key, &go) {
-                    (Key::Down, _) => (at + 1) % count,
-                    (Key::Up, _) => (at + count - 1) % count,
-                    (Key::Home, _) => 0,
-                    (Key::End, _) => count - 1,
-                    (Key::Left | Key::Right, Some(go)) => {
-                        go(s, press.key == Key::Right);
-                        return true;
-                    }
+                let to = match press.key {
+                    Key::Down => (at + 1) % count,
+                    Key::Up => (at + count - 1) % count,
+                    Key::Home => 0,
+                    Key::End => count - 1,
                     _ => return false,
                 };
                 tx.focus(&format!("{name}/{}", all[to]));
@@ -216,7 +210,7 @@ pub fn menu<S: 'static, O: Fn(&mut S, bool) + 'static, F: Fn(&mut S, usize, &mut
         return face;
     }
     let close: Rc<dyn Fn(&mut S)> = Rc::new(move |s: &mut S| open(s, false));
-    let list = lines(cx, key, items, Acts { go: None, close: close.clone(), run: Rc::new(run) })
+    let list = lines(cx, key, items, Acts { close: close.clone(), run: Rc::new(run) })
         .anchored(key, Side::Below, Align::End, 6.0)
         .enter(0.0, -6.0, motion::QUICK)
         .modal()
@@ -260,11 +254,8 @@ where
         });
         bar = bar.child(face);
         if is_open {
-            let (side, shut, pick) = (set_open.clone(), set_open.clone(), run.clone());
+            let (shut, pick) = (set_open.clone(), run.clone());
             let acts = Acts {
-                go: Some(Rc::new(move |s: &mut S, is_right: bool| {
-                    side(s, Some(if is_right { (m + 1) % count } else { (m + count - 1) % count }))
-                })),
                 close: Rc::new(move |s: &mut S| shut(s, None)),
                 run: Rc::new(move |s: &mut S, i: usize, tx: &mut Tx| pick(s, m, i, tx)),
             };
@@ -273,9 +264,19 @@ where
             bar = bar.child(list.anchored(&own, Side::Below, Align::Start, 4.0));
         }
     }
-    if open.is_some() {
-        // All of the bar is modal, and not only the list, so that the pointer can go on to the next menu.
-        bar = bar.modal().on_dismiss(move |s: &mut S| set_open(s, None));
+    if let Some(m) = open {
+        let side = set_open.clone();
+        // All of the bar is modal, and not only the list, so that the pointer can go on to the next menu. The keys that do
+        // so are heard here, since a menu that has nothing to pick doesn't have the focus.
+        bar = bar.modal().on_dismiss(move |s: &mut S| set_open(s, None)).on_key(move |s: &mut S, press: KeyPress, _: &mut Tx| {
+            let to = match press.key {
+                Key::Left => (m + count - 1) % count,
+                Key::Right => (m + 1) % count,
+                _ => return false,
+            };
+            side(s, Some(to));
+            true
+        });
     }
     bar
 }
@@ -290,7 +291,7 @@ where
     let close: Rc<dyn Fn(&mut S)> = Rc::new(close);
     let dismiss = close.clone();
     let place = format!("{key}/place");
-    let list = lines(cx, key, items, Acts { go: None, close, run: Rc::new(run) })
+    let list = lines(cx, key, items, Acts { close, run: Rc::new(run) })
         .anchored(&place, Side::Below, Align::Start, 0.0)
         .enter(0.0, -4.0, motion::QUICK)
         .modal()
