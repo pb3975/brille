@@ -28,39 +28,6 @@ index f5e01406..b6b991a8 100644
      "examples/hello",
      "examples/hello-400k",
      "examples/hello-floor",
-diff --git a/crates/rune-devtools/src/tooling/headless/capture.rs b/crates/rune-devtools/src/tooling/headless/capture.rs
-index 56f85a9b..ec63a443 100644
---- a/crates/rune-devtools/src/tooling/headless/capture.rs
-+++ b/crates/rune-devtools/src/tooling/headless/capture.rs
-@@ -725,6 +725,13 @@ impl HeadlessLoop<'_> {
-         if v.is_empty() { 0.0 } else { v[((v.len() - 1) as f64 * p).round() as usize] }
-     };
-     if !state.cpu_ms.is_empty() {
-+        if std::env::var_os("CPU_SAMPLES").is_some() {
-+            assert!(state.cpu.is_some() && state.gpu.is_none());
-+            eprintln!("CpuPainter {}x{} {} frames",state.wp,state.hp,state.cpu_ms.len());
-+            for ms in state.cpu_ms.iter().skip(240) {
-+                println!("C {ms:.9}");
-+            }
-+        }
-         let mut sorted = state.cpu_ms.clone();
-         #[cfg(feature = "frame-profile")]
-         state.profile.report();
-diff --git a/crates/rune-devtools/src/tooling/headless/frame/host.rs b/crates/rune-devtools/src/tooling/headless/frame/host.rs
-index 466db5dd..e77817b3 100644
---- a/crates/rune-devtools/src/tooling/headless/frame/host.rs
-+++ b/crates/rune-devtools/src/tooling/headless/frame/host.rs
-@@ -570,6 +570,10 @@ impl ErasedFrame<'_, '_, '_> {
-         let decode_ms = self.app.rt_mut().paint.take_video_decode_ms();
-         let ui_ms = (ms - decode_ms).max(0.0);
-         s.idle &= !info.animating;
-+        if s.cpu.is_some() && s.args.frames.is_some() {
-+            assert_eq!(s.target_rendered_frame, Some(self.k));
-+            assert_eq!((s.wp,s.hp), (2560,2600));
-+        }
-         s.cpu_ms.push(ui_ms);
-         if self.k > 0 {
-             if info.animating { s.anim_ms.push(ui_ms) } else { s.rest_ms.push(ui_ms) }
 diff --git a/crates/rune-host/src/app/headless_stepper/stepper.rs b/crates/rune-host/src/app/headless_stepper/stepper.rs
 index 4c14d166..f47d7af9 100644
 --- a/crates/rune-host/src/app/headless_stepper/stepper.rs
@@ -138,15 +105,17 @@ index 00000000..c1dda5bb
 +workspace = true
 diff --git a/examples/cards/src/main.rs b/examples/cards/src/main.rs
 new file mode 100644
-index 00000000..385b2649
+index 00000000..92b64512
 --- /dev/null
 +++ b/examples/cards/src/main.rs
-@@ -0,0 +1,128 @@
+@@ -0,0 +1,162 @@
 +//! 48 cards, the scene of `perf-bench`'s `static_repaint`. `cards` counts in every badge each frame, and with
 +//! CARDS=one only in the first. KEEP=1 has each card in a `memo`, so that only those with another badge are built again.
-+//! `--frames N` runs N frames with no window; `cards list` times what comes before the pixels: the view, the layout and
-+//! the draw list.
-+use rune::{AppSpec, Color, Cx, El, Env, Runtime, TextStyle, col, el, memo, row, text};
++//! `cards list` times what comes before the pixels: the view, the layout and the draw list. `cards cpu` also paints them
++//! as in a window with no graphics card, and with FULL=1 it paints all of them every time.
++use rune::render::cpu_boot::{CpuPainter, Scene, Target, attach_text};
++use rune::{AppSpec, Color, Cx, El, Env, RendererKind, Runtime, TextStyle, Tx, col, el, memo, row, text};
++use std::time::{Duration, Instant};
 +
 +const BG: Color = Color { r: 0.015, g: 0.017, b: 0.022, a: 1.0 };
 +const CARD_BG: Color = Color { r: 0.045, g: 0.052, b: 0.068, a: 1.0 };
@@ -185,41 +154,77 @@ index 00000000..385b2649
 +}
 +
 +fn view(s: &State, _: &mut Cx<State>) -> El {
-+    let cards = s.cards.iter().enumerate().map(|(i, c)| {
-+        let key = format!("card-{i}");
++    let cards = |r: usize, some: &[Card]| some.iter().enumerate().map(|(i, c)| {
++        let key = format!("card-{}", r * 4 + i);
 +        if s.keep { memo(key, &c.badge, || card(c)) } else { card(c).key(key) }
-+    });
-+    let grid = row().key("grid").w_full().flex_wrap().gap(12.0).children(cards);
-+    col().key("root").w_full().h_full().fill(BG).padding(16.0).child(grid)
++    }).collect::<Vec<_>>();
++    // Four to a row, as in Brille, which has no `flex_wrap`. Rune is quicker with them too.
++    let rows = s.cards.chunks(4).enumerate().map(|(r, some)| row().gap(12.0).children(cards(r, some)));
++    col().key("root").w_full().h_full().fill(BG).padding(16.0).gap(12.0).children(rows)
++}
++
++/// The change comes at once, as one from `poll` does. After `invalidate`, the badges would glide to their new widths.
++fn next(s: &mut State, tx: &mut Tx) {
++    s.step();
++    tx.instant();
++}
++
++fn pause(epoch: Instant, i: usize) {
++    std::thread::sleep((epoch + Duration::from_secs_f64(i as f64 / 120.)).saturating_duration_since(Instant::now()));
++}
++
++/// What `HeadlessCpu` and a window that opens on the CPU do, with only this in the time.
++fn time_on_cpu(paints: bool) {
++    let has = |name: &str| std::env::var_os(name).is_some();
++    let (paced, full) = (has("PACED"), has("FULL"));
++    let n = std::env::var("CARD_FRAMES").map_or(1000, |n| n.parse().unwrap());
++    let (w, h) = (2560, 2600);
++    let mut rt = Runtime::new(State::new(), view, (1280.0, 1300.0), Env { system_dark: true, scale: 2.0 });
++    if paints {
++        rt.set_renderer_kind(RendererKind::Cpu);
++        attach_text(&mut rt.text.atlas);
++    }
++    // As `painter_threads` has it.
++    let threads = std::thread::available_parallelism().map_or(4, |n| n.get()).clamp(1, 12);
++    let mut painter = CpuPainter::new(threads);
++    let mut pixels = vec![0u8; if paints { (w * h * 4) as usize } else { 0 }];
++    let (mut times, mut dirty, mut tiles) = (Vec::with_capacity(n), 0, 0);
++    let epoch = Instant::now();
++    for i in 0..240 + n {
++        if paced { pause(epoch, i); }
++        let start = Instant::now();
++        rt.update(next);
++        rt.frame(1.0 / 120.0);
++        let list = start.elapsed();
++        if paints {
++            if full { painter.forget(); }
++            painter.fill_masks(&mut rt.text.atlas);
++            let scene = Scene::new(&rt.instances, &rt.text.atlas, &rt.images, (w, h), rt.clear_color())
++                .lcd(!rt.transparent && rt.text.atlas.lcd)
++                .srgb_blend(rt.srgb_blend())
++                .fade_stops(rt.fade_stops())
++                .font_smoothing(rt.font_smoothing());
++            let painted = painter.paint(&scene, &mut Target::new(&mut pixels, w, h)).unwrap();
++            if i >= 240 { (dirty, tiles) = (dirty + painted.dirty_tiles, tiles + painted.tiles); }
++        }
++        let done = if paints { start.elapsed() } else { Duration::ZERO };
++        // The frame has made its whole draw list by itself.
++        assert_eq!(rt.instances().len(), 4359);
++        if i >= 240 { times.push((start.duration_since(epoch), list, done)); }
++    }
++    eprintln!("Rune {} instances, {} glyphs", rt.instances().len(), rt.stats.glyphs);
++    if paints { eprintln!("Rune painted {:.1}% of {w}x{h} with {threads} threads", 100. * dirty as f64 / tiles as f64); }
++    if let Some(path) = std::env::var_os("SNAP") { std::fs::write(path, pixels).unwrap(); }
++    for (t, list, done) in times { println!("S {} {} 0 {}", t.as_nanos(), list.as_nanos(), done.as_nanos()); }
 +}
 +
 +fn main() {
-+    if std::env::args().nth(1).as_deref() == Some("list") {
-+        let mut rt = Runtime::new(State::new(), view, (1280.0, 1300.0), Env { system_dark: true, scale: 2.0 });
-+        let n = std::env::var("CARD_FRAMES").map_or(1000, |n| n.parse().unwrap());
-+        let paced = std::env::var_os("PACED").is_some();
-+        let epoch = std::time::Instant::now();
-+        let mut times = Vec::with_capacity(n);
-+        for i in 0..240+n {
-+            if paced {
-+                let deadline = epoch + std::time::Duration::from_secs_f64(i as f64 / 120.);
-+                std::thread::sleep(deadline.saturating_duration_since(std::time::Instant::now()));
-+            }
-+            let start = std::time::Instant::now();
-+            rt.state.step();
-+            rt.invalidate();
-+            rt.frame(1.0 / 120.0);
-+            let time = start.elapsed();
-+            // The frame has made its whole draw list by itself.
-+            assert_eq!(rt.instances().len(), 4359);
-+            if i >= 240 { times.push((start.duration_since(epoch),time)); }
-+        }
-+        eprintln!("Rune list {} instances, {} glyphs", rt.instances().len(), rt.stats.glyphs);
-+        for (t,d) in times { println!("S {} {} 0 0", t.as_nanos(), d.as_nanos()); }
-+        return;
++    match std::env::args().nth(1).as_deref() {
++        Some("list") => return time_on_cpu(false),
++        Some("cpu") => return time_on_cpu(true),
++        _ => {}
 +    }
 +    if let Ok(n) = std::env::var("CARD_FRAMES") {
-+        use std::time::{Instant,Duration};
 +        let n: usize = n.parse().unwrap();
 +        let paced = std::env::var_os("PACED").is_some();
 +        let wait = std::env::var_os("WAIT").is_some();
@@ -235,13 +240,9 @@ index 00000000..385b2649
 +        let mut samples = Vec::with_capacity(n);
 +        let epoch = Instant::now();
 +        for i in 0..warm+n {
-+            if paced {
-+                let deadline = epoch + Duration::from_secs_f64(i as f64/120.);
-+                std::thread::sleep(deadline.saturating_duration_since(Instant::now()));
-+            }
++            if paced { pause(epoch, i); }
 +            let start = Instant::now();
-+            runner.state_mut().step();
-+            runner.runtime_mut().invalidate();
++            runner.update(next);
 +            let timing = runner.step_frame().unwrap();
 +            let (submit,done) = runner.cards_times();
 +            assert_eq!(timing.frame_index, i as u64);

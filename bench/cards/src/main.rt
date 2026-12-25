@@ -67,8 +67,9 @@ struct Sample {
     done: u128,
 }
 
-/// Draws `count` frames after 240 that don't count, and says how many pixels each drew.
-fn measure(all: bool, whole: bool, paced: bool, count: usize) -> (Vec<Sample>, u64) {
+/// Draws `count` frames after 240 that don't count, and says how many pixels each drew. Without `paints` it only lays them
+/// out.
+fn measure(all: bool, paints: bool, whole: bool, paced: bool, count: usize) -> (Vec<Sample>, u64) {
     let mut r = Runtime::new(new_state(all), view, (1280.0, 1300.0), Env { is_dark: true, scale: 2.0 });
     r.finish_motion();
     r.render();
@@ -88,8 +89,8 @@ fn measure(all: bool, whole: bool, paced: bool, count: usize) -> (Vec<Sample>, u
         r.touch();
         r.frame(1.0 / 120.0);
         let list = start.elapsed();
-        let areas = r.render();
-        let done = start.elapsed();
+        let areas = if paints { r.render() } else { Vec::new() };
+        let done = if paints { start.elapsed() } else { Duration::ZERO };
         if i >= 240 {
             samples.push(Sample { start: start.duration_since(epoch).as_nanos(), list: list.as_nanos(), done: done.as_nanos() });
             for area in areas {
@@ -116,7 +117,7 @@ fn main() -> u8 {
             return 1;
         };
         let all = std::env::var("CARDS").map_or(true, |v| v != "one");
-        let (samples, pixels) = measure(all, is_set("FULL"), is_set("PACED"), count);
+        let (samples, pixels) = measure(all, !is_set("NO_PAINT"), is_set("FULL"), is_set("PACED"), count);
         eprintln!("Brille {pixels} of {} pixels", 2560 * 2600);
         for s in samples {
             println!("S {} {} 0 {}", s.start, s.list, s.done);
@@ -129,7 +130,7 @@ fn main() -> u8 {
     let _ = std::fs::write("build/cards.png", png::encode(r.pixels()));
     for all in [true, false] {
         for whole in [false, true] {
-            let (samples, pixels) = measure(all, whole, is_set("PACED"), 1000);
+            let (samples, pixels) = measure(all, true, whole, is_set("PACED"), 1000);
             let (list, _) = median(samples.iter().map(|s| s.list).collect());
             let (frame, most) = median(samples.iter().map(|s| s.done).collect());
             println!(

@@ -80,24 +80,28 @@ def build():
 def cases(change, pace):
     """What runs, the options and variables for it, and what it has to say about its scene."""
     frames = {"CARDS": change, "CARD_FRAMES": str(a.frames), **({"PACED": "1"} if pace == "120" else {})}
-    painter = ["--frames", str(WARM + a.frames), "--fps", "120", *(["--realtime"] if pace == "120" else [])]
-    on_cpu = {"CARDS": change, "CPU_SAMPLES": "1", "RUNE_CPU_FIRST": "only"}
-    lists, painted = "4359 instances, 4262 glyphs", "CpuPainter 2560x2600"
+    test, keep, full = ["--test", change], {"KEEP": "1"}, {"FULL": "1"}
+    painted, laid_out = "of 6656000 pixels", "Brille 0 of 6656000 pixels"
+    rune, gpui = "4359 instances, 4262 glyphs", "4262 glyphs"
     found = [
-        ("brille", "brille", [], frames, "of 6656000 pixels"),
-        ("rune-cpu", "rune", painter, on_cpu, painted),
-        ("rune-list", "rune", ["list"], frames, lists),
-        ("gpui-list", "gpui", ["--test", change], {**frames, "NO_GPU": "1"}, "4262 glyphs"),
+        ("brille-list", "brille", [], {**frames, "NO_PAINT": "1"}, laid_out),
+        ("rune-list", "rune", ["list"], frames, rune),
+        ("gpui-list", "gpui", test, {**frames, "NO_GPU": "1"}, gpui),
+        ("brille", "brille", [], frames, painted),
+        ("rune-cpu", "rune", ["cpu"], frames, rune),
     ]
     if pace == "fast":
-        found.append(("rune-cpu-12", "rune", painter, on_cpu, painted))
+        found.append(("rune-cpu-12", "rune", ["cpu"], frames, rune))
     if (change, pace) == ("all", "fast"):
-        found.append(("brille-full", "brille", [], {**frames, "FULL": "1"}, "Brille 6656000 of 6656000 pixels"))
+        found += [
+            ("brille-full", "brille", [], {**frames, **full}, "Brille 6656000 " + painted),
+            ("rune-cpu-full", "rune", ["cpu"], {**frames, **full}, "Rune painted 100.0%"),
+        ]
     if (change, pace) == ("one", "fast"):
         found += [
-            ("rune-cpu-keep", "rune", painter, {**on_cpu, "KEEP": "1"}, painted),
-            ("rune-list-keep", "rune", ["list"], {**frames, "KEEP": "1"}, lists),
-            ("gpui-list-keep", "gpui", ["--test", change], {**frames, "NO_GPU": "1", "KEEP": "1"}, "4262 glyphs"),
+            ("rune-list-keep", "rune", ["list"], {**frames, **keep}, rune),
+            ("gpui-list-keep", "gpui", test, {**frames, **keep, "NO_GPU": "1"}, gpui),
+            ("rune-cpu-keep", "rune", ["cpu"], {**frames, **keep}, rune),
         ]
     return found
 
@@ -124,7 +128,7 @@ def busy():
 
 def run(name, program, options, variables, sign):
     """One process. What it printed goes into a file, and all but the frames gets a # before it."""
-    clean = {k: v for k, v in os.environ.items() if not re.match(r"CARD|RUNE_|GPUI_|PACED|FULL|WAIT|SNAP|KEEP|NO_GPU|(WAYLAND_)?DISPLAY", k)}
+    clean = {k: v for k, v in os.environ.items() if not re.match(r"CARD|RUNE_|GPUI_|PACED|FULL|WAIT|SNAP|KEEP|NO_PAINT|NO_GPU|(WAYLAND_)?DISPLAY", k)}
     cores = ALL if "-12-" in name else CORE
     for _ in range(5):
         until = time.monotonic() + a.wait
@@ -141,8 +145,8 @@ def run(name, program, options, variables, sign):
         if is_quiet:
             break
     lines = done.stdout.splitlines()
-    frames = [line for line in lines if re.match(r"[SC] \d", line)]
-    said = [line for line in done.stderr.splitlines() + lines if line and not re.match(r"[SC] \d", line)]
+    frames = [line for line in lines if re.match(r"S \d", line)]
+    said = [line for line in done.stderr.splitlines() + lines if line and not re.match(r"S \d", line)]
     if done.returncode or len(frames) != a.frames or not any(sign in line for line in said):
         sys.exit(f"{name} printed {len(frames)} frames, and:\n" + "\n".join(said))
     command = " ".join([*(f"{k}={v}" for k, v in variables.items()), "cards", *options])

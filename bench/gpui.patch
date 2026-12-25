@@ -106,17 +106,18 @@ index e696df4..cd86134 100644
  harness = false
 diff --git a/crates/gpui_platform/benches/cards.rs b/crates/gpui_platform/benches/cards.rs
 new file mode 100644
-index 0000000..2bfec2a
+index 0000000..cd73882
 --- /dev/null
 +++ b/crates/gpui_platform/benches/cards.rs
-@@ -0,0 +1,130 @@
+@@ -0,0 +1,131 @@
 +//! The 48 cards of Rune's `perf-bench`, for a comparison. Every badge, or only the first, changes each frame. With KEEP=1
 +//! each card is a view of its own, `cached` as the panes in `realistic_ui.rs` are.
 +use std::{borrow::Cow, fmt, time::Duration};
 +
 +use gpui::prelude::*;
 +use gpui::{
-+    BenchAppContext, BenchWindowContext, Context, Div, Entity, FontWeight, SharedString, StyleRefinement, Window, div, px, rgb, rgba, size,
++    BenchAppContext, BenchWindowContext, Context, Div, Entity, FontWeight, SharedString, StyleRefinement, Window, div,
++    px, rgb, rgba, size,
 +};
 +
 +struct Card { title: SharedString, subtitle: SharedString, badge: SharedString }
@@ -160,7 +161,7 @@ index 0000000..2bfec2a
 +
 +impl Render for Cards {
 +    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
-+        window_of(self.cards.iter().enumerate().map(|(i, c)| c.show().id(("card", i))))
++        window_of(self.cards.iter().map(Card::show))
 +    }
 +}
 +

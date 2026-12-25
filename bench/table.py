@@ -6,7 +6,7 @@
 
 A run is a file PROGRAM-CHANGE-PACE-NUMBER.txt with what the program printed. Each frame of it is a line, which is either
 "S", when it began, the time until it was given to the graphics card or was laid out, that on the card, and all of it,
-in nanoseconds, or "C" and all of it in milliseconds, from Rune's own painter on the CPU.
+in nanoseconds, or "C" and all of it in milliseconds, as Rune's own painter on the CPU gave it in the first measurement.
 """
 import re
 import statistics
@@ -18,11 +18,11 @@ ALL, ONE = ("all", "every badge changes"), ("one", "one badge changes")
 KEPT = ("one", "one badge changes, and the app keeps the other cards")
 # The rows: what they say, the programs in each column, which time, and what changes.
 ROWS = [
-    ("Prepared on one core", ("brille", "rune-list", "gpui-list"), PREPARED, (ALL, ONE)),
+    ("Prepared on one core", ("brille-list", "rune-list", "gpui-list"), PREPARED, (ALL, ONE)),
     ("Prepared on one core", (None, "rune-list-keep", "gpui-list-keep"), PREPARED, [KEPT]),
     ("Painted on one core", ("brille", "rune-cpu", None), DONE, (ALL, ONE)),
     ("Painted on one core", (None, "rune-cpu-keep", None), DONE, [KEPT]),
-    ("Painted on one core", ("brille-full", None, None), DONE, [("all", "every pixel drawn again")]),
+    ("Painted on one core", ("brille-full", "rune-cpu-full", None), DONE, [("all", "every pixel drawn again")]),
     ("Painted with up to 12 threads", (None, "rune-cpu-12", None), DONE, (ALL, ONE)),
     ("On the graphics card", (None, "rune-gpu", "gpui-gpu"), DONE, (ALL, ONE)),
 ]
