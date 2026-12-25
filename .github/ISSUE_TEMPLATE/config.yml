@@ -3,3 +3,6 @@ contact_links:
   - name: A hole in security
     url: https://github.com/pb3975/brille/security/advisories/new
     about: Please report it here and not in public.
+  - name: Something about one of the six apps
+    url: https://github.com/pb3975/brille-apps/issues/new
+    about: The word processor, the spreadsheet, the calculator, the pictures, the molecules and the pinball table have a repository of their own.

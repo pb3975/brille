@@ -1,11 +1,11 @@
 name: Something is wrong
-description: The library or an app does something that it shouldn't, or a claim here isn't right
+description: The library does something that it shouldn't, or a claim here isn't right
 body:
   - type: textarea
     id: what
     attributes:
       label: What happened, and what did you expect?
-      description: Say which program it was, and which steps lead there. A picture helps.
+      description: Say which app it was, and which steps lead there. A picture helps.
     validations:
       required: true
   - type: textarea

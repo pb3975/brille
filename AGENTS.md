@@ -10,13 +10,14 @@
 | `crates/paint` | Shapes, fonts, text, pictures and PNG, drawn on the CPU |
 | `crates/brille` | Elements, layout, motion, input and the window. `x11/` speaks to the display, and `headless.rt` runs an app without one |
 | `crates/kit` | The components: buttons, menus, dialogs and the rest |
-| `examples` | `hello`, `gallery` with all components, and `monitor` |
-| `apps` | The six sample apps. `office` is what Folio and Tally share |
+| `examples` | `counter`, which is the app at the top of the README, `hello`, `gallery` with the components, and `monitor` |
 | `bench` | The comparison with Rune and GPUI |
 | `fonts` | The fonts' licenses, and the script that makes the embedded versions |
-| `tools` | Everything below |
+| `tools` | Everything below. `harness` is the program that runs a crate's tests, and `probe` an app for `window_test.py` |
 
-Only `crates/kernel` has contracts. The rest is in the Rust dialect, for which the prover shows memory safety by itself.
+The six larger apps and the film are in [brille-apps](https://github.com/pb3975/brille-apps), which has this repository as a submodule. Its scripts use those in `tools`, so try them there too if you change one.
+
+Only `crates/kernel` has contracts. The rest is in the Rust dialect, for which the prover shows memory safety nearly by itself: one call of `poll` in `crates/brille` has a proof by hand. No test tells you if such a call is wrong, only the prover does.
 
 ## Commands
 
@@ -25,9 +26,10 @@ Only `crates/kernel` has contracts. The rest is in the Rust dialect, for which t
 | `tools/get-rattle.sh` | Gets the compiler and its library, for all but proving. With `--proofs`, for proving too |
 | `tools/build.sh [--o3] FOLDER` | Builds `build/dev/NAME`, or `build/o3/NAME`, with no proofs |
 | `tools/test.sh [FOLDER]` | Runs the tests of one crate or of all, with no proofs |
-| `tools/window_test.py` | Drives `build/dev/gallery` in a private X11 display, and compares each pixel with a run without a window |
-| `tools/bazel.sh test //...` | Proves everything and runs the tests. `//apps/adder/...` is one app |
-| `tools/package.sh` | Proves and packs the programs of a release |
+| `tools/window_test.py` | Drives `build/dev/gallery` in a private X11 display, and compares each pixel with a run without a window. Build that first |
+| `tools/outside_test.sh` | Does what the README says about an app of your own, word for word, with the last commit. With `--proofs`, it proves that app too |
+| `tools/bazel.sh test //...` | Proves everything and runs the tests. `//crates/kit/...` is one crate and what is below it |
+| `tools/package.sh` | Proves and packs the programs of a release, the gallery and the counter |
 | `tools/library.sh` | Builds Rattle's library from its source, if you have made the compiler yourself |
 | `tools/pack-rattle.sh` | Makes the files that `tools/get-rattle.sh` gets, once for each version of Rattle |
 
@@ -35,11 +37,11 @@ Several clones can share a toolchain: link `.toolchain` to that of the first.
 
 ## CI
 
-`.github/workflows/ci.yml` runs on each push to `main` and on each pull request. One job builds, tests, and drives a real window under Xvfb. The others prove all of it, one app each. While the repository is private, its variable `CI_RUNS_ON` keeps them on our own runners. Those only serve private repositories, so delete the variable when the repository becomes public.
+`.github/workflows/ci.yml` runs on each push to `main` and on each pull request. One job builds, tests, drives a real window under Xvfb, and makes an app as the README says. The other proves everything. Once a week and when it is started by hand, that one also checks the proofs of Rattle's own library. While the repository is private, its variable `CI_RUNS_ON` keeps them on our own runners. Those only serve private repositories, so delete the variable when the repository becomes public.
 
 ## Releases
 
-A new version of Rattle: build its compiler, run `tools/pack-rattle.sh`, put both files in a release named `rattle-COMMIT`, and the commit and the sums in `tools/get-rattle.sh`. A new version of Brille: change `version` in `MODULE.bazel`, commit, run `tools/package.sh`, and put both files from `build/release` in a release named `vVERSION`.
+A new version of Rattle: build its compiler, run `tools/pack-rattle.sh`, put both files in a release named `rattle-COMMIT`, and the commit and the sums in `tools/get-rattle.sh`. brille-apps gets it from here too. A new version of Brille: change `version` in `MODULE.bazel`, commit, run `tools/package.sh`, and put both files from `build/release` in a release named `vVERSION`.
 
 ## Rules
 
