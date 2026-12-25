@@ -10,6 +10,7 @@ set -euo pipefail
 # shellcheck source=tools/toolchain.sh
 source "$(dirname "$0")/toolchain.sh"
 IFS=$'\n'  # A folder can have a space in its name.
+[ -x "$RATTLE" ] || stop "there is no compiler at $RATTLE. ${brille}tools/get-rattle.sh gets one"
 
 level=dev tests= options=()
 while [[ ${1:-} == --* ]]; do
