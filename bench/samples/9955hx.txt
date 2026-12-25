@@ -1,0 +1,286 @@
+building
+brille-list-all-fast-1 
+rune-list-all-fast-1 
+gpui-list-all-fast-1 
+brille-all-fast-1 
+rune-cpu-all-fast-1 
+rune-cpu-12-all-fast-1 
+brille-full-all-fast-1 
+rune-cpu-full-all-fast-1 
+rune-cpu-12-full-all-fast-1 
+brille-list-all-120-1 
+rune-list-all-120-1 
+gpui-list-all-120-1 
+brille-all-120-1 
+rune-cpu-all-120-1 
+brille-list-one-fast-1 
+rune-list-one-fast-1 
+gpui-list-one-fast-1 
+brille-one-fast-1 
+rune-cpu-one-fast-1 
+rune-cpu-12-one-fast-1 
+rune-list-keep-one-fast-1 
+gpui-list-keep-one-fast-1 
+rune-cpu-keep-one-fast-1 
+brille-list-one-120-1 
+rune-list-one-120-1 
+gpui-list-one-120-1 
+brille-one-120-1 
+rune-cpu-one-120-1 
+rune-cpu-one-120-2 
+brille-one-120-2 
+gpui-list-one-120-2 
+rune-list-one-120-2 
+brille-list-one-120-2 
+rune-cpu-keep-one-fast-2 
+gpui-list-keep-one-fast-2 
+rune-list-keep-one-fast-2 
+rune-cpu-12-one-fast-2 
+rune-cpu-one-fast-2 
+brille-one-fast-2 
+gpui-list-one-fast-2 
+rune-list-one-fast-2 
+brille-list-one-fast-2 
+rune-cpu-all-120-2 
+brille-all-120-2 
+gpui-list-all-120-2 
+rune-list-all-120-2 
+brille-list-all-120-2 
+rune-cpu-12-full-all-fast-2 
+rune-cpu-full-all-fast-2 
+brille-full-all-fast-2 
+rune-cpu-12-all-fast-2 
+rune-cpu-all-fast-2 
+brille-all-fast-2 
+gpui-list-all-fast-2 
+rune-list-all-fast-2 
+brille-list-all-fast-2 
+brille-list-all-fast-3 
+rune-list-all-fast-3 
+gpui-list-all-fast-3 
+brille-all-fast-3 
+rune-cpu-all-fast-3 
+rune-cpu-12-all-fast-3 
+brille-full-all-fast-3 
+rune-cpu-full-all-fast-3 
+rune-cpu-12-full-all-fast-3 
+brille-list-all-120-3 
+rune-list-all-120-3 
+gpui-list-all-120-3 
+brille-all-120-3 
+rune-cpu-all-120-3 
+brille-list-one-fast-3 
+rune-list-one-fast-3 
+gpui-list-one-fast-3 
+brille-one-fast-3 
+rune-cpu-one-fast-3 
+rune-cpu-12-one-fast-3 
+rune-list-keep-one-fast-3 
+gpui-list-keep-one-fast-3 
+rune-cpu-keep-one-fast-3 
+brille-list-one-120-3 
+rune-list-one-120-3 
+gpui-list-one-120-3 
+brille-one-120-3 
+rune-cpu-one-120-3 
+rune-cpu-one-120-4 
+brille-one-120-4 
+gpui-list-one-120-4 
+rune-list-one-120-4 
+brille-list-one-120-4 
+rune-cpu-keep-one-fast-4 
+gpui-list-keep-one-fast-4 
+rune-list-keep-one-fast-4 
+rune-cpu-12-one-fast-4 
+rune-cpu-one-fast-4 
+brille-one-fast-4 
+gpui-list-one-fast-4 
+rune-list-one-fast-4 
+brille-list-one-fast-4 
+rune-cpu-all-120-4 
+brille-all-120-4 
+gpui-list-all-120-4 
+rune-list-all-120-4 
+brille-list-all-120-4 
+rune-cpu-12-full-all-fast-4 
+rune-cpu-full-all-fast-4 
+brille-full-all-fast-4 
+rune-cpu-12-all-fast-4 
+rune-cpu-all-fast-4 
+brille-all-fast-4 
+gpui-list-all-fast-4 
+rune-list-all-fast-4 
+brille-list-all-fast-4 
+brille-list-all-fast-5 
+rune-list-all-fast-5 
+gpui-list-all-fast-5 
+brille-all-fast-5 
+rune-cpu-all-fast-5 
+rune-cpu-12-all-fast-5 
+brille-full-all-fast-5 
+rune-cpu-full-all-fast-5 
+rune-cpu-12-full-all-fast-5 
+brille-list-all-120-5 
+rune-list-all-120-5 
+gpui-list-all-120-5 
+brille-all-120-5 
+rune-cpu-all-120-5 
+brille-list-one-fast-5 
+rune-list-one-fast-5 
+gpui-list-one-fast-5 
+brille-one-fast-5 
+rune-cpu-one-fast-5 
+rune-cpu-12-one-fast-5 
+rune-list-keep-one-fast-5 
+gpui-list-keep-one-fast-5 
+rune-cpu-keep-one-fast-5 
+brille-list-one-120-5 
+rune-list-one-120-5 
+gpui-list-one-120-5 
+brille-one-120-5 
+rune-cpu-one-120-5 
+rune-cpu-one-120-6 
+brille-one-120-6 
+gpui-list-one-120-6 
+rune-list-one-120-6 
+brille-list-one-120-6 
+rune-cpu-keep-one-fast-6 
+gpui-list-keep-one-fast-6 
+rune-list-keep-one-fast-6 
+rune-cpu-12-one-fast-6 
+rune-cpu-one-fast-6 
+brille-one-fast-6 
+gpui-list-one-fast-6 
+rune-list-one-fast-6 
+brille-list-one-fast-6 
+rune-cpu-all-120-6 
+brille-all-120-6 
+gpui-list-all-120-6 
+rune-list-all-120-6 
+brille-list-all-120-6 
+rune-cpu-12-full-all-fast-6 
+rune-cpu-full-all-fast-6 
+brille-full-all-fast-6 
+rune-cpu-12-all-fast-6 
+rune-cpu-all-fast-6 
+brille-all-fast-6 
+gpui-list-all-fast-6 
+rune-list-all-fast-6 
+brille-list-all-fast-6 
+round 2, 120: medians within 1.7% of those of the round before, at most in brille-list-all
+round 2, fast: medians within 4.0% of those of the round before, at most in rune-cpu-12-full-all
+brille-list-all-fast-7 
+rune-list-all-fast-7 
+gpui-list-all-fast-7 
+brille-all-fast-7 
+rune-cpu-all-fast-7 
+rune-cpu-12-all-fast-7 
+brille-full-all-fast-7 
+rune-cpu-full-all-fast-7 
+rune-cpu-12-full-all-fast-7 
+brille-list-all-120-7 
+rune-list-all-120-7 
+gpui-list-all-120-7 
+brille-all-120-7 
+rune-cpu-all-120-7 
+brille-list-one-fast-7 
+rune-list-one-fast-7 
+gpui-list-one-fast-7 
+brille-one-fast-7 
+rune-cpu-one-fast-7 
+rune-cpu-12-one-fast-7 
+rune-list-keep-one-fast-7 
+gpui-list-keep-one-fast-7 
+rune-cpu-keep-one-fast-7 
+brille-list-one-120-7 
+rune-list-one-120-7 
+gpui-list-one-120-7 
+brille-one-120-7 
+rune-cpu-one-120-7 
+rune-cpu-one-120-8 
+brille-one-120-8 
+gpui-list-one-120-8 
+rune-list-one-120-8 
+brille-list-one-120-8 
+rune-cpu-keep-one-fast-8 
+gpui-list-keep-one-fast-8 
+rune-list-keep-one-fast-8 
+rune-cpu-12-one-fast-8 
+rune-cpu-one-fast-8 
+brille-one-fast-8 
+gpui-list-one-fast-8 
+rune-list-one-fast-8 
+brille-list-one-fast-8 
+rune-cpu-all-120-8 
+brille-all-120-8 
+gpui-list-all-120-8 
+rune-list-all-120-8 
+brille-list-all-120-8 
+rune-cpu-12-full-all-fast-8 
+rune-cpu-full-all-fast-8 
+brille-full-all-fast-8 
+rune-cpu-12-all-fast-8 
+rune-cpu-all-fast-8 
+brille-all-fast-8 
+gpui-list-all-fast-8 
+rune-list-all-fast-8 
+brille-list-all-fast-8 
+brille-list-all-fast-9 
+rune-list-all-fast-9 
+gpui-list-all-fast-9 
+brille-all-fast-9 
+rune-cpu-all-fast-9 
+rune-cpu-12-all-fast-9 
+brille-full-all-fast-9 
+rune-cpu-full-all-fast-9 
+rune-cpu-12-full-all-fast-9 
+brille-list-all-120-9 
+rune-list-all-120-9 
+gpui-list-all-120-9 
+brille-all-120-9 
+rune-cpu-all-120-9 
+brille-list-one-fast-9 
+rune-list-one-fast-9 
+gpui-list-one-fast-9 
+brille-one-fast-9 
+rune-cpu-one-fast-9 
+rune-cpu-12-one-fast-9 
+rune-list-keep-one-fast-9 
+gpui-list-keep-one-fast-9 
+rune-cpu-keep-one-fast-9 
+brille-list-one-120-9 
+rune-list-one-120-9 
+gpui-list-one-120-9 
+brille-one-120-9 
+rune-cpu-one-120-9 
+round 3, 120: medians within 0.0% of those of the round before, at most in rune-list-one
+round 3, fast: medians within 1.6% of those of the round before, at most in rune-cpu-12-full-all
+| One frame right after the other, in ms: median / 95% within | Brille | Rune | GPUI |
+|---|---|---|---|
+| Prepared on one core, every badge changes | 0.92 / 0.92 | 0.60 / 0.61 | 0.85 / 0.86 |
+| Prepared on one core, one badge changes | 0.92 / 0.92 | 0.09 / 0.09 | 0.50 / 0.51 |
+| Prepared on one core, one badge changes, and the app keeps the other cards | – | 0.07 / 0.08 | 0.17 / 0.18 |
+| Painted on one core, every badge changes | 3.56 / 3.59 | 2.74 / 2.92 | – |
+| Painted on one core, one badge changes | 0.93 / 0.93 | 0.13 / 0.14 | – |
+| Painted on one core, one badge changes, and the app keeps the other cards | – | 0.12 / 0.12 | – |
+| Painted on one core, every pixel drawn again | 5.63 / 5.75 | 8.49 / 8.59 | – |
+| Painted with up to 12 threads, every badge changes | – | 1.82 / 2.01 | – |
+| Painted with up to 12 threads, one badge changes | – | 0.13 / 0.14 | – |
+| Painted with up to 12 threads, every pixel drawn again | – | 1.84 / 1.96 | – |
+
+| 120 frames a second, in ms: median / 95% within | Brille | Rune | GPUI |
+|---|---|---|---|
+| Prepared on one core, every badge changes | 1.71 / 2.02 | 1.76 / 2.07 | 1.87 / 2.13 |
+| Prepared on one core, one badge changes | 1.71 / 2.01 | 0.95 / 1.10 | 1.38 / 1.65 |
+| Painted on one core, every badge changes | 4.64 / 5.02 | 3.58 / 3.95 | – |
+| Painted on one core, one badge changes | 1.76 / 2.05 | 1.04 / 1.23 | – |
+
+Each number is the median of 9 runs.
+CPU: AMD Ryzen 9 9955HX 16-Core Processor, logical CPUs 2 and 18, governor powersave
+Linux 7.0.0-30-generic, 2026-12-25, load 1.4 before
+Brille 07d19ef2e22ef1afd81a02d81a91c184854c7116, proved
+Rune 6b12813ddc7f6b9ff3ba2060353fcb46e2cd7e8e, rustc 1.99.1 (58cf8f9c3 2026-10-13)
+GPUI 3a887c8b1ecff68d0783a5383626f877ffda44fb, rustc 1.100.0 (0ef1bc386 2026-11-09)
+RUSTFLAGS=-C target-cpu=x86-64-v3 CARGO_PROFILE_PERF_LTO=fat CARGO_PROFILE_PERF_CODEGEN_UNITS=1 CARGO_PROFILE_BENCH_LTO=fat
+Each run has 1000 frames. Those before don't count: 240, and a second
+
