@@ -173,6 +173,7 @@ fn undo_filter(filter: u8, row: &mut [u8], above: &[u8], back: usize) -> Option<
             1 => left,
             2 => up,
             3 => ((left as u32 + up as u32) / 2) as u8,
+            // Paeth's filter: whichever of the three is nearest to the guess.
             4 => {
                 let corner = if i >= back { above[i - back] } else { 0 };
                 let guess = left as i32 + up as i32 - corner as i32;

@@ -2,7 +2,7 @@ from RattleGenerated.Prelude use ThisTarget
 mod invariants ⦃this_target : ThisTarget⦄ where
 
 from Rattle.brille_kernel.crate.given use pixels-fill-given, share-share-given, share-total-given, span-topmost-given
-from Rattle.brille_kernel.specs use AllBelow, HitAt, sum
+from Rattle.brille_kernel.specs use AllBelow, HitAt, shares, sum
 from Prim.Native.Nat use suc, zero
 from RattleGenerated.Prelude use
     List, None, Option, Some, [], drop, inl, inr, length, max, min, refl, ℕ, ℤ, ⊤, ◌*◌, ◌++◌, ◌+◌, ◌-◌, ◌/◌, ◌<◌,
@@ -30,7 +30,8 @@ abbrev pub share-total {𝓁} : share-total-given {𝓁, _}
 share-total = record { loop-weight = λ now. now.sum + sum now.weight-iterator ≡ sum now.weights.now }
 
 -- What is handed out and what is left make up the space. While the weights' sum fits, `weight_left` is the sum of
--- those to come, and there is no more space left than that if there wasn't at the start.
+-- those to come, and there is no more space left than that if there wasn't at the start. The parts to come are the ones
+-- that the space left and those weights have by themselves.
 abbrev pub share-share {𝓁} : share-share-given {𝓁, _}
 share-share = record {
   loop-weight = λ now.
@@ -40,5 +41,7 @@ share-share = record {
       × (sum now.weights.now < 2 ^ 64 → now.weight_left ≡ sum now.weight-iterator)
       × (0 < sum now.weights.now → sum now.weights.now < 2 ^ 64 → now.weight_left ≡ 0 → now.space_left ≡ 0)
       × (now.args.space ≤ sum now.weights.now → sum now.weights.now < 2 ^ 64
-          → (now.space_left ≤ now.weight_left) × AllBelow now.parts now.weights.now);
+          → (now.space_left ≤ now.weight_left) × AllBelow now.parts now.weights.now)
+      × (sum now.weights.now < 2 ^ 64
+          → shares now.args.space now.weights.now ≡ now.parts ++ shares now.space_left now.weight-iterator);
 }

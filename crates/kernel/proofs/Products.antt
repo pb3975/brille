@@ -34,6 +34,7 @@ Cut space weight all part rest =
     × (weight ≤ all → space ≤ all → part ≤ weight)
     × (weight ≤ all → space ≤ all → space + weight ≤ all + part)
     × (weight ≤ all → rest ≡ 0 → (all ≡ 0) ⊎ (part ≡ space))
+    × (weight ≤ all → part ≡ space * weight / all)
 
 -- A mean lies between the two.
 pub mean_above : (under over alpha : ℕ) → alpha ≤ 255
