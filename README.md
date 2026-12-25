@@ -174,16 +174,19 @@ On one core of a Ryzen 9 9955HX, which has 16 of them and 32 threads:
 
 | | Optimized | Dev build |
 |---|---|---|
-| Drawing all of 3200x2000 pixels, by page of the gallery | TO MEASURE | TO MEASURE |
-| The same with a dialog over the dimmed page | TO MEASURE | TO MEASURE |
-| The monitor, live in a window of 860x640, where rows glide to new places each second | 12% of a core | 19% of a core |
-| The same at 2x | 20% of a core | 43% of a core |
+| Drawing all of 3200x2000 pixels, by page of the gallery | 2.2 to 3.8 ms | 4.5 to 7.5 ms |
+| The same with a dialog over the dimmed page | 7 ms | 30 ms |
+| The monitor, live in a window of 860x640, where rows glide to new places each second | 11% of a core | 18% of a core |
+| The same at 2x | 16% of a core | 36% of a core |
 
-The gallery shows its first frame TO MEASURE ms after it starts, and takes TO MEASURE MB of memory. In a window of 2560x2600 pixels it takes TO MEASURE MB.
+On Xvfb, the optimized gallery shows its first frame 6 ms after it starts, and takes 6 MB of memory. In a window of 2560x2600 pixels it takes 53 MB. [window.txt](bench/samples/window.txt) has all of these numbers, each with its command.
 
 The first two rows end with the pixels in Brille's memory. Sending them to the X server comes on top. For a whole window of the gallery that takes about as long as painting it, since Brille doesn't use shared memory yet. Usually far less is redrawn, since only the areas that changed are. An app where nothing moves waits for events, and uses no CPU.
 
-[bench](bench/README.md) compares Brille with Rune and GPUI on one scene, a window full of cards, on a Ryzen 9 3900X with a GeForce RTX 4060. **Both are faster.** On a graphics card it's about four times when a badge in every card changes, where Brille draws 51% of the pixels, six to seven times when Brille has to draw the whole window, and up to one and a half times when one badge changes. Rune also is without a graphics card, on one core: a little when every badge changes, and almost four times when one does, since it keeps what didn't change.
+[bench](bench/README.md) compares Brille with Rune and GPUI on one scene, a window full of cards. **Both are faster.**
+
+- **Without a graphics card,** on one core of the same computer, Rune draws a frame seven times as fast as Brille when one badge changes, since it keeps what didn't change, and 1.3 times when a badge in every card does. GPUI has no painter for the CPU, but prepares the first of these frames almost twice as fast.
+- **With one,** a GeForce RTX 4060 beside a Ryzen 9 3900X, GPU FIGURES
 
 ## Limits
 
@@ -191,14 +194,14 @@ The first two rows end with the pixels in Brille's memory. Sending them to the X
 
 **The desktop**
 
-- On Wayland it needs XWayland. So far it has only been tested without a screen: on Xvfb, a virtual display, and in scripted sessions of GNOME, KDE, Hyprland, Sway, i3, Openbox and the window managers of Xfce and MATE.
+- On Wayland it needs XWayland. So far it has only been tested without a screen: on Xvfb, a virtual display, and in scripted sessions of GNOME, KDE, COSMIC, Hyprland, Sway, i3, Openbox and the window managers of Xfce and MATE.
 - An app has one window. Its icon is the first letter of its name, or what `App::icon` draws. GNOME shows neither, since it takes icons from installed apps only.
 - A touchpad scrolls in the steps of a wheel, since Brille doesn't read XInput 2 yet.
 - Files can't be dropped on a window, the middle button doesn't paste what is selected, and dark or light is the app's choice and not the desktop's.
 - The clipboard takes text only. A paste is cut after 64 MB, and in a field after 64 KB, and nobody is told. What an app copied is gone when it closes, unless the desktop keeps it.
 - On Hyprland a window doesn't follow a change of the monitor's scale, or a move to a monitor with another one, until it is opened again.
 - A clock limits frames to 120 a second. They aren't in step with the screen's refresh.
-- A window that is minimized draws nothing. One that is covered or on another workspace goes on drawing if the desktop doesn't say so. KDE, Sway and Hyprland don't for another workspace, and only window managers without a compositor do for a covered one.
+- A window that is minimized draws nothing. One that is covered or on another workspace goes on drawing if the desktop doesn't say so. KDE, COSMIC, Sway and Hyprland don't for another workspace, and only window managers without a compositor do for a covered one.
 - There is no sound.
 
 **Text and typing**
