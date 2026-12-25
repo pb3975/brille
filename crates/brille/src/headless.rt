@@ -28,6 +28,10 @@ pub struct Options {
     files: Vec<String>,
 }
 
+const FILE_USAGE: &str = "FILE                open this file; -- goes before a name that starts with -
+
+";
+
 const USAGE: &str = "options:
   --snap FILE       save a picture as PNG, once everything that moves has arrived
   --tree            print what is in the window: the role, text, key and place of each element, without those that
@@ -66,6 +70,11 @@ steps of a script:
   absent TEXT       fail if one does
   focus KEY         fail unless this element has the focus";
 
+/// What `--help` prints for an app that takes files from the command line, or for one that doesn't.
+fn usage(takes_files: bool) -> String {
+    format!("{}{USAGE}", if takes_files { FILE_USAGE } else { "" })
+}
+
 /// Prints this text. If nobody reads it any more, the program ends as `cat` does: without a word, and with the status that
 /// a shell gives for that.
 fn print(text: &str) -> Result<(), String> {
@@ -82,7 +91,7 @@ pub fn complain(message: &str) {
 }
 
 impl Options {
-    pub fn read(arguments: Vec<String>) -> Result<Options, String> {
+    pub fn read(arguments: Vec<String>, takes_files: bool) -> Result<Options, String> {
         let mut options = Options {
             is_headless: false,
             snap: None,
@@ -135,7 +144,7 @@ impl Options {
                 "--light" => options.is_dark = Some(false),
                 "--dark" => options.is_dark = Some(true),
                 _ if !name.starts_with('-') => options.files.push(name),
-                _ => return Err(format!("unknown option {name}\n\n{USAGE}")),
+                _ => return Err(format!("unknown option {name}\n\n{}", usage(takes_files))),
             }
         }
         options.is_headless = options.snap.is_some()
@@ -169,7 +178,7 @@ pub fn prepare<S>(mut app: App<S>, options: &Options) -> Result<App<S>, String> 
         set(&mut app.state);
     }
     for file in &options.files {
-        let open = app.on_open.ok_or_else(|| format!("unexpected argument {file}\n\n{USAGE}"))?;
+        let open = app.on_open.ok_or_else(|| format!("unexpected argument {file}\n\n{}", usage(false)))?;
         let mut tx = Tx::new();
         open(&mut app.state, file, &mut tx);
         app.is_dark = tx.dark.unwrap_or(app.is_dark);
@@ -180,7 +189,7 @@ pub fn prepare<S>(mut app: App<S>, options: &Options) -> Result<App<S>, String> 
 
 pub fn run<S>(app: App<S>, options: Options) -> u8 {
     let done = if options.help {
-        print(&format!("{USAGE}\n"))
+        print(&format!("{}\n", usage(app.on_open.is_some())))
     } else if options.list_scenes {
         print(&app.scenes.iter().map(|s| format!("{}\n", s.name)).collect::<String>())
     } else {
@@ -483,7 +492,7 @@ mod tests {
     use super::super::edit::TextEdit;
 
     fn read(arguments: &[&str]) -> Result<Options, String> {
-        Options::read(arguments.iter().map(|a| a.to_string()).collect())
+        Options::read(arguments.iter().map(|a| a.to_string()).collect(), true)
     }
 
     fn app() -> App<Vec<String>> {
@@ -503,6 +512,14 @@ mod tests {
         assert_eq!((ready.state, ready.is_dark), (vec!["a.txt".to_string(), "b.txt".to_string()], false));
         assert!(prepare(app(), &options).is_err());
         assert!(read(&["--lihgt"]).is_err());
+    }
+
+    #[test]
+    fn the_help_has_files_only_if_the_app_takes_them() {
+        assert!(usage(true).starts_with("FILE  ") && usage(true).ends_with(&usage(false)));
+        assert!(usage(false).starts_with("options:\n"));
+        assert!(read(&["-dash.txt"]).err().unwrap().contains("\nFILE  "));
+        assert!(!prepare(app(), &read(&["a.txt"]).unwrap()).err().unwrap().contains("\nFILE  "));
     }
 
     #[test]

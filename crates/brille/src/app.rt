@@ -164,7 +164,8 @@ impl<S> App<S> {
     }
 
     /// Takes files from the command line, as in `recto letter.docx`. This runs with each of them before the first view,
-    /// and after `--scene`. It can set the window's title. Without it, such an argument is an error.
+    /// and after `--scene`. It can set the window's title. `--help` says that the app takes files then. Without this, such an
+    /// argument is an error.
     pub fn on_open(mut self, run: fn(&mut S, &str, &mut Tx)) -> Self {
         self.on_open = Some(run);
         self
@@ -173,7 +174,7 @@ impl<S> App<S> {
     /// Opens the window, and returns once it is closed. If the command line has an option such as `--snap`, it runs
     /// without a window instead. It gives the process's exit status.
     pub fn run(self) -> u8 {
-        match headless::Options::read(std::env::args().skip(1).collect()) {
+        match headless::Options::read(std::env::args().skip(1).collect(), self.on_open.is_some()) {
             Err(message) => {
                 headless::complain(&message);
                 2
