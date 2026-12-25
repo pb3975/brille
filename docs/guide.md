@@ -21,7 +21,7 @@ The tools work in the repository that you call them from, and put `build/` there
 
 A crate whose `main.rt` or `lib.rt` starts with `#![dialect(Rust)]` is Rust to read and to write. Its other files don't need the line. If it is missing, the compiler doesn't say so, but gives errors such as `` `State` doesn't implement `Drop` ``. You have most of `std`: collections, strings, files, threads, `Rc`, `RefCell`, iterators and closures. There are no outside crates. Rattle's [reference](https://github.com/anthropics/rattle/blob/main/rattle/docs/REFERENCE.md) has a list of what is missing. If the compiler refuses something that Rust takes, its message says what, and writing it more plainly is nearly always enough.
 
-- **No `unsafe`.** Rattle proves that code without it has no undefined behavior, with nothing for you to write.
+- **No `unsafe`.** Rattle proves that code without it has no undefined behavior, and nearly always there is nothing for you to write. But the system calls in `std::os::linux` have conditions that only the prover checks: the count that `poll` gets has to fit its list, for example. A build without proofs takes a wrong one and can corrupt memory, though no `unsafe` is in sight. If the prover can't see by itself that a call is right, it needs [a proof](../crates/brille/proofs/Lib.antt), as Brille's own call of `poll` has.
 - A panic ends the program, as an index out of range does, or an integer that overflows. Use `get`, `checked_add`, `saturating_sub` or `wrapping_mul` where a value comes from outside.
 - `include_bytes!` and a build script aren't there. Text can come from a file with `include_str!`. Other data goes in the source, as in [faces.rt](../crates/paint/src/faces.rt).
 - A `static` that holds a pointer, as a `&[u8]` or a `&str` does, can't be proved yet when another crate reads it. Keep it private, and give it out with a function.
@@ -59,6 +59,7 @@ Give a `key` to every element that a test, a script or a person's focus has to f
 - An `on_key` around a field hears only the keys that the field doesn't use. `cx.is_typing()` says whether a field has the focus, for single letters that do something elsewhere.
 - `on_dismiss_tx` is for a list that gives the focus back when it closes. In the handler that opens it, leave the focus alone: `tx.focus` is stronger than `.autofocus()`.
 - Ctrl+C with nothing selected isn't used by a field, so the root's `on_key` can copy what the window is about.
+- Fields also know Ctrl+Insert, Shift+Delete and Shift+Insert, to copy, cut and paste. An app whose canvas copies has to take the first two itself. Shift+Insert gives it the text by `on_paste`, as Ctrl+V does.
 - A right click gives its place to `.on_menu`. Keep that place in the state, and show the kit's `context_menu` there.
 - `.scroll_to_end()` is for a log or a chat: it stays at the end as more comes, unless a person has scrolled away.
 - An app can have fonts of its own: `fonts/build.py` makes a `faces.rt` from `.ttf` files, `Fonts::add` takes each face and gives its number for `Font::new`, and `App::fonts` hands them to the window. [Tally's type_.rt](https://github.com/pb3975/brille-apps/blob/main/tally/src/type_.rt) is all of that in a few lines.
@@ -70,6 +71,26 @@ For an interface, use `.motion(spring)` and `.enter(..)`, and nothing else. For 
 
 For keys that are held, note them in `on_key` and forget them in `on_key_up`. A held key repeats, so `on_key` comes several times.
 
+A game pauses when its window loses the keyboard, since nobody can play it then. `cx.is_active()` says whether the window has it, and the view, which runs again when that changes, notes the pause in the state:
+
+```rust
+struct Game {
+    had_keys: Cell<bool>,
+    is_paused: Cell<bool>,
+    // ..
+}
+
+fn view(s: &Game, cx: &Cx) -> El<Game> {
+    let has_keys = cx.is_active();
+    if s.had_keys.replace(has_keys) && !has_keys {
+        s.is_paused.set(true);
+    }
+    // ..
+}
+```
+
+`on_frame` gives false while `is_paused` is set, and the window sleeps. A key or a button takes it back. Only the change counts, since a click on "Resume" can come before the keyboard does. Do this in the view and not in `on_frame`, which doesn't run while the window is minimized. Runs without a window always have the keyboard, and in a test `runtime.set_active(false)` takes it away.
+
 ## Threads
 
 Work that takes longer than a frame goes to a thread, with `std::thread::spawn` and a channel. A window with nothing to do sleeps, so the thread wakes it when it has something: make a `Waker`, give a clone to the thread, and the waker to `App::on_wake(&waker, |s, tx| ..)`, which takes what came. The state stays in the window's own thread, so it needs no lock.
@@ -78,7 +99,7 @@ In a script, `wake SECONDS` waits for this in real time.
 
 ## Files
 
-`App::on_open` gets the files that the command line names, and can set the title. `FilePicker` and `file_picker` in the kit are the dialogs to open and to save. `App::on_close` can ask about unsaved work first. `Tx::quit` doesn't run it, so a Ctrl+Q has to ask by itself. `Tx::title` changes the window's title, and `App::icon` draws its icon.
+`App::on_open` gets the files that the command line names, and can set the title. `FilePicker` and `file_picker` in the kit are the dialogs to open and to save. `App::on_close` can ask about unsaved work first. Menus and lists that are open have closed by themselves before it runs. `Tx::quit` doesn't run it, so a Ctrl+Q has to ask by itself. `Tx::title` changes the window's title, and `App::icon` draws its icon.
 
 Read files as if they were made to do harm. A bad one gives an error that the person sees, never a panic.
 
