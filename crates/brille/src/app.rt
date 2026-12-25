@@ -175,7 +175,7 @@ impl<S> App<S> {
     pub fn run(self) -> u8 {
         match headless::Options::read(std::env::args().skip(1).collect()) {
             Err(message) => {
-                eprintln!("{message}");
+                headless::complain(&message);
                 2
             }
             Ok(options) if options.is_headless => headless::run(self, options),
@@ -183,14 +183,14 @@ impl<S> App<S> {
                 let app = match headless::prepare(self, &options) {
                     Ok(app) => app,
                     Err(message) => {
-                        eprintln!("{message}");
+                        headless::complain(&message);
                         return 2;
                     }
                 };
                 match x11::run(app) {
                     Ok(()) => 0,
                     Err(message) => {
-                        eprintln!("{message}");
+                        headless::complain(&message);
                         1
                     }
                 }

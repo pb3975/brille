@@ -522,6 +522,20 @@ def same(name, folder, want):
     return not wrong
 
 
+def ends_quietly(program, stream, words, status, steps=""):
+    """Whether the program ends with this status and without a word if nobody reads its `stdout` or `stderr`."""
+    reader, unread = os.pipe()
+    os.close(reader)
+    streams = {"stdout": subprocess.PIPE, "stderr": subprocess.PIPE} | {stream: unread}
+    ran = subprocess.run([program, *words], input=steps, text=True, **streams)
+    os.close(unread)
+    is_quiet = ran.returncode == status and not ran.stdout and not ran.stderr
+    name = " ".join([pathlib.Path(program).name, *words])
+    print(f"ok      {name}, and nobody reads {stream}" if is_quiet else
+          f"FAILED  {name}, and nobody reads {stream}: status {ran.returncode}, and it says {ran.stdout or ran.stderr!r}")
+    return is_quiet
+
+
 def main():
     program = str(HOME / (sys.argv[1] if len(sys.argv) > 1 else "build/dev/gallery"))
     if not os.path.exists(program):
@@ -563,6 +577,18 @@ def main():
         failed |= is_early
         print("FAILED  closing: it didn't wait for what came before" if is_early else
               "ok      closing" if status == 0 else f"FAILED  closing: status {status}")
+
+        # A script ends at the tree that nobody reads, or else its last step would fail.
+        for unread in (("stdout", ["--help"], 141), ("stdout", ["--scenes"], 141), ("stdout", ["--tree"], 141),
+                       ("stdout", ["--bench", "0.05"], 141), ("stdout", ["--script", "-"], 141, "tree\nexpect nothing like this"),
+                       ("stdout", ["--tree", "--snap", str(folder / "unread.png")], 141), ("stderr", ["--script", "-"], 1, "expect nothing like this"),
+                       ("stderr", ["--unknown"], 2), ("stderr", ["--scene", "unknown"], 2), ("stderr", ["--scene", "unknown", "--tree"], 1)):
+            failed |= not ends_quietly(program, *unread)
+        with open("/dev/full", "w") as full:
+            ran = subprocess.run([program, "--help"], stdout=full, stderr=subprocess.PIPE, text=True)
+        is_told = (folder / "unread.png").exists() and ran.returncode == 1 and ran.stderr.startswith("can't print: ")
+        failed |= not is_told
+        print(f"{'ok     ' if is_told else 'FAILED '} the picture with a tree that nobody reads, and a full disk")
 
         write_theme(folder)
         extra = {"DISPLAY": DISPLAY, "BRILLE_SCALE": "", "XCURSOR_PATH": str(folder)}

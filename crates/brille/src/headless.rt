@@ -8,6 +8,7 @@ use super::input::{Button, Key, KeyPress, Mods, Tx};
 use super::runtime::{Env, Runtime};
 use brille_paint::{Fonts, png};
 use std::fs;
+use std::io::{self, ErrorKind, Read, Write};
 use std::rc::Rc;
 use std::time::{Duration, Instant};
 
@@ -64,6 +65,21 @@ steps of a script:
   includes TEXT     the same if it shows more than this
   absent TEXT       fail if one does
   focus KEY         fail unless this element has the focus";
+
+/// Prints this text. If nobody reads it any more, the program ends as `cat` does: without a word, and with the status that
+/// a shell gives for that.
+fn print(text: &str) -> Result<(), String> {
+    let mut output = io::stdout();
+    match output.write_all(text.as_bytes()).and_then(|_| output.flush()) {
+        Err(e) if e.kind() == ErrorKind::BrokenPipe => std::process::exit(141),
+        printed => printed.map_err(|e| format!("can't print: {e}")),
+    }
+}
+
+/// Says what went wrong. If nobody reads that, the exit status still tells that something did.
+pub fn complain(message: &str) {
+    let _ = writeln!(io::stderr(), "{message}");
+}
 
 impl Options {
     pub fn read(arguments: Vec<String>) -> Result<Options, String> {
@@ -153,7 +169,7 @@ pub fn prepare<S>(mut app: App<S>, options: &Options) -> Result<App<S>, String> 
         set(&mut app.state);
     }
     for file in &options.files {
-        let open = app.on_open.ok_or(format!("unexpected argument {file}\n\n{USAGE}"))?;
+        let open = app.on_open.ok_or_else(|| format!("unexpected argument {file}\n\n{USAGE}"))?;
         let mut tx = Tx::new();
         open(&mut app.state, file, &mut tx);
         app.is_dark = tx.dark.unwrap_or(app.is_dark);
@@ -163,20 +179,17 @@ pub fn prepare<S>(mut app: App<S>, options: &Options) -> Result<App<S>, String> 
 }
 
 pub fn run<S>(app: App<S>, options: Options) -> u8 {
-    if options.help {
-        println!("{USAGE}");
-        return 0;
-    }
-    if options.list_scenes {
-        for scene in &app.scenes {
-            println!("{}", scene.name);
-        }
-        return 0;
-    }
-    match drive(app, options) {
+    let done = if options.help {
+        print(&format!("{USAGE}\n"))
+    } else if options.list_scenes {
+        print(&app.scenes.iter().map(|s| format!("{}\n", s.name)).collect::<String>())
+    } else {
+        drive(app, options)
+    };
+    match done {
         Ok(()) => 0,
         Err(message) => {
-            eprintln!("{message}");
+            complain(&message);
             1
         }
     }
@@ -206,7 +219,7 @@ impl<S> Session<S> {
     }
 
     /// Draws every frame of this much time, as a window would, and prints what that cost.
-    fn bench(&mut self, seconds: f32) {
+    fn bench(&mut self, seconds: f32) -> Result<(), String> {
         let (mut thinking, mut drawing, mut worst, mut pixels) = (0.0f32, 0.0f32, 0.0f32, 0u64);
         let count = ((seconds / FRAME).ceil() as u32).max(1);
         for _ in 0..count {
@@ -222,10 +235,10 @@ impl<S> Session<S> {
             worst = worst.max(all);
         }
         let mean = |total: f32| total / count as f32 * 1000.0;
-        println!(
-            "{count} frames: {:.2} ms each, {:.2} for the view and layout and {:.2} for {} pixels; the worst took {:.2} ms",
+        print(&format!(
+            "{count} frames: {:.2} ms each, {:.2} for the view and layout and {:.2} for {} pixels; the worst took {:.2} ms\n",
             mean(thinking + drawing), mean(thinking), mean(drawing), pixels / count as u64, worst * 1000.0
-        );
+        ))
     }
 
     fn snap(&mut self, path: &str) -> Result<(), String> {
@@ -293,25 +306,25 @@ fn drive<S>(app: App<S>, options: Options) -> Result<(), String> {
         }
     }
     if let Some(seconds) = options.bench {
-        session.bench(seconds);
-        return Ok(());
+        return session.bench(seconds);
     }
     match options.wait {
         Some(seconds) => session.wait(seconds),
         None => session.runtime.finish_motion(),
     }
-    if options.tree {
-        print!("{}", session.runtime.tree());
-    }
+    // First the picture, since the program may end while it prints.
     if let Some(path) = &options.snap {
         session.snap(path)?;
+    }
+    if options.tree {
+        print(&session.runtime.tree())?;
     }
     Ok(())
 }
 
-fn read_input() -> std::io::Result<String> {
+fn read_input() -> io::Result<String> {
     let mut text = String::new();
-    std::io::Read::read_to_string(&mut std::io::stdin(), &mut text)?;
+    io::stdin().read_to_string(&mut text)?;
     Ok(text)
 }
 
@@ -437,7 +450,7 @@ fn step<S>(session: &mut Session<S>, line: &str) -> Result<(), String> {
             session.runtime.frame(0.0);
         }
         "snap" => session.snap(rest)?,
-        "tree" => print!("{}", session.runtime.tree()),
+        "tree" => print(&session.runtime.tree())?,
         "expect" => {
             session.runtime.find_text(rest).ok_or("nothing shows this".to_string())?;
         }
