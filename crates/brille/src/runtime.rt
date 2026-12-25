@@ -81,9 +81,10 @@ impl Cx {
     /// Whether the window has the keyboard, for a caret that shows where keys go although nothing has the focus. The view
     /// runs again when this changes, and `App::on_frame` gets another frame.
     ///
-    /// A game pauses with it: keep `is_paused` in a `Cell`, say `if !cx.is_active() { s.is_paused.set(true) }` in the
-    /// view, and give false from `on_frame` while it is set. Then a key that goes on takes it back. The view has to do this,
-    /// since `on_frame` doesn't run while the window is minimized. It is false until the window first gets the keyboard.
+    /// A game pauses with it, and gives false from `on_frame` as long as it does. With two `Cell`s in the state, the view
+    /// has `let has_keys = cx.is_active(); if s.had_keys.replace(has_keys) && !has_keys { s.is_paused.set(true) }`. Only
+    /// the change counts, since a click on "Resume" can come before the keyboard does. The view has to do this, as
+    /// `on_frame` doesn't run while the window is minimized.
     pub fn is_active(&self) -> bool {
         self.focus.set(Focus { is_asked: true, ..self.focus.get() });
         self.focus.get().is_active
@@ -1042,7 +1043,7 @@ impl<S> Runtime<S> {
         let is_secret = field.is_secret;
         let (from, to) = (field.caret.min(field.anchor), field.caret.max(field.anchor));
         let selected = visible(field).get(from..to).unwrap_or("").to_string();
-        // The older keys to copy and to cut.
+        // The older keys to copy and to cut. Nobody can cut a secret, so there the second one only deletes.
         match press.key {
             Key::Insert if press.mods == Mods::CTRL => press.key = Key::Char('c'),
             Key::Delete if press.mods == Mods::SHIFT && from != to && !is_secret => press = KeyPress { key: Key::Char('x'), mods: Mods::CTRL },

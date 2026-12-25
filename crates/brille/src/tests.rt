@@ -881,13 +881,16 @@ fn a_game_pauses_when_its_window_loses_the_keyboard() {
     struct Game {
         steps: u32,
         is_paused: std::cell::Cell<bool>,
+        had_keys: std::cell::Cell<bool>,
     }
     fn view(s: &Game, cx: &Cx) -> El<Game> {
-        if !cx.is_active() {
+        let has_keys = cx.is_active();
+        if s.had_keys.replace(has_keys) && !has_keys {
             s.is_paused.set(true);
         }
-        text(if s.is_paused.get() { "Paused" } else { "" }).on_key(|s: &mut Game, _, _: &mut Tx| {
-            s.is_paused.set(false);
+        let resume = |s: &mut Game| s.is_paused.set(false);
+        text(if s.is_paused.get() { "Paused" } else { "" }).key("game").on_press(resume).on_key(move |s: &mut Game, _, _: &mut Tx| {
+            resume(s);
             true
         })
     }
@@ -912,6 +915,12 @@ fn a_game_pauses_when_its_window_loses_the_keyboard() {
     r.set_active(false);
     r.set_active(true);
     assert_eq!(run(&mut r), (vec![false; 5], 10));
+    // A click can go on before the keyboard is there, and that doesn't pause it again.
+    r.set_active(false);
+    r.click("game");
+    assert_eq!(run(&mut r), (vec![true; 5], 15));
+    r.set_active(true);
+    assert_eq!(run(&mut r), (vec![true; 5], 20));
 }
 
 #[test]
