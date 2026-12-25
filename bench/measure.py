@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Times the 48 cards of Brille, Rune and GPUI on one core of this computer. It needs no graphics card.
+"""Times the 48 cards of Brille, Rune and GPUI on one core of this computer, and with --gpu also on its graphics card.
 
     bench/measure.py OUT --rune FOLDER --gpui FOLDER
 
@@ -14,6 +14,7 @@ it is, for a minute at most. A run in which other programs were busy is done aga
 how busy they were. All of it takes 20 to 60 minutes, and the first build of the two a few more.
 """
 import argparse
+import hashlib
 import json
 import os
 import platform
@@ -45,6 +46,8 @@ a.add_argument("--rounds", type=int, default=6, help="stops after this many roun
 a.add_argument("--runs", type=int, default=3, help="in each round")
 a.add_argument("--frames", type=int, default=1000)
 a.add_argument("--wait", type=int, default=60, help="how many seconds it waits for a quiet computer")
+a.add_argument("--gpu", action="store_true", help="Rune and GPUI on the graphics card as well")
+a.add_argument("--brille", type=Path, help="a finished bench/cards, such as for a computer without Rattle")
 a.add_argument("--unproved", action="store_true", help="takes Brille from tools/build.sh, which needs no Bazel")
 a = a.parse_args()
 
@@ -66,7 +69,9 @@ def patched(name, folder):
 def build():
     """The three programs."""
     print("building", flush=True)
-    if a.unproved:
+    if a.brille:
+        brille = a.brille.resolve()
+    elif a.unproved:
         output("tools/build.sh", "--o3", "bench/cards")
         brille = BRILLE / "build/o3/cards"
     else:
@@ -93,6 +98,16 @@ def cases(change, pace):
         ("brille", "brille", [], frames, painted),
         ("rune-cpu", "rune", ["cpu"], frames, rune),
     ]
+    if a.gpu:
+        found += [
+            ("rune-gpu", "rune", [], {**frames, "WAIT": "1"}, "instances=4359..4359"),
+            ("gpui-gpu", "gpui", test, {**frames, "WAIT": "1"}, gpui),
+        ]
+    if a.gpu and (change, pace) == ("one", "fast"):
+        found += [
+            ("rune-gpu-keep", "rune", [], {**frames, **keep, "WAIT": "1"}, "instances=4359..4359"),
+            ("gpui-gpu-keep", "gpui", test, {**frames, **keep, "WAIT": "1"}, gpui),
+        ]
     if pace == "fast":
         found.append(("rune-cpu-12", "rune", ["cpu"], frames, rune))
     if (change, pace) == ("all", "fast"):
@@ -133,7 +148,7 @@ def busy():
 def run(name, program, options, variables, sign):
     """One process. What it printed goes into a file, and all but the frames gets a # before it."""
     clean = {k: v for k, v in os.environ.items() if not re.match(r"CARD|RUNE_|GPUI_|PACED|FULL|WAIT|SNAP|KEEP|NO_PAINT|NO_GPU|(WAYLAND_)?DISPLAY", k)}
-    cores = ALL if "-12-" in name else CORE
+    cores = ALL if "-12-" in name or "-gpu-" in name else CORE
     for _ in range(5):
         until = time.monotonic() + a.wait
         while True:
@@ -176,11 +191,15 @@ def about():
     """The computer and the versions."""
     cpu = re.search(r"model name\s*: (.*)", Path("/proc/cpuinfo").read_text())[1]
     governor = Path(f"/sys/devices/system/cpu/cpu{a.core}/cpufreq/scaling_governor")
-    commit = output("git", "rev-parse", "HEAD") + (", with changes" if output("git", "status", "--porcelain", "-uno") else "")
+    if a.brille:
+        brille = f"a finished program, SHA-256 {hashlib.sha256(a.brille.read_bytes()).hexdigest()}"
+    else:
+        changed = ", with changes" if output("git", "status", "--porcelain", "-uno") else ""
+        brille = f"{output('git', 'rev-parse', 'HEAD')}{changed}, {'not proved' if a.unproved else 'proved'}"
     return "\n".join([
         f"CPU: {cpu}, logical CPUs {' and '.join(map(str, sorted(CORE)))}, governor {governor.read_text().strip() if governor.exists() else 'unknown'}",
         f"Linux {platform.release()}, {time.strftime('%Y-%m-%d')}, load {os.getloadavg()[0]:.1f} before",
-        f"Brille {commit}, {'not proved' if a.unproved else 'proved'}",
+        f"Brille {brille}",
         f"Rune {COMMITS['rune']}, {output('rustc', '--version', cwd=a.rune)}",
         f"GPUI {COMMITS['gpui']}, {output('rustc', '--version', cwd=a.gpui)}",
         " ".join(f"{k}={v}" for k, v in RUST.items()),

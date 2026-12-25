@@ -27,6 +27,7 @@ ROWS = [
     ("Painted with up to 12 threads", (None, "rune-cpu-12", None), DONE, (ALL, ONE)),
     ("Painted with up to 12 threads", (None, "rune-cpu-12-full", None), DONE, [WHOLE]),
     ("On the graphics card", (None, "rune-gpu", "gpui-gpu"), DONE, (ALL, ONE)),
+    ("On the graphics card", (None, "rune-gpu-keep", "gpui-gpu-keep"), DONE, [KEPT]),
 ]
 PACES = {"fast": "One frame right after the other", "120": "120 frames a second"}
 
