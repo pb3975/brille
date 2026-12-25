@@ -5,12 +5,14 @@ on:
     branches: [main]
   pull_request:
   workflow_dispatch:
+  schedule:
+    - cron: "17 4 * * 1" # Mondays
 
 permissions:
   contents: read
 
 concurrency:
-  group: ci-${{ github.workflow }}-${{ github.ref }}
+  group: ci-${{ github.event_name }}-${{ github.ref }}
   cancel-in-progress: true
 
 # While the repository is private, its variable CI_RUNS_ON sends the jobs to our own runners. A public repository has to
@@ -35,15 +37,17 @@ jobs:
         run: tools/get-rattle.sh
         env:
           GH_TOKEN: ${{ github.event.repository.private && github.token || '' }}
-      # The largest gets the fastest code here, and all of them do in the job below.
-      - name: Build everything
+      - name: Build everything, quickly and with the fastest code
         run: |
-          tools/build.sh $(git ls-files 'examples/*BUILD.bazel' 'apps/*BUILD.bazel' 'bench/*BUILD.bazel' | xargs dirname | grep -v office)
-          tools/build.sh --o3 apps/folio
+          crates=$(git ls-files 'examples/*BUILD.bazel' 'bench/*BUILD.bazel' | xargs dirname)
+          tools/build.sh $crates
+          tools/build.sh --o3 $crates
       - name: Test
         run: tools/test.sh
       - name: Test in a real window
         run: tools/window_test.py
+      - name: Make an app in an empty folder, as the README says
+        run: tools/outside_test.sh
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: failure()
         with:
@@ -51,23 +55,14 @@ jobs:
           path: build/window-test
           if-no-files-found: ignore
 
-  # Proves all of Brille, each app in a job of its own, since all at once take 26 GB of disk. A new app needs a line here.
-  # The proofs of Rattle's own library were checked once, when we packed the toolchain.
   proofs:
-    name: Prove ${{ matrix.part }}
+    name: Prove everything
     runs-on: ${{ fromJSON(vars.CI_RUNS_ON || '"ubuntu-26.04"') }}
-    timeout-minutes: 90
-    strategy:
-      fail-fast: false
-      matrix:
-        include:
-          - { part: all but the apps, targets: "-- //... -//apps/..." }
-          - { part: Adder, targets: //apps/adder/... }
-          - { part: Folio, targets: //apps/folio/... //apps/office/... }
-          - { part: Helix, targets: //apps/helix/... }
-          - { part: Iris, targets: //apps/iris/... }
-          - { part: Sidewinder, targets: //apps/sidewinder/... }
-          - { part: Tally, targets: //apps/tally/... }
+    timeout-minutes: 180
+    env:
+      # `take` counts the proofs of Rattle's own library as checked, as they were when we packed the toolchain. Once a week,
+      # and when somebody starts this by hand, `off` has them checked here too.
+      CHECKED: ${{ (github.event_name == 'schedule' || github.event_name == 'workflow_dispatch') && 'off' || 'take' }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -78,8 +73,8 @@ jobs:
           tools/get-rattle.sh --proofs
         env:
           GH_TOKEN: ${{ github.event.repository.private && github.token || '' }}
-      # The largest proof takes 9 GB of memory if it is there, and Tally's job 17 GB of disk. GitHub's runners have 16 GB
-      # of memory and promise 14 of disk, but hold much that nobody here needs. Ours have 5 GB of memory.
+      # GitHub's runners have 16 GB of memory and promise 14 of disk, but hold much that nobody here needs. Ours have 5 GB
+      # of memory.
       - name: Make room in memory and on the disk if there is little
         run: |
           [ "$(df --output=avail -BG . | tail -1 | tr -dc 0-9)" -ge 25 ] || sudo rm -rf /usr/local/lib/android /usr/share/dotnet
@@ -89,7 +84,7 @@ jobs:
           fi
           free -m && df -h .
       - name: Prove
-        run: tools/bazel.sh test --curses=no --show_progress_rate_limit=30 ${{ matrix.targets }}
+        run: tools/bazel.sh test --define "checked=$CHECKED" --curses=no --show_progress_rate_limit=30 //...
       - name: Show the disk
         if: always()
         run: df -h .
