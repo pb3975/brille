@@ -946,7 +946,7 @@ fn a_picture_is_the_same_as_the_canvas() {
 #[test]
 fn positional_arguments_reach_on_open() {
     let args = |items: &[&str]| items.iter().map(|s| s.to_string()).collect();
-    let options = super::headless::Options::read(args(&["sample.pdb", "--light", "--", "-dash.xyz"])).unwrap();
+    let options = super::headless::Options::read(args(&["sample.pdb", "--light", "--", "-dash.xyz"]), true).unwrap();
     let app = App::new("Test", (200.0, 100.0), Vec::<String>::new(), |_, _| el())
         .on_open(|files, path, _| files.push(path.to_string()));
     let prepared = super::headless::prepare(app, &options).unwrap();
@@ -955,7 +955,7 @@ fn positional_arguments_reach_on_open() {
 
     let plain = App::new("Test", (200.0, 100.0), (), |_, _| el());
     assert!(super::headless::prepare(plain, &options).is_err());
-    assert!(super::headless::Options::read(args(&["--unknown"])).is_err());
+    assert!(super::headless::Options::read(args(&["--unknown"]), true).is_err());
 }
 
 fn turning(is_dark: &bool, cx: &Cx) -> El<bool> {
