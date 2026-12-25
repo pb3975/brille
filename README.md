@@ -10,8 +10,8 @@ An app is a plain struct, a function from it to elements, and closures that chan
 
 - **An alpha** means that it is new, that it has only run in test sessions without a screen so far, and that anything can still change. [Limits](#limits) says what isn't there.
 - **The AI is Claude**, by Anthropic, who also make Rattle. It wrote nearly all of the code, the tests and this text. A person chose what to build and directed it.
-- **Rattle is a research preview.** It isn't security audited, and its makers say that it and its proof checker have known holes. [What is proved](#what-is-proved), as far as that goes, is memory safety, which safe Rust promises for nearly all of this code too, and that about 290 lines of arithmetic do what they say.
-- **[Rune](https://github.com/anomalyco/rune)** is the UI library for Rust that Brille learned from. Brille is much smaller, and [slower](#speed). Its API follows Rune's closely, and many names of elements, methods and tokens are the same. The code behind them is Brille's own.
+- **Rattle is a research preview,** and its README says that it isn't maintained. It isn't security audited either, and its makers say that it and its proof checker have known holes. [What is proved](#what-is-proved), as far as that goes, is memory safety, which safe Rust promises for nearly all of this code too, and that about 290 lines of arithmetic do what they say.
+- **[Rune](https://github.com/anomalyco/rune)** is the UI library for Rust that Brille learned from. Brille is much smaller, and [slower](#speed). Its API follows Rune's closely, and many names of elements, methods, tokens and command line options are the same. The code behind them is Brille's own.
 
 A brille is the clear scale over a snake's eye.
 
@@ -64,7 +64,7 @@ The [gallery](examples/gallery/src/main.rt) shows all but the menu bars, the con
 
 ## Apps
 
-Six larger apps were made to find out what Brille can't do, and most of what they lacked is in it now. They are in a repository of their own, [brille-apps](https://github.com/pb3975/brille-apps). Each is a program that you can use, and shows how to build something of that kind. [The film](https://github.com/pb3975/brille-apps/tree/main/film) that shows them is there too, with its source and a list of what in it isn't as in a window.
+Six larger apps were made to find out what Brille can't do, and most of what they lacked is in it now. They are in a repository of their own, [brille-apps](https://github.com/pb3975/brille-apps). Each is a program that you can use, and shows how to build something of that kind. [The film](https://github.com/pb3975/brille-apps/releases/download/v0.1.0/brille-web.mp4) that shows them is there too, with [its source](https://github.com/pb3975/brille-apps/tree/main/film) and a list of what in it isn't as in a window.
 
 | | |
 |---|---|
