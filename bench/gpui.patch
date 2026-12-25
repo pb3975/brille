@@ -1,5 +1,5 @@
 diff --git a/crates/gpui/src/app/bench_context.rs b/crates/gpui/src/app/bench_context.rs
-index 1bcbbff..aeb9cb9 100644
+index 1bcbbffc..20f9557b 100644
 --- a/crates/gpui/src/app/bench_context.rs
 +++ b/crates/gpui/src/app/bench_context.rs
 @@ -901,7 +901,67 @@ impl<'a, 'measurement> BenchAppContext<'a, 'measurement> {
@@ -53,7 +53,7 @@ index 1bcbbff..aeb9cb9 100644
 +            self.replace_bencher(bencher);
 +            assert_eq!(samples.len(), n, "run with --test");
 +            let mut stats = self.take_gpu_stats();
-+            let times = if gpu {
++            let times = if gpu && std::env::var_os("NO_STAMPS").is_none() {
 +                assert_eq!(stats.len(), 1);
 +                let s = stats.pop().unwrap();
 +                assert_eq!(s.frame_times.len(), n+warm);
@@ -71,7 +71,7 @@ index 1bcbbff..aeb9cb9 100644
          let dispatcher = &self.dispatcher;
          self.dispatch_pending_frames(|| true);
 diff --git a/crates/gpui_macros/src/bench.rs b/crates/gpui_macros/src/bench.rs
-index 1d3cc61..b435fd2 100644
+index 1d3cc61f..b435fd2c 100644
 --- a/crates/gpui_macros/src/bench.rs
 +++ b/crates/gpui_macros/src/bench.rs
 @@ -176,9 +176,13 @@ pub(crate) fn bench(args: TokenStream, function: TokenStream) -> TokenStream {
@@ -92,7 +92,7 @@ index 1d3cc61..b435fd2 100644
              ),
              Some(stringify!(#outer_fn_name)),
 diff --git a/crates/gpui_platform/Cargo.toml b/crates/gpui_platform/Cargo.toml
-index e696df4..cd86134 100644
+index e696df45..cd86134e 100644
 --- a/crates/gpui_platform/Cargo.toml
 +++ b/crates/gpui_platform/Cargo.toml
 @@ -47,6 +47,11 @@ name = "lifecycle"
@@ -109,7 +109,7 @@ index e696df4..cd86134 100644
  harness = false
 diff --git a/crates/gpui_platform/benches/cards.rs b/crates/gpui_platform/benches/cards.rs
 new file mode 100644
-index 0000000..cd73882
+index 00000000..cd738829
 --- /dev/null
 +++ b/crates/gpui_platform/benches/cards.rs
 @@ -0,0 +1,131 @@
@@ -245,7 +245,7 @@ index 0000000..cd73882
 +// Without this, it counts allocations, which takes time.
 +gpui::bench_main!(allocator = none; benches);
 diff --git a/crates/gpui_renderer_wgpu/src/wgpu_renderer.rs b/crates/gpui_renderer_wgpu/src/wgpu_renderer.rs
-index 0e4b570..60af29e 100644
+index 0e4b5706..ab58b676 100644
 --- a/crates/gpui_renderer_wgpu/src/wgpu_renderer.rs
 +++ b/crates/gpui_renderer_wgpu/src/wgpu_renderer.rs
 @@ -2562,6 +2562,10 @@ impl WgpuHeadlessRenderer {
@@ -259,12 +259,14 @@ index 0e4b570..60af29e 100644
          let atlas = Rc::new(WgpuAtlas::from_context(&context));
          let core = WgpuRendererCore::new(
              &context,
-@@ -2805,7 +2809,27 @@ impl gpui::PlatformHeadlessRenderer for WgpuHeadlessRenderer {
+@@ -2805,7 +2809,29 @@ impl gpui::PlatformHeadlessRenderer for WgpuHeadlessRenderer {
      }
  
      fn render_scene(&mut self, scene: &Scene, size: Size<DevicePixels>) -> anyhow::Result<()> {
 -        self.render(scene, size, true)
-+        self.render(scene, size, true)?;
++        // NO_STAMPS=1 leaves out the queries of the card's own time, which no app has, to see what they cost: 0.02 ms.
++        static STAMPS: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
++        self.render(scene, size, *STAMPS.get_or_init(|| std::env::var_os("NO_STAMPS").is_none()))?;
 +        #[cfg(feature = "bench-support")]
 +        {
 +            let submitted = std::time::Instant::now();

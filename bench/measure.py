@@ -1,17 +1,17 @@
 #!/usr/bin/env python3
 """Times the 48 cards of Brille, Rune and GPUI on one core of this computer, and with --gpu also on its graphics card.
 
-    bench/measure.py OUT --rune FOLDER --gpui FOLDER
+    bench/measure.py OUT --rune FOLDER --gpui FOLDER [--gpu]
 
 The folders are checkouts of the two with the patches from here. It builds all three for the same instructions of the CPU
-and as fast as they get, then runs every case three times, in turns and each in a process of its own, and writes the time of every frame into
-OUT. It goes on until the medians of three runs are within 3% or 0.01 ms of those of the three before. Those of 120 frames
-a second don't have to be, since the clock of the CPU differs from run to run then. bench/table.py makes the table from
-all runs.
+and as fast as they get, then runs every case three times, in turns and each in a process of its own, and writes the time
+of every frame into OUT. It goes on until the medians of three runs are within 3% or 0.01 ms of those of the three before.
+Those of 120 frames a second don't have to be, since the clocks of the CPU and the card differ from run to run then.
+bench/table.py makes the table from all runs.
 
 The computer has to be quiet: one other busy core makes the painters a quarter slower. Before each run it waits until
 it is, for a minute at most. A run in which other programs were busy is done again, up to four times, and each file says
-how busy they were. All of it takes 20 to 60 minutes, and the first build of the two a few more.
+how busy they were. All of it takes 20 to 60 minutes, with --gpu up to 90, and the first build of the two a few more.
 """
 import argparse
 import hashlib
@@ -43,6 +43,7 @@ a.add_argument("--rune", type=Path, required=True)
 a.add_argument("--gpui", type=Path, required=True)
 a.add_argument("--core", type=int, default=2, help="a logical CPU. The other one on the same core is used too.")
 a.add_argument("--rounds", type=int, default=6, help="stops after this many rounds, though they differ")
+a.add_argument("--least", type=int, default=2, help="how many rounds there are at least")
 a.add_argument("--runs", type=int, default=3, help="in each round")
 a.add_argument("--frames", type=int, default=1000)
 a.add_argument("--wait", type=int, default=60, help="how many seconds it waits for a quiet computer")
@@ -89,6 +90,9 @@ def cases(change, pace):
     """What runs, the options and variables for it, and what it has to say about its scene."""
     frames = {"CARDS": change, "CARD_FRAMES": str(a.frames), **({"PACED": "1"} if pace == "120" else {})}
     test, keep, full = ["--test", change], {"KEEP": "1"}, {"FULL": "1"}
+    # NVIDIA's driver runs the card at its full clock for 2.5 to 3.5 seconds after a program begins, and then lowers it, since
+    # the card is idle most of the time. 1000 frames after the second of warm-up can end later than that, and 600 don't.
+    drawn = {**frames, "WAIT": "1", **({"CARD_FRAMES": str(min(600, a.frames))} if pace == "fast" else {})}
     painted, laid_out = "of 6656000 pixels", "Brille 0 of 6656000 pixels"
     rune, gpui = "4359 instances, 4262 glyphs", "4262 glyphs"
     found = [
@@ -100,13 +104,13 @@ def cases(change, pace):
     ]
     if a.gpu:
         found += [
-            ("rune-gpu", "rune", [], {**frames, "WAIT": "1"}, "instances=4359..4359"),
-            ("gpui-gpu", "gpui", test, {**frames, "WAIT": "1"}, gpui),
+            ("rune-gpu", "rune", [], drawn, "instances=4359..4359"),
+            ("gpui-gpu", "gpui", test, drawn, gpui),
         ]
     if a.gpu and (change, pace) == ("one", "fast"):
         found += [
-            ("rune-gpu-keep", "rune", [], {**frames, **keep, "WAIT": "1"}, "instances=4359..4359"),
-            ("gpui-gpu-keep", "gpui", test, {**frames, **keep, "WAIT": "1"}, gpui),
+            ("rune-gpu-keep", "rune", [], {**drawn, **keep}, "instances=4359..4359"),
+            ("gpui-gpu-keep", "gpui", test, {**drawn, **keep}, gpui),
         ]
     if pace == "fast":
         found.append(("rune-cpu-12", "rune", ["cpu"], frames, rune))
@@ -145,33 +149,57 @@ def busy():
     return [100 * (after[n][0] - before[n][0]) / max(1, after[n][1] - before[n][1]) for n in (a.core, max(CORE - {a.core}, default=a.core), -1)]
 
 
+def card():
+    """How busy the graphics card is, in percent. None if nothing says so: only NVIDIA's driver has this program."""
+    try:
+        done = subprocess.run(["nvidia-smi", "--query-gpu=utilization.gpu", "--format=csv,noheader,nounits"], capture_output=True, text=True)
+    except OSError:
+        return None
+    first = re.match(r"\d+", done.stdout)
+    return int(first[0]) if first else None
+
+
+def fill_caches():
+    """Runs each on the card once, and drops the times. The driver keeps the shaders in a file, but only if there is a folder
+    for it. Without them it begins with worse ones for the first seconds, which made the card take twice as long for Rune."""
+    Path(os.environ.get("XDG_CACHE_HOME") or Path.home() / ".cache").mkdir(parents=True, exist_ok=True)
+    for change in ("all", "one"):
+        for name, program, options, variables, _ in cases(change, "fast"):
+            if "-gpu" in name:
+                output(programs[program], *options, cwd=a.out, **variables)
+
+
 def run(name, program, options, variables, sign):
     """One process. What it printed goes into a file, and all but the frames gets a # before it."""
-    clean = {k: v for k, v in os.environ.items() if not re.match(r"CARD|RUNE_|GPUI_|PACED|FULL|WAIT|SNAP|KEEP|NO_PAINT|NO_GPU|(WAYLAND_)?DISPLAY", k)}
-    cores = ALL if "-12-" in name or "-gpu-" in name else CORE
+    clean = {k: v for k, v in os.environ.items() if not re.match(r"CARD|NO_STAMPS|RUNE_|GPUI_|PACED|FULL|WAIT|SNAP|KEEP|NO_PAINT|NO_GPU|(WAYLAND_)?DISPLAY", k)}
+    clean["BENCH_MEASUREMENT"] = "wall-time"  # GPUI's switch for its counters of instructions and cycles, which take 1%.
+    on_card = "-gpu-" in name
+    cores = ALL if "-12-" in name or on_card else CORE
     for _ in range(5):
         until = time.monotonic() + a.wait
         while True:
             own, beside, whole = busy()
-            if (own < 10 and beside < 10 and whole < OTHERS) or time.monotonic() > until:
+            drawing = card() if on_card else None
+            was_quiet = own < 10 and beside < 10 and whole < OTHERS and (drawing or 0) < 10
+            if was_quiet or time.monotonic() > until:
                 break
         before, used = ticks()[-1], sum(resource.getrusage(resource.RUSAGE_CHILDREN)[:2])
         done = subprocess.run([program, *options], env=clean | variables, capture_output=True, text=True, timeout=600,
                               cwd=a.out, preexec_fn=lambda: os.sched_setaffinity(0, cores))
         after, used = ticks()[-1], sum(resource.getrusage(resource.RUSAGE_CHILDREN)[:2]) - used
         others = max(0.0, 100 * (after[0] - before[0] - 100 * used) / (after[1] - before[1]))
-        is_quiet = own < 10 and beside < 10 and whole < OTHERS and others < OTHERS
+        is_quiet = was_quiet and others < OTHERS
         if is_quiet:
             break
     lines = done.stdout.splitlines()
     frames = [line for line in lines if re.match(r"S \d", line)]
     said = [line for line in done.stderr.splitlines() + lines if line and not re.match(r"S \d", line)]
-    if done.returncode or len(frames) != a.frames or not any(sign in line for line in said):
+    if done.returncode or len(frames) != int(variables["CARD_FRAMES"]) or not any(sign in line for line in said):
         sys.exit(f"{name} printed {len(frames)} frames, and:\n" + "\n".join(said))
     command = " ".join([*(f"{k}={v}" for k, v in variables.items()), "cards", *options])
     head = [f"{command} on {len(cores)} logical CPUs",
             f"busy before: this core {own:.0f} %, its other thread {beside:.0f} %, all {whole:.0f} %, and others during it {others:.0f} %",
-            *said]
+            *([f"graphics card busy before: {'unknown' if drawing is None else f'{drawing} %'}"] if on_card else []), *said]
     (a.out / f"{name}.txt").write_text("".join(f"# {line}\n" for line in head) + "\n".join(frames) + "\n")
     print(name, "" if is_quiet else "while the computer was busy", flush=True)
 
@@ -204,6 +232,8 @@ def about():
         f"GPUI {COMMITS['gpui']}, {output('rustc', '--version', cwd=a.gpui)}",
         " ".join(f"{k}={v}" for k, v in RUST.items()),
         f"Each run has {a.frames} frames. Those before don't count: 240, and a second",
+        *([f"One right after the other on the graphics card, a run has {min(600, a.frames)} frames, before the driver lowers its clock"] if a.gpu else []),
+        *(["Without nvidia-smi, nobody checked that the graphics card had nothing else to do"] if a.gpu and card() is None else []),
     ]) + "\n"
 
 
@@ -213,6 +243,8 @@ programs = build()
 a.out = a.out.resolve()
 a.out.mkdir(parents=True)
 (a.out / "about.txt").write_text(about())
+if a.gpu:
+    fill_caches()
 number = 0
 for turns in range(1, a.rounds + 1):
     for _ in range(a.runs):
@@ -226,7 +258,7 @@ for turns in range(1, a.rounds + 1):
         for pace in ("120", "fast"):
             most, name, change = apart(pace)
             print(f"round {turns}, {pace}: medians within {100 * most:.1f}% of those of the round before, at most in {name}-{change}", flush=True)
-        if most <= APART:
+        if most <= APART and turns >= a.least:
             break
 print((a.out / "about.txt").read_text())
 subprocess.run([sys.executable, BENCH / "table.py", a.out], check=True)

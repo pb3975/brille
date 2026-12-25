@@ -1,5 +1,5 @@
 diff --git a/Cargo.lock b/Cargo.lock
-index 93c992db..fc5d98d2 100644
+index 93c992dbc..fc5d98d2e 100644
 --- a/Cargo.lock
 +++ b/Cargo.lock
 @@ -106,6 +106,13 @@ version = "1.5.1"
@@ -17,7 +17,7 @@ index 93c992db..fc5d98d2 100644
  name = "castaway"
  version = "0.2.4"
 diff --git a/Cargo.toml b/Cargo.toml
-index f5e01406..b6b991a8 100644
+index f5e01406a..b6b991a83 100644
 --- a/Cargo.toml
 +++ b/Cargo.toml
 @@ -98,6 +98,7 @@ members = [
@@ -29,7 +29,7 @@ index f5e01406..b6b991a8 100644
      "examples/hello-400k",
      "examples/hello-floor",
 diff --git a/crates/rune-host/src/app/headless_stepper/stepper.rs b/crates/rune-host/src/app/headless_stepper/stepper.rs
-index 4c14d166..f47d7af9 100644
+index 4c14d1667..f47d7af9e 100644
 --- a/crates/rune-host/src/app/headless_stepper/stepper.rs
 +++ b/crates/rune-host/src/app/headless_stepper/stepper.rs
 @@ -122,6 +122,11 @@ pub use stub::HeadlessStepper;
@@ -45,7 +45,7 @@ index 4c14d166..f47d7af9 100644
      /// installed or creating a fresh headless [`Gpu`] device.
      pub fn new(mut app: App<S>, config: HeadlessStepperConfig) -> Result<Self, String> {
 diff --git a/crates/rune-host/src/app/headless_stepper/stepper/render.rs b/crates/rune-host/src/app/headless_stepper/stepper/render.rs
-index 0f66d2c3..2c9a5ee5 100644
+index 0f66d2c3e..2c9a5ee5b 100644
 --- a/crates/rune-host/src/app/headless_stepper/stepper/render.rs
 +++ b/crates/rune-host/src/app/headless_stepper/stepper/render.rs
 @@ -246,7 +246,11 @@ use super::resolve_stepper_capture_plan;
@@ -88,7 +88,7 @@ index 0f66d2c3..2c9a5ee5 100644
 +}
 diff --git a/examples/cards/Cargo.toml b/examples/cards/Cargo.toml
 new file mode 100644
-index 00000000..c1dda5bb
+index 000000000..c1dda5bb6
 --- /dev/null
 +++ b/examples/cards/Cargo.toml
 @@ -0,0 +1,11 @@
@@ -105,10 +105,10 @@ index 00000000..c1dda5bb
 +workspace = true
 diff --git a/examples/cards/src/main.rs b/examples/cards/src/main.rs
 new file mode 100644
-index 00000000..45a34c04
+index 000000000..a1820454a
 --- /dev/null
 +++ b/examples/cards/src/main.rs
-@@ -0,0 +1,170 @@
+@@ -0,0 +1,174 @@
 +//! 48 cards, the scene of `perf-bench`'s `static_repaint`. `cards` counts in every badge each frame, and with
 +//! CARDS=one only in the first. KEEP=1 has each card in a `memo`, so that only those with another badge are built again.
 +//! `cards list` times what comes before the pixels: the view, the layout and the draw list. `cards cpu` also paints them
@@ -234,15 +234,18 @@ index 00000000..45a34c04
 +        let n: usize = n.parse().unwrap();
 +        let paced = std::env::var_os("PACED").is_some();
 +        let wait = std::env::var_os("WAIT").is_some();
++        // NO_STAMPS=1 leaves out the query of the card's own time, which no app has, to see what it costs: 0.02 ms.
++        let stamps = wait && std::env::var_os("NO_STAMPS").is_none();
 +        let app = rune::App::new(AppSpec::new("Cards", (1280.0, 1300.0), State::new, view));
 +        let mut runner = app.headless_stepper(rune::tooling::HeadlessStepperConfig {
-+            scale: 2.0, fps: 120., gpu_timestamps: wait, ..Default::default()
++            scale: 2.0, fps: 120., gpu_timestamps: stamps, ..Default::default()
 +        }).unwrap();
 +        let info = runner.gpu().adapter.get_info();
 +        eprintln!("Rune adapter {info:?}, whole_frames_reason={:?}", runner.gpu().whole_frames_reason);
 +        assert_eq!(format!("{:?}", info.backend), "Vulkan");
 +        assert_eq!(format!("{:?}", info.device_type), "DiscreteGpu");
 +        let mut warm = usize::MAX;
++        let mut settles = 0;
 +        let mut samples = Vec::with_capacity(n);
 +        let epoch = Instant::now();
 +        for i in 0.. {
@@ -256,8 +259,9 @@ index 00000000..45a34c04
 +            assert_eq!(timing.frame_index, i as u64);
 +            assert_eq!(runner.state().tick, i+1);
 +            assert!(timing.instance_count > 2000 && timing.extra_passes == 0);
-+            let ns = if wait { (timing.gpu_ms.unwrap()*1e6) as u64 } else { 0 };
-+            assert!(!wait || ns > 0);
++            let ns = if stamps { (timing.gpu_ms.unwrap()*1e6) as u64 } else { 0 };
++            assert!(!stamps || ns > 0);
++            settles = settles.max(if i > 0 { timing.settle_passes } else { 0 });
 +            if i >= warm {
 +                samples.push((start.duration_since(epoch),submit.duration_since(start),ns,done.duration_since(start),timing.instance_count));
 +            }
@@ -268,7 +272,7 @@ index 00000000..45a34c04
 +            assert_eq!(image.size(),(2560,2600));
 +            std::fs::write(path,image.bytes).unwrap();
 +        }
-+        eprintln!("frames={} instances={}..{} extra_passes=0",samples.len(), samples.iter().map(|s|s.4).min().unwrap(),samples.iter().map(|s|s.4).max().unwrap());
++        eprintln!("frames={} instances={}..{} extra_passes=0 settle_passes<={settles}",samples.len(), samples.iter().map(|s|s.4).min().unwrap(),samples.iter().map(|s|s.4).max().unwrap());
 +        for (time,cpu,pass,total,_) in samples {
 +            println!("S {} {} {} {}",time.as_nanos(),cpu.as_nanos(),pass,total.as_nanos());
 +        }
