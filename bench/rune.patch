@@ -138,12 +138,13 @@ index 00000000..c1dda5bb
 +workspace = true
 diff --git a/examples/cards/src/main.rs b/examples/cards/src/main.rs
 new file mode 100644
-index 00000000..ede784a2
+index 00000000..90b91cc6
 --- /dev/null
 +++ b/examples/cards/src/main.rs
-@@ -0,0 +1,120 @@
+@@ -0,0 +1,122 @@
 +//! 48 cards, the scene of `perf-bench`'s `static_repaint`. `cards` counts in every badge each frame, and with
-+//! CARDS=one only in the first. `--frames N` runs N frames with no window; `cards list` times the frame up to its draw list.
++//! CARDS=one only in the first. `--frames N` runs N frames with no window; `cards list` times what comes before the
++//! pixels: the view, the layout and the draw list.
 +use rune::{AppSpec, Color, Cx, El, Env, Runtime, TextStyle, col, el, row, text};
 +
 +const BG: Color = Color { r: 0.015, g: 0.017, b: 0.022, a: 1.0 };
@@ -189,12 +190,11 @@ index 00000000..ede784a2
 +fn main() {
 +    if std::env::args().nth(1).as_deref() == Some("list") {
 +        let mut rt = Runtime::new(State::new(), view, (1280.0, 1300.0), Env { system_dark: true, scale: 2.0 });
-+        rt.frame(1.0 / 120.0);
-+        let mut painted = rt.paint_rect_at_scale([0.0, 0.0, 1280.0, 1300.0], 2.0).unwrap();
++        let n = std::env::var("CARD_FRAMES").map_or(1000, |n| n.parse().unwrap());
 +        let paced = std::env::var_os("PACED").is_some();
 +        let epoch = std::time::Instant::now();
-+        let mut times = Vec::with_capacity(1000);
-+        for i in 0..1240 {
++        let mut times = Vec::with_capacity(n);
++        for i in 0..240+n {
 +            if paced {
 +                let deadline = epoch + std::time::Duration::from_secs_f64(i as f64 / 120.);
 +                std::thread::sleep(deadline.saturating_duration_since(std::time::Instant::now()));
@@ -203,10 +203,12 @@ index 00000000..ede784a2
 +            rt.state.step();
 +            rt.invalidate();
 +            rt.frame(1.0 / 120.0);
-+            rt.paint_rect_at_scale_into([0.0, 0.0, 1280.0, 1300.0], 2.0, &mut painted).unwrap();
-+            if i >= 240 { times.push((start.duration_since(epoch),start.elapsed())); }
++            let time = start.elapsed();
++            // The frame has made its whole draw list by itself.
++            assert_eq!(rt.instances().len(), 4359);
++            if i >= 240 { times.push((start.duration_since(epoch),time)); }
 +        }
-+        eprintln!("Rune list {} instances",painted.instances.len());
++        eprintln!("Rune list {} instances, {} glyphs", rt.instances().len(), rt.stats.glyphs);
 +        for (t,d) in times { println!("S {} {} 0 0", t.as_nanos(), d.as_nanos()); }
 +        return;
 +    }

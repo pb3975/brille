@@ -1,0 +1,6 @@
+# cards on logical CPU 2
+# busy before: this core 1 %, its other thread 0 %, all 1 %, the graphics card 0 %
+# brille all damage only: view and layout 1.534 ms, whole frame 7.709 ms, p95 8.012 ms, 3399521 pixels
+# brille all full repaint: view and layout 1.563 ms, whole frame 12.804 ms, p95 13.561 ms, 6656000 pixels
+# brille one damage only: view and layout 1.451 ms, whole frame 1.477 ms, p95 1.505 ms, 6603 pixels
+# brille one full repaint: view and layout 1.559 ms, whole frame 12.758 ms, p95 13.043 ms, 6656000 pixels

@@ -6,7 +6,7 @@
 use brille::runtime::{Env, Runtime};
 use brille::{Align, Cx, El, Font, Justify, col, el, rgb, rgba, row, text};
 use brille_paint::png;
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 struct Card {
     title: String,
@@ -60,37 +60,81 @@ fn view(s: &State, _: &Cx) -> El<State> {
     col().full().fill(rgb(0x20232a)).p(16.0).gap(12.0).children(rows)
 }
 
+/// One frame, in nanoseconds: when it began, how long it took until all was laid out, and until the pixels were there.
+struct Sample {
+    start: u128,
+    list: u128,
+    done: u128,
+}
+
+/// Draws `count` frames after 240 that don't count, and says how many pixels each drew.
+fn measure(all: bool, whole: bool, paced: bool, count: usize) -> (Vec<Sample>, u64) {
+    let mut r = Runtime::new(new_state(all), view, (1280.0, 1300.0), Env { is_dark: true, scale: 2.0 });
+    r.finish_motion();
+    r.render();
+    let mut samples = Vec::with_capacity(count);
+    let mut pixels = 0u64;
+    let epoch = Instant::now();
+    for i in 0..240 + count {
+        if whole {
+            r.invalidate();
+        }
+        if paced {
+            let due = epoch + Duration::from_nanos(i as u64 * 1_000_000_000 / 120);
+            std::thread::sleep(due.saturating_duration_since(Instant::now()));
+        }
+        let start = Instant::now();
+        step(&mut r.state);
+        r.touch();
+        r.frame(1.0 / 120.0);
+        let list = start.elapsed();
+        let areas = r.render();
+        let done = start.elapsed();
+        if i >= 240 {
+            samples.push(Sample { start: start.duration_since(epoch).as_nanos(), list: list.as_nanos(), done: done.as_nanos() });
+            for area in areas {
+                pixels += (area.x.to - area.x.from) as u64 * (area.y.to - area.y.from) as u64;
+            }
+        }
+    }
+    (samples, pixels / count.max(1) as u64)
+}
+
+/// In milliseconds: the median, and what 95 % are not above.
+fn median(mut times: Vec<u128>) -> (f64, f64) {
+    times.sort();
+    let n = times.len();
+    ((times[(n - 1) / 2] + times[n / 2]) as f64 / 2e6, times[(n * 95).div_ceil(100) - 1] as f64 / 1e6)
+}
+
 fn main() -> u8 {
+    let is_set = |name: &str| std::env::var(name).is_ok();
+    // Rune and GPUI, as patched, have the same variables and print the same lines.
+    if let Ok(count) = std::env::var("CARD_FRAMES") {
+        let Ok(count) = count.parse::<usize>() else {
+            eprintln!("CARD_FRAMES is a number");
+            return 1;
+        };
+        let all = std::env::var("CARDS").map_or(true, |v| v != "one");
+        let (samples, pixels) = measure(all, is_set("FULL"), is_set("PACED"), count);
+        eprintln!("Brille {pixels} of {} pixels", 2560 * 2600);
+        for s in samples {
+            println!("S {} {} 0 {}", s.start, s.list, s.done);
+        }
+        return 0;
+    }
     let mut r = Runtime::new(new_state(true), view, (1280.0, 1300.0), Env { is_dark: true, scale: 2.0 });
     r.finish_motion();
     r.render();
     let _ = std::fs::write("build/cards.png", png::encode(r.pixels()));
     for all in [true, false] {
-        r.state.all = all;
         for whole in [false, true] {
-            let mut lists = Vec::new();
-            let mut frames = Vec::new();
-            let mut pixels = 0u64;
-            for _ in 0..1000 {
-                if whole {
-                    r.invalidate();
-                }
-                let start = Instant::now();
-                step(&mut r.state);
-                r.touch();
-                r.frame(1.0 / 120.0);
-                lists.push(start.elapsed().as_secs_f64() * 1000.0);
-                for area in r.render() {
-                    pixels += (area.x.to - area.x.from) as u64 * (area.y.to - area.y.from) as u64;
-                }
-                frames.push(start.elapsed().as_secs_f64() * 1000.0);
-            }
-            lists.sort_by(|a, b| a.total_cmp(b));
-            frames.sort_by(|a, b| a.total_cmp(b));
+            let (samples, pixels) = measure(all, whole, is_set("PACED"), 1000);
+            let (list, _) = median(samples.iter().map(|s| s.list).collect());
+            let (frame, most) = median(samples.iter().map(|s| s.done).collect());
             println!(
-                "brille {} {}: view and layout {:.3} ms, whole frame {:.3} ms, p95 {:.3} ms, {} pixels",
-                if all { "all" } else { "one" }, if whole { "full repaint" } else { "damage only" },
-                lists[500], frames[500], frames[950], pixels / 1000
+                "brille {} {}: view and layout {list:.3} ms, whole frame {frame:.3} ms, p95 {most:.3} ms, {pixels} pixels",
+                if all { "all" } else { "one" }, if whole { "full repaint" } else { "damage only" }
             );
         }
     }
