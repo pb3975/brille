@@ -54,7 +54,7 @@ fn card(i: usize, c: &Card) -> El<State> {
 }
 
 fn view(s: &State, _: &Cx) -> El<State> {
-    // Four to a row, which is where the others wrap.
+    // Four to a row, as in Rune's. GPUI wraps them at the same place.
     let rows = s.cards.chunks(4).enumerate()
         .map(|(r, some)| row().gap(12.0).children(some.iter().enumerate().map(|(i, c)| card(r * 4 + i, c))));
     col().full().fill(rgb(0x20232a)).p(16.0).gap(12.0).children(rows)

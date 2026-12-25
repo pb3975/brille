@@ -11,7 +11,8 @@ bench/table.py makes the table from all runs.
 
 The computer has to be quiet: one other busy core makes the painters a quarter slower. Before each run it waits until
 it is, for a minute at most. A run in which other programs were busy is done again, up to four times, and each file says
-how busy they were. All of it takes 20 to 60 minutes, with --gpu up to 90, and the first build of the two a few more.
+how busy they were. All of it takes 20 to 60 minutes, or 50 to 150 with --gpu, and the first build of the two a few more.
+To see first whether it works, add --frames 50 --rounds 1 --runs 1 --wait 0.
 """
 import argparse
 import hashlib
@@ -62,9 +63,13 @@ def output(*command, cwd=BRILLE, **variables):
 
 def patched(name, folder):
     """A checkout has to be at the commit, with the patch as it is here."""
+    if not folder.is_dir():
+        sys.exit(f"there is no folder {folder}")
     if output("git", "rev-parse", "HEAD", cwd=folder) != COMMITS[name]:
         sys.exit(f"{folder} isn't at {COMMITS[name]}")
-    output("git", "apply", "--check", "--reverse", BENCH / f"{name}.patch", cwd=folder)
+    patch = BENCH / f"{name}.patch"
+    if subprocess.run(["git", "apply", "--check", "--reverse", patch], cwd=folder, capture_output=True).returncode:
+        sys.exit(f"{folder} doesn't have {patch} in it as it is here. Apply it there with git apply")
 
 
 def build():
@@ -80,10 +85,17 @@ def build():
         output("tools/bazel.sh", "shutdown")
         brille = BRILLE / "bazel-bin/bench/cards/cards"
     output("cargo", "build", "--profile", "perf", "-p", "cards", cwd=a.rune, **RUST)
+    rune = a.rune.resolve() / "target/perf/cards"
+    if a.gpu:
+        # Before the long build of GPUI, since both stop without such a card.
+        tried = subprocess.run([rune], env=os.environ | {"CARD_FRAMES": "1", "WAIT": "1"}, capture_output=True, text=True)
+        if tried.returncode:
+            why = tried.stderr.partition("\n\nthread ")[0].strip()  # What follows is only where Rune's program stopped.
+            sys.exit(f"{why}\nRune finds no graphics card of its own with Vulkan here. Without --gpu, all is measured on the CPU")
     made = output("cargo", "bench", "--no-run", "-p", "gpui_platform", "--features", "bench-support", "--bench", "cards",
                   "--message-format=json", cwd=a.gpui, **RUST)
     gpui = [m["executable"] for m in map(json.loads, made.splitlines()) if m.get("executable") and m["target"]["name"] == "cards"]
-    return {"brille": brille, "rune": a.rune.resolve() / "target/perf/cards", "gpui": gpui[-1]}
+    return {"brille": brille, "rune": rune, "gpui": gpui[-1]}
 
 
 def cases(change, pace):
@@ -95,22 +107,24 @@ def cases(change, pace):
     drawn = {**frames, "WAIT": "1", **({"CARD_FRAMES": str(min(600, a.frames))} if pace == "fast" else {})}
     painted, laid_out = "of 6656000 pixels", "Brille 0 of 6656000 pixels"
     rune, gpui = "4359 instances, 4262 glyphs", "4262 glyphs"
+    # GPUI's switch for its counters of instructions and cycles, which take 1%.
+    timed = {"BENCH_MEASUREMENT": "wall-time"}
     found = [
         ("brille-list", "brille", [], {**frames, "NO_PAINT": "1"}, laid_out),
         ("rune-list", "rune", ["list"], frames, rune),
-        ("gpui-list", "gpui", test, {**frames, "NO_GPU": "1"}, gpui),
+        ("gpui-list", "gpui", test, {**frames, **timed, "NO_GPU": "1"}, gpui),
         ("brille", "brille", [], frames, painted),
         ("rune-cpu", "rune", ["cpu"], frames, rune),
     ]
     if a.gpu:
         found += [
             ("rune-gpu", "rune", [], drawn, "instances=4359..4359"),
-            ("gpui-gpu", "gpui", test, drawn, gpui),
+            ("gpui-gpu", "gpui", test, {**drawn, **timed}, gpui),
         ]
     if a.gpu and (change, pace) == ("one", "fast"):
         found += [
             ("rune-gpu-keep", "rune", [], {**drawn, **keep}, "instances=4359..4359"),
-            ("gpui-gpu-keep", "gpui", test, {**drawn, **keep}, gpui),
+            ("gpui-gpu-keep", "gpui", test, {**drawn, **timed, **keep}, gpui),
         ]
     if pace == "fast":
         found.append(("rune-cpu-12", "rune", ["cpu"], frames, rune))
@@ -123,7 +137,7 @@ def cases(change, pace):
     if (change, pace) == ("one", "fast"):
         found += [
             ("rune-list-keep", "rune", ["list"], {**frames, **keep}, rune),
-            ("gpui-list-keep", "gpui", test, {**frames, **keep, "NO_GPU": "1"}, gpui),
+            ("gpui-list-keep", "gpui", test, {**frames, **timed, **keep, "NO_GPU": "1"}, gpui),
             ("rune-cpu-keep", "rune", ["cpu"], {**frames, **keep}, rune),
         ]
     return found
@@ -171,8 +185,7 @@ def fill_caches():
 
 def run(name, program, options, variables, sign):
     """One process. What it printed goes into a file, and all but the frames gets a # before it."""
-    clean = {k: v for k, v in os.environ.items() if not re.match(r"CARD|NO_STAMPS|RUNE_|GPUI_|PACED|FULL|WAIT|SNAP|KEEP|NO_PAINT|NO_GPU|(WAYLAND_)?DISPLAY", k)}
-    clean["BENCH_MEASUREMENT"] = "wall-time"  # GPUI's switch for its counters of instructions and cycles, which take 1%.
+    clean = {k: v for k, v in os.environ.items() if not re.match(r"CARD|BENCH_MEASUREMENT|NO_STAMPS|RUNE_|GPUI_|PACED|FULL|WAIT|SNAP|KEEP|NO_PAINT|NO_GPU|(WAYLAND_)?DISPLAY", k)}
     on_card = "-gpu-" in name
     cores = ALL if "-12-" in name or on_card else CORE
     for _ in range(5):
@@ -237,10 +250,12 @@ def about():
     ]) + "\n"
 
 
+a.out = a.out.resolve()
+if a.out.exists():
+    sys.exit(f"{a.out} is there already. The samples need a new folder")
 for name in COMMITS:
     patched(name, getattr(a, name))
 programs = build()
-a.out = a.out.resolve()
 a.out.mkdir(parents=True)
 (a.out / "about.txt").write_text(about())
 if a.gpu:
@@ -260,5 +275,5 @@ for turns in range(1, a.rounds + 1):
             print(f"round {turns}, {pace}: medians within {100 * most:.1f}% of those of the round before, at most in {name}-{change}", flush=True)
         if most <= APART and turns >= a.least:
             break
-print((a.out / "about.txt").read_text())
+print((a.out / "about.txt").read_text(), flush=True)
 subprocess.run([sys.executable, BENCH / "table.py", a.out], check=True)

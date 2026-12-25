@@ -23,9 +23,19 @@ ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT / "tools"))
 import window_test  # noqa: E402
 
-RUNS, CORES, SERVER = 21, "2,18", "4,20"
+RUNS = 21
 LEVELS = ("o3", "dev")
 SCENES = {"controls": [], **{name: ["--scene", name] for name in ("fields", "surfaces", "dialog")}}
+
+
+def core(cpu):
+    """The logical CPUs of the core that has this one."""
+    beside = Path(f"/sys/devices/system/cpu/cpu{cpu}/topology/thread_siblings_list").read_text()
+    return {n for span in beside.split(",") for n in range(int(span.split("-")[0]), int(span.split("-")[-1]) + 1)}
+
+
+OURS, SERVER = core(2), core(4)
+ON_OURS = ["taskset", "-c", ",".join(map(str, sorted(OURS)))]
 
 
 def show(command):
@@ -35,7 +45,7 @@ def show(command):
 def whole(level, scene):
     """The time that the first frame takes, which draws all pixels."""
     command = [f"build/{level}/gallery", *SCENES[scene], "--size", "1600x1000", "--scale", "2", "--script", "-", "--bench", "0.001"]
-    said = subprocess.run(["taskset", "-c", CORES, *command], cwd=ROOT, input="settle\n", capture_output=True, text=True, check=True).stdout
+    said = subprocess.run([*ON_OURS, *command], cwd=ROOT, input="settle\n", capture_output=True, text=True, check=True).stdout
     assert "1 frames" in said and "for 6400000 pixels" in said, said
     return command, float(re.search(r"([\d.]+) ms each", said)[1])
 
@@ -65,7 +75,7 @@ def lowest(folder, *command):
 
 def start(folder, *command, until=None):
     """Starts an app, and says how many ms it took until this pixel was on the display."""
-    app = subprocess.Popen(["taskset", "-c", CORES, *command], cwd=ROOT, env=os.environ | {"DISPLAY": window_test.DISPLAY})
+    app = subprocess.Popen([*ON_OURS, *command], cwd=ROOT, env=os.environ | {"DISPLAY": window_test.DISPLAY})
     began = time.perf_counter()
     if not until:
         return app, None
@@ -99,11 +109,11 @@ def used(app):
 
 def main():
     print("load average:", *Path("/proc/loadavg").read_text().split()[:3])
-    os.sched_setaffinity(0, os.sched_getaffinity(0) - {int(n) for n in f"{CORES},{SERVER}".split(",")})
+    os.sched_setaffinity(0, os.sched_getaffinity(0) - OURS - SERVER)
     drawing()
     with tempfile.TemporaryDirectory(prefix="brille-window-") as folder:
         server = window_test.serve(Path(folder), "2560x2600")
-        os.sched_setaffinity(server.pid, {int(n) for n in SERVER.split(",")})
+        os.sched_setaffinity(server.pid, SERVER)
         try:
             command = ["build/o3/gallery", "--scale", "1"]
             show(command)
