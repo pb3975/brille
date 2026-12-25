@@ -609,6 +609,16 @@ def main():
         window.stdin.flush()
         other.expect("UTF8_STRING", b"a thread's")
         print("ok      a copy from a thread")
+        # While it works, the next line comes, and so does an event, as window managers often send them.
+        window.stdin.write("work\n")
+        window.stdin.flush()
+        time.sleep(0.1)
+        other.offer({"UTF8_STRING": b"someone else's"})
+        window.stdin.write("a thread's again\n")
+        window.stdin.flush()
+        other.change(other.root, other.atom("RESOURCE_MANAGER"), 31, 8, b"")
+        other.expect("UTF8_STRING", b"a thread's again")
+        print("ok      a copy from a thread together with an event")
         sys.exit(1 if failed or status else 0)
     finally:
         if window and window.poll() is None:

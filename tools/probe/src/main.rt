@@ -1,10 +1,11 @@
 //! The app that `tools/window_test.py` uses for what the gallery doesn't do. It has its own use for Ctrl+Shift+V, prints
-//! what it hears, and copies each line that comes in, from a thread.
+//! what it hears, and copies each line that comes in, from a thread. The line `work` keeps it busy for a while.
 
 #![dialect(Rust)]
 
 use brille::{App, Cx, El, Key, KeyPress, Tx, Waker, el};
 use std::sync::mpsc::{Receiver, channel};
+use std::time::Duration;
 
 struct State {
     lines: Receiver<String>,
@@ -34,8 +35,10 @@ fn main() -> u8 {
     });
     App::new("Probe", (320.0, 200.0), State { lines }, view)
         .on_wake(&waker, |s: &mut State, tx: &mut Tx| {
-            if let Ok(line) = s.lines.try_recv() {
-                tx.copy(&line);
+            match s.lines.try_recv().as_deref() {
+                Ok("work") => std::thread::sleep(Duration::from_millis(300)),
+                Ok(line) => tx.copy(line),
+                Err(_) => {}
             }
         })
         .run()

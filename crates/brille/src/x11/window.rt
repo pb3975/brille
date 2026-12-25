@@ -60,6 +60,8 @@ const AGAIN: f32 = 0.4;
 const LONGEST: f32 = 3.0;
 /// How far one notch of the wheel scrolls, in points.
 const NOTCH: f32 = 60.0;
+/// The time of what no key and no click asked for, which is as new as can be.
+const NOW: u32 = 0;
 
 struct Atoms {
     protocols: u32,
@@ -685,6 +687,8 @@ pub fn run<S>(app: App<S>) -> Result<(), String> {
         if timers.pass(dt, &mut runtime.state) {
             runtime.touch();
         }
+        // What another thread asked for, before an event does it with the time of the last key.
+        window.follow(&mut runtime, NOW);
 
         let mut exposed = Vec::new();
         let mut moved: Option<Packet> = None;
@@ -712,8 +716,7 @@ pub fn run<S>(app: App<S>) -> Result<(), String> {
         if window.is_closed || runtime.quits() {
             return Ok(());
         }
-        // Another thread or `on_close` may have asked for something too. No key did, so what is copied is as new as can be.
-        const NOW: u32 = 0;
+        // `on_close` may have asked for something too.
         window.follow(&mut runtime, NOW);
         let (width, height) = (window.width as f32 / window.scale, window.height as f32 / window.scale);
         runtime.resize(width, height, window.scale);
