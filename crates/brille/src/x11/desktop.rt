@@ -5,6 +5,8 @@ use brille_kernel::span::Bounds;
 use std::env;
 use std::io::{Read, Write};
 use std::os::unix::net::UnixStream;
+use std::sync::mpsc::channel;
+use std::thread;
 use std::time::Duration;
 
 const QUERY_POINTER: u8 = 38;
@@ -51,18 +53,26 @@ pub fn is_hyprland(connection: &mut Connection) -> bool {
 /// The scale of the monitor that new windows go to, if Hyprland leaves it to X11 apps to be that large, as on Omarchy.
 /// Nothing on the display says so, only Hyprland's own socket.
 fn ask_hyprland(connection: &mut Connection) -> Option<f32> {
-    /// How long it has for its answer, which takes less than a millisecond, and the bytes that are read of that.
+    /// How long it has for all of its answer, which takes less than a millisecond, and the bytes that are read of that.
     const PATIENCE: Duration = Duration::from_millis(500);
     const LONGEST: u64 = 1 << 18;
     if !is_hyprland(connection) {
         return None;
     }
     let (run, session) = (env::var("XDG_RUNTIME_DIR").ok()?, env::var("HYPRLAND_INSTANCE_SIGNATURE").ok()?);
-    let mut socket = UnixStream::connect(format!("{run}/hypr/{session}/.socket.sock")).ok()?;
-    socket.set_read_timeout(Some(PATIENCE)).ok()?;
-    socket.write_all(b"[[BATCH]]j/getoption xwayland:force_zero_scaling;j/monitors").ok()?;
-    let mut answer = Vec::new();
-    socket.take(LONGEST).read_to_end(&mut answer).ok()?;
+    let (sender, answers) = channel();
+    // Connecting can take forever too, and only a thread can be left alone with that.
+    thread::spawn(move || {
+        let ask = || -> Option<Vec<u8>> {
+            let mut socket = UnixStream::connect(format!("{run}/hypr/{session}/.socket.sock")).ok()?;
+            socket.write_all(b"[[BATCH]]j/getoption xwayland:force_zero_scaling;j/monitors").ok()?;
+            let mut answer = Vec::new();
+            socket.take(LONGEST).read_to_end(&mut answer).ok()?;
+            Some(answer)
+        };
+        let _ = sender.send(ask());
+    });
+    let answer = answers.recv_timeout(PATIENCE).ok()??;
     read_hyprland(&String::from_utf8_lossy(&answer))
 }
 

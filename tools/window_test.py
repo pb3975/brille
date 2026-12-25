@@ -414,27 +414,41 @@ class Other(threading.Thread):
 
 
 class Hyprland(threading.Thread):
-    """Listens where Hyprland does, and answers as it would with a monitor of scale 2, or never."""
+    """Listens where Hyprland does, and answers as it would with a monitor of scale 2. It can also hang: then it lets nobody
+    connect, never answers, or gives a byte now and then."""
 
-    def __init__(self, folder, answers):
+    ANSWER = (b'{"option": "xwayland:force_zero_scaling", "bool": true, "set": true }\n\n\n'
+              b'[{\n    "name": "eDP-1",\n    "scale": 2,\n    "transform": 0,\n    "focused": true\n}]')
+
+    def __init__(self, folder, manner):
         super().__init__(daemon=True)
-        place = folder / f"hypr/{answers}"
+        place = folder / "hypr/test"
         place.mkdir(parents=True)
-        self.answers, self.socket = answers, socket.socket(socket.AF_UNIX)
+        self.manner, self.socket, self.kept = manner, socket.socket(socket.AF_UNIX), []
         self.socket.bind(str(place / ".socket.sock"))
-        self.socket.listen()
-        self.start()
+        self.socket.listen(0 if manner == "full" else 8)
+        if manner == "full":
+            # The one that still has room to wait.
+            self.kept.append(socket.socket(socket.AF_UNIX))
+            self.kept[0].connect(self.socket.getsockname())
+        else:
+            self.start()
 
     def run(self):
         while True:
             link, _ = self.socket.accept()
+            self.kept.append(link)
             question = link.recv(1000)
-            if self.answers and question == b"[[BATCH]]j/getoption xwayland:force_zero_scaling;j/monitors":
-                link.sendall(b'{"option": "xwayland:force_zero_scaling", "bool": true, "set": true }\n\n\n')
-                link.sendall(b'[{\n    "name": "eDP-1",\n    "scale": 2,\n    "transform": 0,\n    "focused": true\n}]')
-                link.close()
-            else:
-                self.kept = link
+            if self.manner == "silent" or question != b"[[BATCH]]j/getoption xwayland:force_zero_scaling;j/monitors":
+                continue
+            try:
+                for byte in self.ANSWER if self.manner == "slow" else []:
+                    link.sendall(bytes([byte]))
+                    time.sleep(0.3)
+                link.sendall(self.ANSWER)
+            except OSError:
+                pass
+            link.close()
 
 
 def write_theme(folder):
@@ -450,6 +464,16 @@ def write_theme(folder):
 
 def gallery():
     return [int(window) for window in run("xdotool", "search", "--name", "Gallery").split()]
+
+
+def opened(title):
+    """The window with this title, once it is there."""
+    for _ in range(100):
+        found = run("xdotool", "search", "--onlyvisible", "--name", title, check=False).split()
+        if found:
+            return found[0]
+        time.sleep(0.05)
+    sys.exit(f"{title} doesn't open a window")
 
 
 def has_size(name, window, size):
@@ -507,7 +531,7 @@ def main():
     window = None
     try:
         window = subprocess.Popen([program], env=os.environ | {"DISPLAY": DISPLAY, "BRILLE_SCALE": "1"})
-        shown = run("xdotool", "search", "--sync", "--onlyvisible", "--name", "Gallery").split()[0]
+        shown = opened("Gallery")
         # With no window manager, keys go to where the pointer is unless a window has the focus.
         run("xdotool", "windowfocus", "--sync", shown)
         script, failed, other = [], False, Other()
@@ -544,7 +568,7 @@ def main():
         extra = {"DISPLAY": DISPLAY, "BRILLE_SCALE": "", "XCURSOR_PATH": str(folder)}
         env = {k: v for k, v in os.environ.items() if not k.startswith("XCURSOR")} | extra
         window = subprocess.Popen([program], env=env)
-        shown = run("xdotool", "search", "--sync", "--onlyvisible", "--name", "Gallery").split()[0]
+        shown = opened("Gallery")
         other.enlarge()
         failed |= not has_size("a desktop that resizes windows for its scale", shown, "950x650")
         other.close()
@@ -553,7 +577,7 @@ def main():
         other.change(other.root, other.atom("RESOURCE_MANAGER"), 31, 8, b"")
         other.divide()
         window = subprocess.Popen([program], env=env)
-        shown = run("xdotool", "search", "--sync", "--onlyvisible", "--name", "Gallery").split()[0]
+        shown = opened("Gallery")
         failed |= not has_size("a window on a small monitor", shown, "430x490")
         # At a scale of 1.5 its least size is wider than the monitor's 500 pixels and as high as its 600, so it fills them
         # but for the frame.
@@ -576,16 +600,18 @@ def main():
         print(f"{'ok     ' if is_gone else 'FAILED '} a window that another app destroys")
 
         other.change(other.root, other.atom("_NET_SUPPORTING_WM_CHECK"), 33, 32, struct.pack("<I", other.window))
-        for name, answers, manager, size in (("the scale that Hyprland tells", True, b"Hyprland :D", "476x520"),
-                                             ("a Hyprland that doesn't answer", False, b"Hyprland :D", "430x490"),
-                                             ("another display inside of Hyprland", True, b"Other", "430x490")):
+        for name, manner, manager, size in (("the scale that Hyprland tells", "quick", b"Hyprland :D", "476x520"),
+                                            ("a Hyprland that lets nobody connect", "full", b"Hyprland :D", "430x490"),
+                                            ("a Hyprland that never answers", "silent", b"Hyprland :D", "430x490"),
+                                            ("a Hyprland that answers byte by byte", "slow", b"Hyprland :D", "430x490"),
+                                            ("another display inside of Hyprland", "quick", b"Other", "430x490")):
             other.change(other.window, other.atom("_NET_WM_NAME"), other.atom("UTF8_STRING"), 8, manager)
             other.atom("sent")
             place = folder / name.split()[-1]
-            Hyprland(place, answers)
-            theirs = {"XDG_RUNTIME_DIR": str(place), "HYPRLAND_INSTANCE_SIGNATURE": str(answers), "XCURSOR_THEME": "test"}
+            hyprland = Hyprland(place, manner)  # Nobody listens any more once this is gone.
+            theirs = {"XDG_RUNTIME_DIR": str(place), "HYPRLAND_INSTANCE_SIGNATURE": "test", "XCURSOR_THEME": "test"}
             window = subprocess.Popen([program], env=env | theirs)
-            shown = run("xdotool", "search", "--sync", "--onlyvisible", "--name", "Gallery").split()[0]
+            shown = opened("Gallery")
             failed |= not has_size(name, shown, size)
             if size == "476x520":
                 run("xdotool", "mousemove", "301", "6")
@@ -600,7 +626,7 @@ def main():
 
         subprocess.run(["tools/build.sh", "tools/probe"], cwd=HOME, check=True, stdout=subprocess.DEVNULL)
         window = subprocess.Popen([HOME / "build/dev/probe"], env=env, stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True)
-        run("xdotool", "windowfocus", "--sync", run("xdotool", "search", "--sync", "--onlyvisible", "--name", "Probe"))
+        run("xdotool", "windowfocus", "--sync", opened("Probe"))
         other.offer({"UTF8_STRING": b"text"})
         run("xdotool", "key", "ctrl+shift+v", "ctrl+v")
         heard = [window.stdout.readline().strip() for _ in range(2)]
