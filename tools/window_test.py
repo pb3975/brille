@@ -81,6 +81,10 @@ STEPS = [
     ("a second paste before the first has come", [
         lambda other: other.offer({"UTF8_STRING": b"both"}, busy=1.4), *FIELD, ["key", "--delay", "0", "ctrl+v", "ctrl+v", "y", "Tab"]],
      [*FIELD_HEADLESS, "paste both", "type y", "key Tab"]),
+    # Four seconds in all, but none of the texts takes long.
+    ("many pastes that each take a while", [
+        lambda other: other.offer({"UTF8_STRING": b"slow"}, wait=0.4), *FIELD, ["key", "--delay", "0", *["ctrl+v"] * 5, "y", "Tab"]],
+     [*FIELD_HEADLESS, "type slowslowslowslowslowy", "key Tab"]),
     # The keys don't wait that long, and the text still gets to the field that it was meant for.
     ("a paste that comes late", [lambda other: other.offer({"UTF8_STRING": b"late"}, wait=1.1), *FIELD, ["key", "--delay", "0", "ctrl+v", "y", "Tab"]],
      [*FIELD_HEADLESS, "type y", "paste late", "key Tab"]),

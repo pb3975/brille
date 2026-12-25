@@ -56,7 +56,8 @@ const FRAME: f32 = 1.0 / 120.0;
 const TOGETHER: f32 = 1.0;
 /// How long the window manager has for a size that the window asked for, before it asks once more.
 const AGAIN: f32 = 0.4;
-/// How long keys wait for pastes in all, however many of those are among them, in seconds.
+/// How long keys wait for pastes that don't come, however many of those are among them, in seconds. It starts anew once a
+/// text has come.
 const LONGEST: f32 = 3.0;
 /// How far one notch of the wheel scrolls, in points.
 const NOTCH: f32 = 60.0;
