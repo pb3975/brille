@@ -99,6 +99,7 @@ def used(app):
 
 def main():
     print("load average:", *Path("/proc/loadavg").read_text().split()[:3])
+    os.sched_setaffinity(0, os.sched_getaffinity(0) - {int(n) for n in f"{CORES},{SERVER}".split(",")})
     drawing()
     with tempfile.TemporaryDirectory(prefix="brille-window-") as folder:
         server = window_test.serve(Path(folder), "2560x2600")
