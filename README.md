@@ -2,17 +2,16 @@
 
 [![CI](https://github.com/pb3975/brille/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/pb3975/brille/actions/workflows/ci.yml)
 
-A native UI library for [Rattle](https://github.com/anthropics/rattle), in the spirit of what [Rune](https://github.com/anomalyco/rune) is for Rust. An app is a plain struct, a function from it to elements, and closures that change it.
+A native UI library for [Rattle](https://github.com/anthropics/rattle), whose prover checks it for memory safety. It is for x86-64 Linux, on X11 or XWayland. It is an alpha, and an AI wrote nearly all of it.
 
-**This is an alpha.** It is new, few people have used it, and anything can still change. Keep a copy of the documents that you open with its apps.
+<img src="docs/images/monitor.png" width="700" alt="A system monitor made with Brille">
 
-**An AI wrote nearly all of the code**, the tests and this text: Claude, by Anthropic, who also make Rattle. A person chose what to build and directed it.
+An app is a plain struct, a function from it to elements, and closures that change it. Below that, everything is written in Rattle: Brille lays out, moves and draws on the CPU, and talks to the display over a socket. There is no C library, no browser and no GPU code under it. A finished app is one static file, of 1.6 MB for the gallery. [Try it](#setting-up): the download needs nothing else, and building an app takes a minute.
 
-![A system monitor made with Brille](docs/images/monitor.png)
-
-Brille is written in Rattle from the pixels up. It draws the shapes and the text itself, and talks to the X11 display over a socket, so there is no C library, no browser and no GPU code under it. A finished app is one static file, of 1.5 MB for the gallery.
-
-Rattle's prover checks every crate, for memory safety at least. See [what is proved](#what-is-proved), and what isn't.
+- **An alpha** means that it is new, that few people have used it, and that anything can still change. [Limits](#limits) says what isn't there.
+- **The AI is Claude**, by Anthropic, who also make Rattle. It wrote nearly all of the code, the tests and this text. A person chose what to build and directed it.
+- **Rattle is a research preview.** It isn't security audited, and its makers say that it and its proof checker have known holes. [What is proved](#what-is-proved) is as good as that.
+- **[Rune](https://github.com/anomalyco/rune)** is the UI library for Rust that Brille learned from. Brille is much smaller, and [slower](#speed). Its API follows Rune's closely, and many names of elements, methods and tokens are the same. The code behind them is Brille's own.
 
 A brille is the clear scale over a snake's eye.
 
@@ -65,7 +64,7 @@ The [gallery](examples/gallery/src/main.rt) shows all but the menu bars, the con
 
 ## Apps
 
-Six larger apps were made to find out what Brille can't do, and most of what they lacked is in it now. They are in a repository of their own, [brille-apps](https://github.com/pb3975/brille-apps). Each is a program that you can use, and shows how to build something of that kind.
+Six larger apps were made to find out what Brille can't do, and most of what they lacked is in it now. They are in a repository of their own, [brille-apps](https://github.com/pb3975/brille-apps). Each is a program that you can use, and shows how to build something of that kind. [The film](https://github.com/pb3975/brille-apps/tree/main/film) that shows them is there too, with its source and a list of what in it isn't as in a window.
 
 | | |
 |---|---|
@@ -75,15 +74,17 @@ Six larger apps were made to find out what Brille can't do, and most of what the
 
 ## Setting up
 
-Everything here is for x86-64 Linux and a processor with AVX2, which Intel's Core have since 2013 and all of AMD's Ryzen do. Without it, the programs end with "Illegal instruction".
+You need x86-64 Linux with X11 or XWayland, and a processor with AVX2, which Intel's Core have since 2013 and all of AMD's Ryzen do. Without it, the programs end with "Illegal instruction".
 
-**To try it**, download the gallery, the monitor and the six apps. They are proved, and each is one file that needs no other:
+**To try it**, download the gallery and the counter. They are proved, and each is one file that needs no other:
 
 ```sh
 curl -LO https://github.com/pb3975/brille/releases/download/v0.1.0/brille-0.1.0-x86_64-linux.tar.gz
 tar -xzf brille-0.1.0-x86_64-linux.tar.gz
-brille-0.1.0-x86_64-linux/gallery
+brille-0.1.0-x86_64-linux/brille-gallery
 ```
+
+The six [apps](#apps) are in a [download of their own](https://github.com/pb3975/brille-apps/releases).
 
 **To build with it**, get the source and a compiler that is ready to use. That takes Bash, git, curl, zstd and a download of 44 MB:
 
@@ -100,26 +101,26 @@ tools/get-rattle.sh --proofs
 tools/bazel.sh test //...
 ```
 
-On 4 threads of a Ryzen 9 9955HX that took 24 minutes, and it fits into 16 GB of memory. It takes 26 GB of disk in all. `//apps/adder/...` instead of `//...` proves one app and what is below it, which is much less. `tools/bazel.sh clean --expunge` gives most of the disk back.
+With 4 threads of a Ryzen 9 9955HX that took 5 minutes. It fits into 16 GB of memory, and needs 13 GB of disk with all that is there by then. `tools/bazel.sh clean --expunge` gives most of that back. `//examples/counter/...` instead of `//...` proves one app and what is below it.
 
-Rattle has no official builds, so the compiler is one that we made from its commit `3237c14`, unmodified. Anthropic neither made nor checked it. The script refuses a file whose SHA-256 isn't the one that it names. It also has Bazel take the proofs of Rattle's standard library as checked, since we checked them for that commit. `tools/bazel.sh test --define checked=off //...` checks these too. That took 46 minutes, while the computer was busy with other work.
+Rattle has no official builds, so the compiler is one that we made from its commit `3237c14`, unmodified. Anthropic neither made nor checked it. The script refuses a file whose SHA-256 isn't the one that it names. It also has Bazel take the proofs of Rattle's standard library as checked, since we checked them for that commit. `tools/bazel.sh test --define checked=off //...` checks these too, which took 11 minutes on the same 4 threads.
 
 **To trust none of that**, make the compiler yourself, once. This needs [rustup](https://rustup.rs) and 32 GB of memory:
 
 1. Clone [Rattle](https://github.com/anthropics/rattle) into `.toolchain/rattle-src`, at commit `3237c14`, and [build its compiler](https://github.com/anthropics/rattle/blob/main/rattle/README.md#building-from-source), which makes `.toolchain/rattle-src/rattle/build/rattle`. Rattle's own estimate is four to six hours on 12 cores. If your system's coreutils aren't GNU's, as on recent Ubuntu, put GNU's first in the `PATH`.
 2. Link it to where the scripts look: `mkdir -p .toolchain/bin && ln -s ../rattle-src/rattle/build/rattle .toolchain/bin/rattle`
-3. Run `tools/library.sh`, which builds Rattle's standard library, with no proofs. It took under 3 minutes on 32 cores. This and the proofs need [Bazelisk](https://bazel.build/install/bazelisk), installed as `bazel`.
+3. Run `tools/library.sh`, which builds Rattle's standard library, with no proofs. It took under 3 minutes on 32 threads. This and the proofs need [Bazelisk](https://bazel.build/install/bazelisk), installed as `bazel`.
 
 ## Building
 
 | Command | What it does |
 |---|---|
-| `tools/build.sh examples/gallery` | Builds `build/dev/gallery` in well under a second, **with no proofs** |
+| `tools/build.sh examples/gallery` | Builds `build/dev/gallery` in well under a second, **with no proofs**. The compiler says so each time |
 | `tools/build.sh --o3 examples/gallery` | The same, optimized, in `build/o3` |
 | `tools/test.sh` | Runs the tests, with no proofs |
-| `tools/window_test.py` | Uses `build/dev/gallery` in a real X11 window, and compares every pixel with a headless run. Build that first. Needs Xvfb and xdotool |
+| `tools/window_test.py` | Uses `build/dev/gallery` in a real X11 window, and compares every pixel with a headless run. Build that first. It also builds a small app of its own, `tools/probe`. Needs Python, Xvfb and xdotool |
 | `tools/outside_test.sh` | Makes an app in an empty folder as [the next part](#your-own-app) says, and builds and tests it. With `--proofs`, Bazel proves it too |
-| `tools/bazel.sh test //...` | Proves everything, then builds it and runs the tests. `//examples/monitor/...` is one app and what is below it |
+| `tools/bazel.sh test //...` | Proves Brille and its examples, then builds them and runs the tests |
 
 They work from any folder of the clone, and all paths go from its root. Use the first while you work, and the last for what you ship. A proved program is at `bazel-bin/examples/gallery/gallery`. Give your own app's rule `o3 = True`, as the examples have, since painting takes twice as long without it.
 
@@ -139,7 +140,7 @@ git submodule add https://github.com/pb3975/brille.git
 cp -r brille/examples/counter/src .
 ```
 
-This copy of Brille needs Rattle too. If you have [set that up](#setting-up) in another clone, link it: `ln -s /PATH/TO/brille/.toolchain brille/.toolchain`. If not, set it up in `brille/`.
+This copy of Brille needs Rattle too: `brille/tools/get-rattle.sh` gets it, with `--proofs` if you want to prove your app. If you have it in another clone already, link that instead: `ln -s /PATH/TO/brille/.toolchain brille/.toolchain`.
 
 Then add four files. `BUILD.bazel` names the app and what it needs, each on a line of its own:
 
@@ -204,7 +205,7 @@ brille/tools/bazel.sh test //...               # proves it and all that is below
 bazel-bin/counter                              # the proved program
 ```
 
-- The first proof takes some minutes and about 10 GB of disk, since it is one of Rattle's library and of Brille too. After that, only what you change is proved again.
+- The first proof is one of Brille too. It took 2 minutes on 4 threads, and 11 GB of disk with the toolchain. After that, only what you change is proved again.
 - Only Bazel reads `MODULE.bazel` and `.bazelignore`. The other tools take the nearest folder upward with a `MODULE.bazel` as the root, so they work from any folder of the repository. Without that file, call them from the root.
 - An app can have more crates, each in a folder with a `BUILD.bazel`. One that others use has a `src/lib.rt` instead of `src/main.rt`, and its rule is `rattle_library`, which has no `o3`, as in [the kit's](crates/kit/BUILD.bazel). They depend on it as `"//folder"` if it is named like its folder, and as `"//folder:name"` if not. No two crates can have the same name.
 - Bazel also writes `MODULE.bazel.lock`. Commit it with the other files.
@@ -223,61 +224,84 @@ build/dev/gallery --scene dialog --snap dialog.png       # a state that the app 
 build/dev/gallery --script steps.txt                     # click, type, drag, wait, expect
 ```
 
-The clock is simulated, so the same script gives the same pixels each time. `--help` lists every option and step. `--size`, `--scale`, `--scene`, `--light` and `--dark` work for a window too. Without `--scale`, a window goes by the variable `BRILLE_SCALE`, or else by the desktop's `Xft.dpi`, also when that changes. The pointer has the desktop's theme and size. In a test, [`Runtime`](crates/brille/src/runtime.rt) does the same from code, as in [the kit's tests](crates/kit/src/tests.rt).
+The clock is simulated, so the same script gives the same pixels each time. `--help` lists every option and step. In a test, [`Runtime`](crates/brille/src/runtime.rt) does the same from code, as in [the kit's tests](crates/kit/src/tests.rt).
+
+`--size`, `--scale`, `--scene`, `--light` and `--dark` work for a window too. Without `--scale`, a window goes by the variable `BRILLE_SCALE`, or else by the desktop's `Xft.dpi`, also when that changes. If neither is set, on Hyprland with `force_zero_scaling`, as on Omarchy, it asks Hyprland for the scale of the monitor with the focus. Both are rounded to quarters, from 1 to 4. The pointer has the desktop's theme and size.
 
 ## What is proved
 
-| Crate | What the prover checks |
-|---|---|
-| [`brille_kernel`](crates/kernel) | It does what its contracts say. Shares of a row add up to exactly its width, a blend is the right rounding of the two colors and lies between them, a click goes to the topmost element under it, and a fill writes only the pixels it was given |
-| `brille_paint`, `brille`, `brille_kit` and the examples | They have no undefined behavior: no access out of bounds and no use after free, for example. That includes the X11 code |
+**The library and its examples have no undefined behavior:** no access out of bounds and no use after free, for example. That includes the code that talks to the display and the one that reads PNG files. The same is proved of [the six apps](https://github.com/pb3975/brille-apps).
 
-Of the six apps, the same is proved as of the examples, in [their repository](https://github.com/pb3975/brille-apps).
+For nearly all of the code, this is what safe Rust promises too. What differs is what you have to trust. Rattle also proves the `unsafe` code of its standard library, and the step from the compiler's inner form of a program to its machine code. You still trust the step before that, the proof checker, and models of the processor and of Linux: see [its threat model](https://github.com/anthropics/rattle/blob/main/rattle/docs/THREAT_MODEL.md).
+
+**One crate also does what its contracts say.** That is [`brille_kernel`](crates/kernel), with 285 lines of arithmetic on whole numbers, of about 12,300 in the library without its tests and fonts. None of these functions can panic or go on forever:
+
+- `share` divides a length by a list of weights. If these add up to less than 2<sup>64</sup>, one after the other gets what is left, times its weight, divided by the weights that are left, rounded down. The parts add up to exactly that length if a weight is above 0.
+- `clip` gives what two rectangles have in common, and `cover` the least one that has both.
+- `offset` is 0, half of the room rounded down, or all of it.
+- `topmost` finds the last rectangle of a list that has the point.
+- `blend` mixes one channel of two colors, rounds to the nearest value, and stays between the two.
+- `fill` sets the pixels it was given, as far as the row goes, and no others.
+
+Layout, painting and the hit test call these functions, and are themselves proved only to be memory safe. So no theorem says that the children of a row fill it, or that a click goes to what is drawn on top.
 
 This is what it doesn't mean:
 
-- An app can still panic, for example on an index out of range, or loop forever.
+- An app can still panic, for example on an index out of range, go on forever, or run out of stack or memory.
 - Nothing is proved about how things look, or about the X server at the other end.
-- Programs from `tools/build.sh` and `tools/test.sh` skip the prover, so they carry no guarantee.
-- What Rattle itself has to trust is in [its threat model](https://github.com/anthropics/rattle/blob/main/rattle/docs/THREAT_MODEL.md).
+- Programs from `tools/build.sh` and `tools/test.sh` skip the prover, so they carry no guarantee at all.
 
 ## Speed
 
-On a 32-core desktop, using one core:
+On one core of a Ryzen 9 9955HX, which has 16 of them and 32 threads:
 
 | | Optimized | Dev build |
 |---|---|---|
-| Drawing all of 3200x2000 pixels, by page of the gallery | 2 to 5 ms | 5 to 11 ms |
-| The same with a dialog over the dimmed page | 8 ms | 30 ms |
+| Drawing all of 3200x2000 pixels, by page of the gallery | TO MEASURE | TO MEASURE |
+| The same with a dialog over the dimmed page | TO MEASURE | TO MEASURE |
 | The monitor, live, where rows glide to new places each second | 12% of a core | 19% of a core |
 | The same at 2x | 20% of a core | 43% of a core |
 
-Usually far less is redrawn, since only the areas that changed are. An app where nothing moves waits for events, and uses no CPU.
+The gallery shows its first frame TO MEASURE ms after it starts, and takes TO MEASURE MB of memory. In a window of 2560x2600 pixels it takes TO MEASURE MB.
 
-[bench](bench/README.md) compares Brille with Rune and GPUI on one scene. Those two draw on a graphics card, and are faster: about four times when everything changes, and up to one and a half times when little does.
+The first two rows end with the pixels in Brille's memory. Sending them to the X server comes on top. For a whole window of the gallery that takes about as long as painting it, since Brille doesn't use shared memory yet. Usually far less is redrawn, since only the areas that changed are. An app where nothing moves waits for events, and uses no CPU.
+
+[bench](bench/README.md) compares Brille with Rune and GPUI on one scene, a window full of cards. **Both are faster.** On a graphics card it's about four times when a badge in every card changes, where Brille draws 51% of the pixels, six to seven times when Brille has to draw the whole window, and up to one and a half times when one badge changes. Rune also is without a graphics card, on one core: a little when every badge changes, and almost four times when one does, since it keeps what didn't change.
 
 ## Limits
 
-- **X11 only.** On a Wayland desktop it needs XWayland. So far it has only been tested without a screen: on Xvfb, a virtual display, and in scripted sessions of GNOME, KDE, Sway, i3, Openbox and the window managers of Xfce and MATE.
-- **One window** for each app. Its icon is the first letter of its name, or what `App::icon` draws. GNOME shows neither, since it takes icons from installed apps only.
-- **Text** covers most languages of Europe: Latin letters, modern Greek, and the Cyrillic of Russian, Ukrainian and their neighbors. Vietnamese and Kazakh, for example, show boxes. The faces are Inter and JetBrains Mono, with no italic. An app can bring faces of its own, as Folio and Tally do. A letter that a face lacks shows as a box, and isn't looked for in another.
-- **Typing**: accents can be typed with dead keys. There is no input method and no Compose key, so Chinese, Japanese and Korean can't be typed.
-- **Keyboard layouts** can be switched while an app runs, but only the first two that are set up. With the third one on, the first one's letters come. If three are set up, AltGr with the second one can give the first one's signs.
-- **Fields** hold a single line in one color. Folio's pages and Tally's cells are canvases.
-- **A `text`** has one font and one color, so a sentence can't have a bold word in it. Outside of fields, text can't be selected.
-- **Rows** don't wrap onto a next line.
-- **Scrolling** goes up and down only, and menus have no menus in them.
-- **Pictures** are read and written as PNG only. On a canvas, text can't be turned.
-- **Long lists**: the whole view is laid out for each change, so a list of thousands of rows should only have elements for those that show.
-- **The clipboard** takes text only. A paste takes the first 64 MB of it, and a field, which is a single line, only what fills it up to 64 KB. What an app copied is gone when it closes, unless the desktop keeps it.
-- **Rounded clips** don't nest: only the innermost one rounds its corners.
-- **Elements can't animate out**, only in.
-- **Frames** are limited to 120 a second by a clock, and aren't in step with the screen's refresh. There are none while a window is minimized. One that is covered or on another workspace goes on drawing if the desktop doesn't say so. KDE and Sway don't for another workspace, and only window managers without a compositor do for a covered one.
-- **Accessibility**: elements have roles and labels, which `--tree` prints, but screen readers don't get them.
+**Accessibility.** Screen readers get nothing. Elements have roles and labels, but only `--tree` shows them. The components work from the keyboard alone.
+
+**The desktop**
+
+- On Wayland it needs XWayland. So far it has only been tested without a screen: on Xvfb, a virtual display, and in scripted sessions of GNOME, KDE, Hyprland, Sway, i3, Openbox and the window managers of Xfce and MATE.
+- An app has one window. Its icon is the first letter of its name, or what `App::icon` draws. GNOME shows neither, since it takes icons from installed apps only.
+- A touchpad scrolls in the steps of a wheel, since Brille doesn't read XInput 2 yet.
+- Files can't be dropped on a window, the middle button doesn't paste what is selected, and dark or light is the app's choice and not the desktop's.
+- The clipboard takes text only. A paste is cut after 64 MB, and in a field after 64 KB, and nobody is told. What an app copied is gone when it closes, unless the desktop keeps it.
+- On Hyprland a window doesn't follow a change of the monitor's scale, or a move to a monitor with another one, until it is opened again.
+- A clock limits frames to 120 a second. They aren't in step with the screen's refresh.
+- A window that is minimized draws nothing. One that is covered or on another workspace goes on drawing if the desktop doesn't say so. KDE, Sway and Hyprland don't for another workspace, and only window managers without a compositor do for a covered one.
+- There is no sound.
+
+**Text and typing**
+
+- Each character is one glyph, with kerning. There are no ligatures, and no scripts that need shaping or run from right to left, such as Arabic. An accent that is a character of its own doesn't get onto its letter.
+- The fonts, Inter and JetBrains Mono, cover most languages of Europe: Latin letters, modern Greek, and the Cyrillic of Russian, Ukrainian and their neighbors. Vietnamese and Kazakh, for example, show boxes. There is no italic. An app can bring fonts of its own, but a letter that one of them lacks isn't looked for in another.
+- Accents can be typed with dead keys. There is no input method and no Compose key, so Chinese, Japanese and Korean can't be typed.
+- Only the first two keyboard layouts that are set up work. With the third one on, the first one's letters come, and AltGr with the second one can give the first one's signs.
+- A `text` has one font and one color, so a sentence can't have a bold word in it. Outside of fields, text can't be selected. A field has a single line.
+
+**Layout and drawing**
+
+- Rows don't wrap onto a next line. Scrolling goes up and down only, and menus have no menus in them.
+- The whole view is built and laid out for each change, so a list of thousands of rows should only have elements for those that show.
+- Elements can't animate out, only in. If rounded clips are inside of each other, only the innermost one rounds its corners.
+- Pictures are PNG only, with 8 bits for each color, and are written without transparency. On a canvas, text can't be turned.
 
 ## Problems
 
-If something is wrong, please [open an issue](https://github.com/pb3975/brille/issues), or see [SECURITY.md](SECURITY.md) for a hole. A `--script` that shows it helps most, or what `--tree` prints. If it is about the window itself, say which desktop you use and at which scale.
+If something is wrong, please [open an issue](https://github.com/pb3975/brille/issues), or see [SECURITY.md](SECURITY.md) for a hole. A `--script` that shows it helps most, or what `--tree` prints. If it is about the window itself, say which desktop you use and at which scale. The six apps have [issues of their own](https://github.com/pb3975/brille-apps/issues).
 
 ## License
 
@@ -287,4 +311,6 @@ Brille is under the [Apache License 2.0](LICENSE). As with MIT, you may use it, 
 
 An app also contains Rattle's standard library, which is under the Apache License too. So Rattle's [license](https://github.com/anthropics/rattle/blob/main/LICENSE) and [NOTICE](https://github.com/anthropics/rattle/blob/main/NOTICE) go along with an app as well. Some parts of that library are from other projects, under licenses such as MIT that ask for the same. [This list](https://github.com/anthropics/rattle/blob/main/rattle/NOTICE) says which, and where their licenses are.
 
-The `hello` example and the benchmark adapt code from Rune, which is under the [MIT License](bench/LICENSE-Rune.txt). Neither is a part of the library.
+Two parts of the library are adapted from code whose license asks for a notice. What turns the outlines of letters into pixels follows [font-rs](https://github.com/raphlinus/font-rs) (Copyright 2015 Google Inc., Apache License 2.0), and what reads the Huffman codes of packed data, as in PNG files, follows [puff.c](https://github.com/madler/zlib/tree/master/contrib/puff) by Mark Adler (zlib license). [NOTICE](NOTICE) has both. Known formulas have their source at the code.
+
+The API follows Rune's, and the `hello` example and the benchmark adapt code from it, which is under the [MIT License](bench/LICENSE-Rune.txt). The benchmark's patch for GPUI has some lines of GPUI, which is under the Apache License 2.0. Neither the example nor the benchmark is a part of the library.
