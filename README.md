@@ -60,7 +60,7 @@ fn main() -> u8 {
 
 `brille_kit` has buttons, icon buttons, switches, checkboxes, radio groups, segmented controls, tabs, sliders, steppers, fields, search, selects, menus, menu bars, context menus, dialogs, toasts, file dialogs, cards, lists, callouts, badges, progress bars and sparklines. All of them work from the keyboard. Each is a function that gives an element, so `primary(cx, "Save").key("save").w(120.0)` works as you'd expect. None holds hidden state: you say whether a menu is open.
 
-The [gallery](examples/gallery/src/main.rt) shows all but the menu bars, the context menus and the file dialogs, which [Folio](https://github.com/pb3975/brille-apps/tree/main/folio) has.
+The [gallery](examples/gallery/src/main.rt) shows all but the menu bars, the context menus and the file dialogs, which [Recto](https://github.com/pb3975/brille-apps/tree/main/recto) has.
 
 ## Apps
 
@@ -68,7 +68,7 @@ Six larger apps were made to find out what Brille can't do, and most of what the
 
 | | |
 |---|---|
-| [![Folio](docs/images/folio.png)](https://github.com/pb3975/brille-apps/tree/main/folio) **[Folio](https://github.com/pb3975/brille-apps/tree/main/folio)** is a word processor for `.docx`. Its pages are a canvas and are laid out as you type. The menus and dialogs around them come from the kit | [![Tally](docs/images/tally.png)](https://github.com/pb3975/brille-apps/tree/main/tally) **[Tally](https://github.com/pb3975/brille-apps/tree/main/tally)** is a spreadsheet for `.xlsx`. A sheet has a million rows, and its canvas draws only those that show, in fonts that Tally brings along |
+| [![Recto](docs/images/recto.png)](https://github.com/pb3975/brille-apps/tree/main/recto) **[Recto](https://github.com/pb3975/brille-apps/tree/main/recto)** is a word processor for `.docx`. Its pages are a canvas and are laid out as you type. The menus and dialogs around them come from the kit | [![Tally](docs/images/tally.png)](https://github.com/pb3975/brille-apps/tree/main/tally) **[Tally](https://github.com/pb3975/brille-apps/tree/main/tally)** is a spreadsheet for `.xlsx`. A sheet has a million rows, and its canvas draws only those that show, in fonts that Tally brings along |
 | [![Iris](docs/images/iris.png)](https://github.com/pb3975/brille-apps/tree/main/iris) **[Iris](https://github.com/pb3975/brille-apps/tree/main/iris)** makes pictures from nodes and wires. It computes them on threads, a little in each frame, so that the window stays quick | [![Helix](docs/images/helix.png)](https://github.com/pb3975/brille-apps/tree/main/helix) **[Helix](https://github.com/pb3975/brille-apps/tree/main/helix)** turns molecules around in 3D. It computes every pixel on the CPU, and a canvas shows the picture |
 | [![Sidewinder](docs/images/sidewinder.png)](https://github.com/pb3975/brille-apps/tree/main/sidewinder) **[Sidewinder](https://github.com/pb3975/brille-apps/tree/main/sidewinder)** is a pinball table with a little rattlesnake called Pip. It shows how a game goes: a simulation that runs before each frame, and keys that are held | [![Adder](docs/images/adder.png)](https://github.com/pb3975/brille-apps/tree/main/adder) **[Adder](https://github.com/pb3975/brille-apps/tree/main/adder)** is a calculator that keeps fractions exact and draws graphs. Its modes, its switch and its fields come from the kit, and a graph is a canvas |
 

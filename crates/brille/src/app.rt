@@ -163,7 +163,7 @@ impl<S> App<S> {
         self
     }
 
-    /// Takes files from the command line, as in `folio letter.docx`. This runs with each of them before the first view,
+    /// Takes files from the command line, as in `recto letter.docx`. This runs with each of them before the first view,
     /// and after `--scene`. It can set the window's title. Without it, such an argument is an error.
     pub fn on_open(mut self, run: fn(&mut S, &str, &mut Tx)) -> Self {
         self.on_open = Some(run);
