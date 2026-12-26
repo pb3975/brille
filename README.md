@@ -4,7 +4,9 @@
 
 A native UI library for [Rattle](https://github.com/anthropics/rattle), whose prover checks it for memory safety. It is for x86-64 Linux, on X11 or XWayland. It is an alpha, and an AI wrote nearly all of it.
 
-<img src="docs/images/monitor.png" width="700" alt="A system monitor made with Brille">
+https://github.com/user-attachments/assets/ed5ddaf8-a58d-49e8-b378-1daaaccfff43
+
+A Rattle program drew every frame of this film with Brille's renderer, on the CPU. The apps in it are the real programs, worked by a script and recorded frame by frame, so it isn't in real time. [The film's own page](https://github.com/pb3975/brille-apps/tree/main/film#readme) says what else in it isn't as in a window. It has sound, which starts switched off.
 
 An app is a plain struct, a function from it to elements, and closures that change it. Below that, everything is written in Rattle: Brille lays out, moves and draws on the CPU, and talks to the display over a socket. There is no C library, no browser and no GPU code under it. A finished app is one static file, of 1.6 MB for the gallery. [Try it](#setting-up): the download needs nothing else, and building an app takes a minute.
 
@@ -64,7 +66,7 @@ The [gallery](examples/gallery/src/main.rt) shows all but the menu bars, the con
 
 ## Apps
 
-Six larger apps were made to find out what Brille can't do, and most of what they lacked is in it now. They are in a repository of their own, [brille-apps](https://github.com/pb3975/brille-apps). Each is a program that you can use, and shows how to build something of that kind. [The film](https://github.com/pb3975/brille-apps/releases/download/v0.1.0/brille-web.mp4) that shows them is there too, with [its source](https://github.com/pb3975/brille-apps/tree/main/film) and a list of what in it isn't as in a window.
+Six larger apps were made to find out what Brille can't do, and most of what they lacked is in it now. They are in a repository of their own, [brille-apps](https://github.com/pb3975/brille-apps). Each is a program that you can use, and shows how to build something of that kind. The film above shows all but Adder. [Its source](https://github.com/pb3975/brille-apps/tree/main/film) is there too, and so is [the film as a file](https://github.com/pb3975/brille-apps/releases/download/v0.1.0/brille-web.mp4).
 
 | | |
 |---|---|
@@ -76,7 +78,7 @@ Six larger apps were made to find out what Brille can't do, and most of what the
 
 You need x86-64 Linux with X11 or XWayland, and a processor with AVX2, which Intel's Core have since 2013 and all of AMD's Ryzen do. Without it, the programs end with "Illegal instruction". A panic ends with those words too, but says before that what happened.
 
-**To try it**, download the gallery and the counter. They are proved, and each is one file that needs no other:
+**To try it**, download the gallery and the counter, with curl or from the [release page](https://github.com/pb3975/brille/releases). They are proved, and each is one file that needs no other:
 
 ```sh
 curl -LO https://github.com/pb3975/brille/releases/download/v0.1.0/brille-0.1.0-x86_64-linux.tar.gz
@@ -169,6 +171,10 @@ This is what it doesn't mean:
 - Programs from `tools/build.sh` and `tools/test.sh` skip the prover, so they carry no guarantee at all.
 
 ## Speed
+
+<img src="docs/images/monitor.png" width="700" alt="A system monitor made with Brille">
+
+This is [the monitor](examples/monitor/src/main.rt), one of the examples. The numbers in the picture are made up, and those below are measured.
 
 On one core of a Ryzen 9 9955HX, which has 16 of them and 32 threads:
 

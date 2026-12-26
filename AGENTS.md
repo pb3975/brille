@@ -10,7 +10,7 @@
 | `crates/paint` | Shapes, fonts, text, pictures and PNG, drawn on the CPU |
 | `crates/brille` | Elements, layout, motion, input and the window. `x11/` speaks to the display, and `headless.rt` runs an app without one |
 | `crates/kit` | The components: buttons, menus, dialogs and the rest |
-| `examples` | `counter`, which is the app at the top of the README, `hello`, `gallery` with the components, and `monitor` |
+| `examples` | `counter`, whose code is in the README, `hello`, `gallery` with the components, and `monitor` |
 | `bench` | The comparison with Rune and GPUI |
 | `fonts` | The fonts' licenses, and the script that makes the embedded versions |
 | `tools` | Everything below. `harness` is the program that runs a crate's tests, and `probe` an app for `window_test.py` |
