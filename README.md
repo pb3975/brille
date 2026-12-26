@@ -2,7 +2,7 @@
 
 [![CI](https://github.com/pb3975/brille/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/pb3975/brille/actions/workflows/ci.yml)
 
-A native UI library for [Rattle](https://github.com/anthropics/rattle), whose prover checks it for memory safety. It is for x86-64 Linux, on X11 or XWayland. It is an alpha, and an AI wrote nearly all of it.
+A native UI library for [Rattle](https://github.com/anthropics/rattle), Anthropic's Rust-like language, whose prover checks Brille for memory safety. It is for x86-64 Linux, on X11 or XWayland. It is an alpha, and an AI wrote nearly all of it.
 
 https://github.com/user-attachments/assets/ed5ddaf8-a58d-49e8-b378-1daaaccfff43
 
@@ -10,10 +10,10 @@ A Rattle program drew every frame of this film with Brille's renderer, on the CP
 
 An app is a plain struct, a function from it to elements, and closures that change it. Below that, everything is written in Rattle: Brille lays out, moves and draws on the CPU, and talks to the display over a socket. There is no C library, no browser and no GPU code under it. A finished app is one static file, of 1.6 MB for the gallery. [Try it](#setting-up): the download needs nothing else, and building an app takes a minute.
 
-- **An alpha** means that it is new, that it has only run in test sessions without a screen so far, and that anything can still change. [Limits](#limits) says what isn't there.
+- **An alpha** means that it is new, that it has only run in test sessions without a screen so far, and that anything can still change. Screen readers get nothing from it yet, and Chinese, Japanese, Korean and Arabic don't work. [Limits](docs/limits.md) says what else is missing.
 - **The AI is Claude**, by Anthropic, who also make Rattle. It wrote nearly all of the code, the tests and this text. A person chose what to build and directed it.
-- **Rattle is a research preview,** and its README says that it isn't maintained. It isn't security audited either, and its makers say that it and its proof checker have known holes. [What is proved](#what-is-proved), as far as that goes, is memory safety, which safe Rust promises for nearly all of this code too, and that about 290 lines of arithmetic do what they say.
-- **[Rune](https://github.com/anomalyco/rune)** is the UI library for Rust that Brille learned from. Brille is much smaller, and [slower](#speed). Its API follows Rune's closely, and many names of elements, methods, tokens and command line options are the same. The code behind them is Brille's own.
+- **Rattle is a research preview,** and its README says that it isn't maintained. It isn't security audited either, and its makers say that it and its proof checker have known holes. [What is proved](docs/proofs.md), as far as that goes, is memory safety. Safe Rust promises the same for nearly all of this code. About 290 lines of arithmetic are also proved to do what their contracts say. An app can still panic, hang or run out of memory, and nothing is proved about how it looks.
+- **[Rune](https://github.com/anomalyco/rune)** is the UI library for Rust that Brille learned from. Brille is much smaller, and [slower](bench/README.md). Its API follows Rune's closely, and many names of elements, methods, tokens and command line options are the same. The code behind them is Brille's own.
 
 A brille is the clear scale over a snake's eye.
 
@@ -139,91 +139,9 @@ build/dev/gallery --scene dialog --snap dialog.png       # a state that the app 
 build/dev/gallery --script steps.txt                     # click, type, drag, wait, expect
 ```
 
-The clock is simulated, so the same script gives the same pixels each time, unless the app reads something that changes, as the monitor does without `--scene demo`. `--help` lists every option and step. In a test, [`Runtime`](crates/brille/src/runtime.rt) does the same from code, as in [the kit's tests](crates/kit/src/tests.rt).
+The clock is simulated, so the same script gives the same pixels each time, unless the app reads something that changes, as the [system monitor](examples/monitor/src/main.rt) does without `--scene demo`. `--help` lists every option and step. In a test, [`Runtime`](crates/brille/src/runtime.rt) does the same from code, as in [the kit's tests](crates/kit/src/tests.rt).
 
 `--size`, `--scale`, `--scene`, `--light` and `--dark` work for a window too. Without `--scale`, a window goes by the variable `BRILLE_SCALE`, or else by the desktop's `Xft.dpi`, also when that changes. If neither is set, on Hyprland with `force_zero_scaling`, as on Omarchy, it asks Hyprland for the scale of the monitor with the focus. What the desktop or Hyprland says is rounded to quarters, from 1 to 4. `BRILLE_SCALE` is taken as it is, from 0.5 to 8. The pointer has the desktop's theme and size.
-
-## What is proved
-
-**The library and its examples have no undefined behavior:** no access out of bounds and no use after free, for example. That includes the code that talks to the display and the one that reads PNG files. The same is proved of [the six apps](https://github.com/pb3975/brille-apps).
-
-For nearly all of the code, this is what safe Rust promises too. What differs is what you have to trust. Rattle also proves the `unsafe` code of its standard library, and the step from the compiler's inner form of a program to its machine code. Among [other things](https://github.com/anthropics/rattle/blob/main/rattle/docs/THREAT_MODEL.md), you still trust:
-
-- **The step before that.** Its makers say that it silently miscompiles some programs, and those can still be proved.
-- **The proof checker**, and our check of the proofs of Rattle's library, unless you [do that yourself](#setting-up).
-- **A model of Linux 6.18 and of some processors.** Nothing checks that yours are like it.
-
-**One crate also does what its contracts say.** That is [`brille_kernel`](crates/kernel), with about 290 lines of arithmetic on whole numbers, contracts and comments included, of about 12,300 in the library without its tests and fonts. None of these functions can panic or go on forever:
-
-- `share` divides a length by a list of weights. If these add up to less than 2<sup>64</sup>, one after the other gets what is left, times its weight, divided by the weights that are left, rounded down. The parts add up to exactly that length if a weight is above 0.
-- `clip` gives what two rectangles have in common, and `cover` the least one that has both.
-- `offset` is 0, half of the room rounded down, or all of it.
-- `topmost` finds the last rectangle of a list that has the point.
-- `blend` mixes one channel of two colors, rounds to the nearest value, and stays between the two.
-- `fill` sets the pixels it was given, as far as the row goes, and no others.
-
-Layout, painting and the hit test call these functions, and are themselves proved only to be memory safe. So no theorem says that the children of a row fill it, or that a click goes to what is drawn on top.
-
-This is what it doesn't mean:
-
-- An app can still panic, for example on an index out of range, go on forever, or run out of stack or memory.
-- Nothing is proved about how things look, or about the X server at the other end.
-- Programs from `tools/build.sh` and `tools/test.sh` skip the prover, so they carry no guarantee at all.
-
-## Speed
-
-<img src="docs/images/monitor.png" width="700" alt="A system monitor made with Brille">
-
-This is [the monitor](examples/monitor/src/main.rt), one of the examples. The numbers in the picture are made up, and those below are measured.
-
-On one core of a Ryzen 9 9955HX, which has 16 of them and 32 threads:
-
-| | Optimized | Dev build |
-|---|---|---|
-| Drawing all of 3200x2000 pixels, by page of the gallery | 2.2 to 3.8 ms | 4.5 to 7.5 ms |
-| The same with a dialog over the dimmed page | 7 ms | 30 ms |
-| The monitor, live in a window of 860x640, where rows glide to new places each second | 11% of a core | 18% of a core |
-| The same at 2x | 16% of a core | 36% of a core |
-
-On Xvfb, the optimized gallery shows its first frame 6 ms after it starts, and takes 6 MB of memory. In a window of 2560x2600 pixels it takes 53 MB. [window.txt](bench/samples/window.txt) has all of these numbers, each with its command.
-
-The first two rows end with the pixels in Brille's memory. Sending them to the X server comes on top, without shared memory so far. For a whole window that took [5 ms](bench/samples/sending.txt) on Xvfb, which is longer than the first row. Usually far less is redrawn, since only the areas that changed are. An app where nothing moves waits for events, and uses no CPU.
-
-[bench](bench/README.md) compares Brille with Rune and GPUI on one scene, a window full of cards. **Both are faster.**
-
-- **Without a graphics card,** on one core of the same computer, Rune draws a frame seven times as fast as Brille when one badge changes, since it keeps what didn't change, and 1.3 times when a badge in every card does, or 1.9 times with the 12 threads that it can use. GPUI has no painter of its own for the CPU, but prepares the first of these frames almost twice as fast.
-- **With one,** a GeForce RTX 4060 at its full clock, both draw a frame 4.4 times as fast as Brille does on one core of a Ryzen 9 3900X when every badge changes. When one does, Rune is twice as fast, and GPUI 1.3 times, or 2.5 times if the app tells it to keep the other cards. When Brille has to draw the whole window, as they do each time, they are 7.3 times as fast. Here too, Brille's time ends before the X server gets its pixels, which would make the difference larger.
-
-## Limits
-
-**Accessibility.** Screen readers get nothing. Elements have roles and labels, but only `--tree` shows them. The components work from the keyboard alone.
-
-**The desktop**
-
-- On Wayland it needs XWayland. So far it has only been tested without a screen: on Xvfb, a virtual display, and in scripted sessions of GNOME, KDE, COSMIC, Hyprland, Sway, i3, Openbox and the window managers of Xfce and MATE.
-- An app has one window. Its icon is the first letter of its name, or what `App::icon` draws. GNOME shows neither, since it takes icons from installed apps only.
-- A touchpad scrolls in the steps of a wheel, since Brille doesn't read XInput 2 yet.
-- Files can't be dropped on a window, the middle button doesn't paste what is selected, and dark or light is the app's choice and not the desktop's.
-- The clipboard takes text only. A paste is cut after 64 MB, and in a field after 64 KB, and nobody is told. What an app copied is gone when it closes, unless the desktop keeps it.
-- On Hyprland a window doesn't follow a change of the monitor's scale, or a move to a monitor with another one, until it is opened again.
-- A clock limits frames to 120 a second. They aren't in step with the screen's refresh.
-- A window that is minimized draws nothing. One that is covered or on another workspace goes on drawing if the desktop doesn't say so. KDE, COSMIC, Sway and Hyprland don't for another workspace, and only window managers without a compositor do for a covered one.
-- There is no sound.
-
-**Text and typing**
-
-- Each character is one glyph, with kerning. There are no ligatures, and no scripts that need shaping or run from right to left, such as Arabic. An accent that is a character of its own doesn't get onto its letter.
-- The fonts, Inter and JetBrains Mono, cover most languages of Europe: Latin letters, modern Greek, and the Cyrillic of Russian, Ukrainian and their neighbors. Vietnamese and Kazakh, for example, show boxes, and so do emoji. There is no italic. An app can bring fonts of its own, but a letter that one of them lacks isn't looked for in another.
-- Accents can be typed with dead keys. There is no input method and no Compose key, so Chinese, Japanese and Korean can't be typed.
-- Only the first two keyboard layouts that are set up work. With the third one on, the first one's letters come, and AltGr with the second one can give the first one's signs.
-- A `text` has one font and one color, so a sentence can't have a bold word in it. Outside of fields, text can't be selected. A field has a single line.
-
-**Layout and drawing**
-
-- Rows don't wrap onto a next line. Scrolling goes up and down only, and menus have no menus in them.
-- The whole view is built and laid out for each change, so a list of thousands of rows should only have elements for those that show.
-- Elements can't animate out, only in. If rounded clips are inside of each other, only the innermost one rounds its corners.
-- Pictures are PNG only, with 8 bits for each color, and are written without transparency. On a canvas, text can't be turned.
 
 ## Problems
 

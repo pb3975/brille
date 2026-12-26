@@ -87,9 +87,28 @@ How many times as fast as Brille on one core the other two are, on the 3900X and
 - **The scenes differ a little.** GPUI uses IBM Plex Sans, and the others Inter. GPUI's cards are 17% higher than Brille's, which means more pixels to fill, and Rune's 3% lower. A few paragraphs of Brille and Rune break at another word. Rune has the cards in rows of four like Brille, which was quicker for it than wrapping when we tried both, and GPUI wraps them. GPUI's `cached` needs a fixed size for each card, and Rune's `memo` doesn't.
 - **It doesn't say whether Rune or GPUI is faster.** On the card with every badge, they are closer to each other than one run is to the next. Nor does it show the time from a key to the light on the screen, or how the three do in another app.
 
+## The gallery and the monitor
+
+These are two of Brille's examples, without Rune and GPUI. On one core of a Ryzen 9 9955HX, which has 16 of them and 32 threads:
+
+| | Optimized | Dev build |
+|---|---|---|
+| Drawing all of 3200x2000 pixels, by page of the gallery | 2.2 to 3.8 ms | 4.5 to 7.5 ms |
+| The same with a dialog over the dimmed page | 7 ms | 30 ms |
+| The monitor, live in a window of 860x640, where rows glide to new places each second | 11% of a core | 18% of a core |
+| The same at 2x | 16% of a core | 36% of a core |
+
+On Xvfb, the optimized gallery shows its first frame 6 ms after it starts, and takes 6 MB of memory. In a window of 2560x2600 pixels it takes 53 MB. [window.txt](samples/window.txt) has all of these numbers, each with its command.
+
+The first two rows end with the pixels in Brille's memory. Sending them to the X server comes on top, without shared memory so far. For a whole window that took [5 ms](samples/sending.txt) on Xvfb, which is longer than the first row. Usually far less is redrawn, since only the areas that changed are. An app where nothing moves waits for events, and uses no CPU.
+
+<img src="../docs/images/monitor.png" width="700" alt="A system monitor made with Brille">
+
+This is [the monitor](../examples/monitor/src/main.rt). The numbers in the picture are made up, and those above it are measured.
+
 ## The samples
 
-[samples](samples) has the time of every single frame, and the command of each run. These make the tables from them:
+[samples](samples) has the time of every single frame of the comparison, and the command of each run. These make its tables from them:
 
 ```sh
 bench/table.py bench/samples/3900x
@@ -126,7 +145,7 @@ tools/bazel.sh build //bench/cards && taskset -c 2 bazel-bin/bench/cards/cards
 
 "Damage only" is how an app draws, and "full repaint" draws every pixel each time. If there is a `build` folder, it also writes what it drew to `build/cards.png`.
 
-**The gallery and the monitor,** whose times and memory are in the [README](../README.md#speed):
+**The gallery and the monitor,** whose times and memory are [above](#the-gallery-and-the-monitor):
 
 ```sh
 tools/build.sh --o3 examples/gallery examples/monitor && tools/build.sh examples/gallery examples/monitor

@@ -1,0 +1,34 @@
+# Limits
+
+What Brille can't do yet, or does differently from what you may expect. It runs only on x86-64 Linux, with a processor that has AVX2, and draws only on the CPU.
+
+## Accessibility
+
+Screen readers get nothing. Elements have roles and labels, but only `--tree` shows them. The components work from the keyboard alone.
+
+## The desktop
+
+- On Wayland it needs XWayland. So far it has only been tested without a screen: on Xvfb, a virtual display, and in scripted sessions of GNOME, KDE, COSMIC, Hyprland, Sway, i3, Openbox and the window managers of Xfce and MATE.
+- An app has one window. Its icon is the first letter of its name, or what `App::icon` draws. GNOME shows neither, since it takes icons from installed apps only.
+- A touchpad scrolls in the steps of a wheel, since Brille doesn't read XInput 2 yet.
+- Files can't be dropped on a window, the middle button doesn't paste what is selected, and dark or light is the app's choice and not the desktop's.
+- The clipboard takes text only. A paste is cut after 64 MB, and in a field after 64 KB, and nobody is told. What an app copied is gone when it closes, unless the desktop keeps it.
+- On Hyprland a window doesn't follow a change of the monitor's scale, or a move to a monitor with another one, until it is opened again.
+- A clock limits frames to 120 a second. They aren't in step with the screen's refresh.
+- A window that is minimized draws nothing. One that is covered or on another workspace goes on drawing if the desktop doesn't say so. KDE, COSMIC, Sway and Hyprland don't for another workspace, and only window managers without a compositor do for a covered one.
+- There is no sound.
+
+## Text and typing
+
+- Each character is one glyph, with kerning. There are no ligatures, and no scripts that need shaping or run from right to left, such as Arabic. An accent that is a character of its own doesn't get onto its letter.
+- The fonts, Inter and JetBrains Mono, cover most languages of Europe: Latin letters, modern Greek, and the Cyrillic of Russian, Ukrainian and their neighbors. Vietnamese and Kazakh, for example, show boxes, and so do emoji. There is no italic. An app can bring fonts of its own, but a letter that one of them lacks isn't looked for in another.
+- Accents can be typed with dead keys. There is no input method and no Compose key, so Chinese, Japanese and Korean can't be typed.
+- Only the first two keyboard layouts that are set up work. With the third one on, the first one's letters come, and AltGr with the second one can give the first one's signs.
+- A `text` has one font and one color, so a sentence can't have a bold word in it. Outside of fields, text can't be selected. A field has a single line.
+
+## Layout and drawing
+
+- Rows don't wrap onto a next line. Scrolling goes up and down only, and menus have no menus in them.
+- The whole view is built and laid out for each change, so a list of thousands of rows should only have elements for those that show.
+- Elements can't animate out, only in. If rounded clips are inside of each other, only the innermost one rounds its corners.
+- Pictures are PNG only, with 8 bits for each color, and are written without transparency. On a canvas, text can't be turned.

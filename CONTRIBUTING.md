@@ -4,7 +4,7 @@ Reports help most now, above all of these three kinds:
 
 - **Something doesn't work on your desktop.** So far, Brille has only run in test sessions without a screen. Say which desktop and window manager you have, at which scale, and which keyboard layout. A picture helps.
 - **An app that you write lacks something**, or the guide leaves you alone somewhere. Say what you wanted to build.
-- **A number or a claim in the README is wrong or unfair.** [bench/README.md](bench/README.md) says how we measured. If a test puts Rune or GPUI at a disadvantage, tell us how to run it better.
+- **A number or a claim here is wrong or unfair.** [bench/README.md](bench/README.md) says how we measured. If a test puts Rune or GPUI at a disadvantage, tell us how to run it better.
 
 What is about one of the six apps, such as a file that came back changed, belongs to [brille-apps](https://github.com/pb3975/brille-apps/issues).
 

@@ -60,5 +60,6 @@ A new version of Rattle: [build its compiler](#making-the-compiler-yourself), ru
 - Read files, pastes and the X server's messages as if they were made to do harm. A bad one gives an error, never a panic.
 - Look at the pictures: `--snap`, at a scale of 1 and 2, dark and light, and in a small window.
 - Measure before and after a change that is about speed, with a build from `--o3`.
+- [Limits](docs/limits.md) says what is missing, and [What is proved](docs/proofs.md) what the proofs cover. Change them with the code.
 - A number in a README says what it measures, on which machine, and what the other side does better.
 - Texts are in simple English and in whole words, without abbreviations.
