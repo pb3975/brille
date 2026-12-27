@@ -7,8 +7,9 @@
 use super::color::Color;
 use super::font::Bitmap;
 use super::geometry::{Point, Rect};
-use super::pixmap::{self, Pixmap};
+use super::pixmap::{self, Ink, Pixmap};
 use super::scene::{Clip, Fill};
+use brille_kernel::blend::blend;
 use brille_kernel::span::{Bounds, Span};
 
 /// A box with round corners, in the form that distances are computed from.
@@ -57,12 +58,29 @@ impl Round {
             }
             self.hx - 0.5
         };
+        self.middle(half)
+    }
+
+    /// The pixels of a row whose centers are no further than `half` from the box's.
+    fn middle(&self, half: f32) -> Span {
         // A pixel's center is half a pixel from its left edge.
         Span::new((self.cx - half - 0.5).ceil() as i32, ((self.cx + half - 0.5).floor() as i32).saturating_add(1))
     }
+
+    /// Pixels of a row that all have the same coverage, since they are between the corners and nearer to the box's top
+    /// or bottom than to its sides.
+    fn level(&self, y: f32) -> Span {
+        let half = if self.radius < 0.01 {
+            self.hx - 0.5
+        } else {
+            self.hx - self.radius + ((y - self.cy).abs() - self.hy + self.radius).min(0.0)
+        };
+        // A pixel less, as rounding may go either way.
+        if half > 1.0 { self.middle(half - 1.0) } else { Span::new(0, 0) }
+    }
 }
 
-fn to_byte(coverage: f32) -> u8 {
+pub(crate) fn to_byte(coverage: f32) -> u8 {
     (coverage * 255.0 + 0.5) as u8
 }
 
@@ -93,6 +111,11 @@ fn mix_at(row: &mut [u32], x: i32, y: f32, color: Color, coverage: f32, corners:
     }
 }
 
+/// The same coverage for all pixels of a span, which has to be inside the clip's corners.
+fn mix_along(row: &mut [u32], span: Span, color: Color, coverage: f32) {
+    pixmap::fill(row, span.from, span.to, color, blend(0, color.a, to_byte(coverage.max(0.0))));
+}
+
 /// The color of a fill at a pixel's center.
 fn color_at(fill: &Fill, rect: Rect, x: f32, y: f32) -> Color {
     match fill {
@@ -121,14 +144,18 @@ pub fn draw_box(target: &mut Pixmap, clip: &Clip, rect: Rect, radius: f32, fill:
         let solid = round.solid(center).clip(area.x);
         let color = color_at(fill, rect, rect.x, center);
         let row = target.row_mut(y as usize);
-        let plain = !solid.is_empty() && across.is_empty() && is_whole(&corners, center, solid);
+        // In a row that the box's edge goes through, many pixels are covered as much as each other.
+        let is_edge = solid.is_empty();
+        let even = if is_edge { round.level(center).clip(area.x) } else { solid };
+        let plain = !even.is_empty() && across.is_empty() && is_whole(&corners, center, even);
         if plain {
-            pixmap::fill(row, solid.from, solid.to, color);
+            let coverage = if is_edge { round.coverage(even.from as f32 + 0.5, center) } else { 1.0 };
+            mix_along(row, even, color, coverage);
         }
         let mut x = area.x.from;
         while x < area.x.to {
-            if plain && x == solid.from {
-                x = solid.to;
+            if plain && x == even.from {
+                x = even.to;
                 continue;
             }
             let color = if across.is_empty() { color } else { across[(x - area.x.from) as usize] };
@@ -151,17 +178,31 @@ pub fn draw_border(target: &mut Pixmap, clip: &Clip, rect: Rect, radius: f32, wi
 
     for y in area.y.from..area.y.to {
         let center = y as f32 + 0.5;
-        let hole = if is_open { inner.solid(center).clip(area.x) } else { Span::new(0, 0) };
+        let coverage = |x: i32| {
+            let at = x as f32 + 0.5;
+            let within = if is_open { inner.coverage(at, center) } else { 0.0 };
+            (outer.coverage(at, center) - within).max(0.0)
+        };
         let row = target.row_mut(y as usize);
+        let mut hole = if is_open { inner.solid(center).clip(area.x) } else { Span::new(0, 0) };
+        if hole.is_empty() {
+            // Above and below the hole, the line goes along the row.
+            let mut even = outer.level(center).clip(area.x);
+            if is_open {
+                even = even.clip(inner.level(center));
+            }
+            if !even.is_empty() && is_whole(&corners, center, even) {
+                mix_along(row, even, color, coverage(even.from));
+                hole = even;
+            }
+        }
         let mut x = area.x.from;
         while x < area.x.to {
             if x == hole.from && !hole.is_empty() {
                 x = hole.to;
                 continue;
             }
-            let at = x as f32 + 0.5;
-            let within = if is_open { inner.coverage(at, center) } else { 0.0 };
-            mix_at(row, x, center, color, (outer.coverage(at, center) - within).max(0.0), &corners);
+            mix_at(row, x, center, color, coverage(x), &corners);
             x += 1;
         }
     }
@@ -204,6 +245,9 @@ pub fn draw_shadow(target: &mut Pixmap, clip: &Clip, rect: Rect, radius: f32, bl
 
     let count = (area.x.to - area.x.from) as usize;
     let mut levels: Vec<f32> = vec![0.0; count];
+    // The same as bytes.
+    let mut bytes: Vec<u8> = vec![0; count];
+    let ink = Ink { color, contrast: 0.0 };
     const SAMPLES: usize = 8;
     // Each sample is a slice of the box, with its share of the curve and half its width.
     let mut last: ([(f32, f32); SAMPLES], Span) = ([(0.0, 0.0); SAMPLES], Span::new(0, 0));
@@ -268,11 +312,23 @@ pub fn draw_shadow(target: &mut Pixmap, clip: &Clip, rect: Rect, radius: f32, bl
                         }
                     }
                 }
+                for (level, byte) in levels.iter().zip(&mut bytes[part.from as usize..part.to as usize]) {
+                    *byte = if *level > 0.002 { to_byte(level.min(1.0)) } else { 0 };
+                }
             }
         }
 
         let row = target.row_mut(y as usize);
         for part in parts {
+            if part.is_empty() {
+                continue;
+            }
+            let span = Span::new(area.x.from + part.from, area.x.from + part.to);
+            if is_whole(&corners, center, span) {
+                let covered = &bytes[part.from as usize..part.to as usize];
+                pixmap::lay_each(&mut row[span.from as usize..span.to as usize], ink, covered);
+                continue;
+            }
             for x in part.from..part.to {
                 let level = levels[x as usize];
                 if level > 0.002 {
@@ -374,8 +430,8 @@ pub fn stroke_bounds(points: &[Point], width: f32) -> Bounds {
     Rect::new(left, top, right - left, bottom - top).grow(width / 2.0 + 1.0).bounds()
 }
 
-/// A picture of coverage, in one color. `contrast` is from `text_contrast`, and 0 for shapes.
-pub fn draw_bitmap(target: &mut Pixmap, clip: &Clip, bitmap: &Bitmap, x: i32, y: i32, color: Color, contrast: f32) {
+/// A picture of coverage, in one color.
+pub fn draw_bitmap(target: &mut Pixmap, clip: &Clip, bitmap: &Bitmap, x: i32, y: i32, ink: Ink) {
     let (left, top) = (x + bitmap.left, y + bitmap.top);
     let area = Bounds::new(left, top, left + bitmap.width as i32, top + bitmap.height as i32)
         .clip(clip.bounds)
@@ -384,16 +440,24 @@ pub fn draw_bitmap(target: &mut Pixmap, clip: &Clip, bitmap: &Bitmap, x: i32, y:
         return;
     }
     let corners = corners(clip);
+    if corners.is_none() {
+        let start = (area.y.from - top) as usize * bitmap.width + (area.x.from - left) as usize;
+        pixmap::lay_picture(target, area, ink, &bitmap.coverage[start..], bitmap.width);
+        return;
+    }
     for y in area.y.from..area.y.to {
         let start = (y - top) as usize * bitmap.width;
         let row = target.row_mut(y as usize);
-        for x in area.x.from..area.x.to {
-            let covered = bitmap.coverage[start + (x - left) as usize];
-            if covered == 0 {
-                continue;
+        let from = start + (area.x.from - left) as usize;
+        let covered = &bitmap.coverage[from..from + (area.x.to - area.x.from) as usize];
+        if is_whole(&corners, y as f32 + 0.5, area.x) {
+            pixmap::lay_each(&mut row[area.x.from as usize..area.x.to as usize], ink, covered);
+            continue;
+        }
+        for (x, covered) in (area.x.from..area.x.to).zip(covered) {
+            if *covered > 0 {
+                mix_at(row, x, y as f32 + 0.5, ink.color, ink.coverage(*covered), &corners);
             }
-            let c = covered as f32 / 255.0;
-            mix_at(row, x, y as f32 + 0.5, color, c + c * (1.0 - c) * contrast, &corners);
         }
     }
 }

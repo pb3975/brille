@@ -1,12 +1,13 @@
 //! What a frame shows, as a list in painting order.
 
 use super::color::Color;
-use super::font;
+use super::font::{self, Bitmap};
 use super::geometry::{Point, Rect};
-use super::pixmap::{Picture, Pixmap};
+use super::pixmap::{Ink, Picture, Pixmap};
 use super::shapes;
-use super::text::{Font, Fonts, Placed};
+use super::text::{Font, Fonts, Glyphs};
 use brille_kernel::span::Bounds;
+use std::collections::HashMap;
 
 #[derive(Clone, Copy, PartialEq, Debug)]
 pub enum Fill {
@@ -64,7 +65,7 @@ pub enum Item {
     /// `hide` is the box that will be drawn on top, if that is opaque.
     Shadow { rect: Rect, radius: f32, blur: f32, color: Color, hide: Option<Rect> },
     /// `x` and `y` are where the line's baseline starts, and `y` is rounded to a pixel.
-    Glyphs { font: Font, x: f32, y: f32, glyphs: Vec<Placed>, color: Color },
+    Glyphs { font: Font, x: f32, y: f32, glyphs: Glyphs, color: Color },
     Stroke { points: Vec<Point>, width: f32, color: Color },
     Polygon { points: Vec<Point>, fill: Color },
     /// A picture stretched to `rect`, whose sides are on whole pixels. `smooth` mixes the picture's pixels where it is
@@ -79,7 +80,7 @@ impl Item {
             Item::Box { rect, .. } | Item::Border { rect, .. } | Item::Image { rect, .. } => rect.bounds(),
             Item::Shadow { rect, blur, .. } => rect.grow((blur / 2.0).max(0.3) * 3.0).bounds(),
             Item::Glyphs { font, x, y, glyphs, .. } => {
-                let end = match glyphs.last() {
+                let end = match glyphs.as_slice().last() {
                     Some(last) => last.x + font.size * 2.0,
                     None => 0.0,
                 };
@@ -95,7 +96,33 @@ impl Item {
 struct Entry {
     item: Item,
     clip: Clip,
-    bounds: Bounds,
+}
+
+impl Entry {
+    /// Whether nothing below it shows in this area.
+    fn hides(&self, area: Bounds) -> bool {
+        let Item::Box { rect, radius, fill } = &self.item else {
+            return false;
+        };
+        fill.is_opaque()
+            && self.clip.bounds.clip(area) == area
+            && holds(*rect, *radius, area)
+            && self.clip.round.is_none_or(|(rect, radius)| holds(rect, radius, area))
+    }
+}
+
+/// Whether all of an area is in a box, and none of it in the square of a round corner, where some pixels are only partly
+/// in the box.
+fn holds(rect: Rect, radius: f32, area: Bounds) -> bool {
+    let radius = radius.max(0.0);
+    let sides = Rect::new(rect.x, rect.y + radius, rect.w, rect.h - 2.0 * radius);
+    let middle = Rect::new(rect.x + radius, rect.y, rect.w - 2.0 * radius, rect.h);
+    [sides, middle].iter().any(|part| {
+        part.x <= area.x.from as f32
+            && part.y <= area.y.from as f32
+            && part.right() >= area.x.to as f32
+            && part.bottom() >= area.y.to as f32
+    })
 }
 
 #[derive(Clone)]
@@ -103,14 +130,20 @@ pub struct Scene {
     /// What is behind everything.
     pub ground: Color,
     entries: Vec<Entry>,
+    /// The pixels that each entry may change. Drawing a small area looks at all of them, so they are kept close together.
+    bounds: Vec<Bounds>,
 }
 
-/// More areas than this are merged into one.
-const MOST_AREAS: usize = 12;
+/// The coverage of the polygons that have been drawn, by their place in the scene. Each is worked out only once for all
+/// the areas.
+type Shapes = HashMap<usize, Option<Bitmap>>;
+
+/// With more areas than this, some are merged.
+const MOST_AREAS: usize = 64;
 
 impl Scene {
     pub fn new(ground: Color) -> Scene {
-        Scene { ground, entries: Vec::new() }
+        Scene { ground, entries: Vec::new(), bounds: Vec::new() }
     }
 
     pub fn len(&self) -> usize {
@@ -142,7 +175,8 @@ impl Scene {
                 }
             }
         }
-        self.entries.push(Entry { item, clip, bounds });
+        self.entries.push(Entry { item, clip });
+        self.bounds.push(bounds);
     }
 
     /// The areas in which this scene may look different from an older one. They don't overlap.
@@ -165,35 +199,57 @@ impl Scene {
         let pairs_up = new.len() == old.len();
         for i in start..new.len() - tail {
             if !pairs_up || new[i] != old[i] {
-                add_area(&mut areas, new[i].bounds.clip(all));
+                add_area(&mut areas, self.bounds[i].clip(all));
             }
         }
         for i in start..old.len() - tail {
             if !pairs_up || new[i] != old[i] {
-                add_area(&mut areas, old[i].bounds.clip(all));
+                add_area(&mut areas, before.bounds[i].clip(all));
             }
         }
         areas
     }
 
-    /// Draws what is within an area, over whatever was there.
-    pub fn draw(&self, target: &mut Pixmap, fonts: &Fonts, area: Bounds) {
-        target.clear(area, self.ground);
-        for entry in &self.entries {
-            if entry.bounds.clip(area).is_empty() {
+    /// Draws what is within some areas, over whatever was there.
+    pub fn draw(&self, target: &mut Pixmap, fonts: &Fonts, areas: &[Bounds]) {
+        let mut shapes = Shapes::new();
+        for area in areas {
+            let area = area.clip(target.bounds());
+            if area.is_empty() {
                 continue;
             }
-            let clip = Clip { bounds: entry.clip.bounds.clip(area), round: entry.clip.round };
-            draw_item(&entry.item, target, fonts, &clip);
+            self.draw_part(target, fonts, area, &mut shapes);
+        }
+    }
+
+    fn draw_part(&self, target: &mut Pixmap, fonts: &Fonts, area: Bounds, shapes: &mut Shapes) {
+        // What an opaque box covers needn't be drawn.
+        let first = match (0..self.entries.len()).rev().find(|i| self.bounds[*i].clip(area) == area && self.entries[*i].hides(area)) {
+            Some(first) => first,
+            None => {
+                target.clear(area, self.ground);
+                0
+            }
+        };
+        for i in first..self.entries.len() {
+            let part = self.bounds[i].clip(area);
+            if part.is_empty() {
+                continue;
+            }
+            let entry = &self.entries[i];
+            // Most of what is in a box with round corners isn't at one.
+            let round = entry.clip.round.filter(|(rect, radius)| !holds(*rect, *radius, part));
+            let clip = Clip { bounds: entry.clip.bounds.clip(area), round };
+            draw_item(i, &entry.item, target, fonts, &clip, shapes);
         }
     }
 
     pub fn draw_all(&self, target: &mut Pixmap, fonts: &Fonts) {
-        self.draw(target, fonts, target.bounds());
+        self.draw(target, fonts, &[target.bounds()]);
     }
 }
 
-fn draw_item(item: &Item, target: &mut Pixmap, fonts: &Fonts, clip: &Clip) {
+fn draw_item(i: usize, item: &Item, target: &mut Pixmap, fonts: &Fonts, clip: &Clip, shapes: &mut Shapes) {
     match item {
         Item::Box { rect, radius, fill } => shapes::draw_box(target, clip, *rect, *radius, fill),
         Item::Border { rect, radius, width, color } => {
@@ -204,11 +260,13 @@ fn draw_item(item: &Item, target: &mut Pixmap, fonts: &Fonts, clip: &Clip) {
         }
         Item::Glyphs { font, x, y, glyphs, color } => {
             let contrast = shapes::text_contrast(*color);
+            // At a round corner the contrast is added before the corner cuts.
+            let ink = Ink { color: *color, contrast: if clip.round.is_some() { contrast } else { 0.0 } };
             let baseline = y.round() as i32;
-            for placed in glyphs {
-                let (left, bitmap) = fonts.glyph(*font, placed.glyph, x + placed.x);
+            for placed in glyphs.as_slice() {
+                let (left, bitmap) = fonts.strong_glyph(*font, placed.glyph, x + placed.x, contrast - ink.contrast);
                 if let Some(bitmap) = bitmap {
-                    shapes::draw_bitmap(target, clip, &bitmap, left, baseline, *color, contrast);
+                    shapes::draw_bitmap(target, clip, &bitmap, left, baseline, ink);
                 }
             }
         }
@@ -217,11 +275,13 @@ fn draw_item(item: &Item, target: &mut Pixmap, fonts: &Fonts, clip: &Clip) {
         }
         Item::Stroke { points, width, color } => shapes::draw_stroke(target, clip, points, *width, *color),
         Item::Polygon { points, fill } => {
-            // Only what is in the picture, and not only what is in `clip`, since a part has to come out the same as
-            // when all is drawn.
-            let area = shapes::stroke_bounds(points, 0.0).clip(target.bounds());
-            if let Some(bitmap) = font::draw_polygon(points, area) {
-                shapes::draw_bitmap(target, clip, &bitmap, 0, 0, *fill, 0.0);
+            // All that is in the picture, and not only what is in `clip`, since a part has to come out the same as when
+            // all is drawn.
+            let bitmap = shapes.entry(i).or_insert_with(|| {
+                font::draw_polygon(points, shapes::stroke_bounds(points, 0.0).clip(target.bounds()))
+            });
+            if let Some(bitmap) = bitmap {
+                shapes::draw_bitmap(target, clip, bitmap, 0, 0, Ink { color: *fill, contrast: 0.0 });
             }
         }
     }
@@ -243,12 +303,18 @@ fn add_area(areas: &mut Vec<Bounds>, area: Bounds) {
             i = 0;
         }
     }
-    areas.push(merged);
-    if areas.len() > MOST_AREAS {
-        let all = areas.iter().fold(merged, |sum, next| sum.cover(*next));
-        areas.clear();
-        areas.push(all);
+    if areas.len() < MOST_AREAS {
+        areas.push(merged);
+        return;
     }
+    // It goes with the one that it adds the fewest pixels to. What they cover together may reach others.
+    let size = |area: Bounds| (area.x.to - area.x.from) as i64 * (area.y.to - area.y.from) as i64;
+    let mut best = (i64::MAX, 0);
+    for (i, other) in areas.iter().enumerate() {
+        best = best.min((size(other.cover(merged)) - size(*other), i));
+    }
+    let both = areas.swap_remove(best.1).cover(merged);
+    add_area(areas, both);
 }
 
 #[cfg(test)]
@@ -269,7 +335,7 @@ mod tests {
         scene.push(Item::Shadow { rect: card, radius: 8.0, blur: 12.0, color: Color::BLACK, hide: Some(card) }, clip);
         scene.push(Item::Box { rect: card, radius: 8.0, fill: Fill::Solid(rgb(0xeeeeee)) }, clip);
         scene.push(Item::Border { rect: card, radius: 8.0, width: 1.0, color: rgb(0x888888) }, clip);
-        let glyphs = fonts.place(font, label);
+        let glyphs = fonts.line(font, label).1;
         scene.push(Item::Glyphs { font, x: 60.3, y: 60.0, glyphs, color: Color::WHITE }, clip);
         scene.push(
             Item::Stroke { points: vec![Point { x: 90.0, y: 8.0 }, Point { x: 110.0, y: 20.0 }], width: 2.0, color: rgb(0xff8800) },
@@ -288,9 +354,7 @@ mod tests {
         before.draw_all(&mut kept, &mut fonts);
         for (at, label) in &steps[1..] {
             let next = scene(*at, label, &fonts);
-            for area in next.damage(&before, ALL) {
-                next.draw(&mut kept, &mut fonts, area);
-            }
+            next.draw(&mut kept, &fonts, &next.damage(&before, ALL));
             let mut fresh = Pixmap::new(120, 80, Color::WHITE);
             next.draw_all(&mut fresh, &mut fonts);
             assert!(kept.data() == fresh.data(), "{at} {label}");
@@ -337,20 +401,54 @@ mod tests {
         assert!(areas[0].y.from > 30);
     }
 
+    /// What is below an opaque box is left out, but only where the box hides all of it.
+    #[test]
+    fn what_a_box_hides_makes_no_difference() {
+        let clip = Clip { bounds: ALL, round: None };
+        let round = Clip { bounds: ALL, round: Some((Rect::new(20.0, 10.0, 60.0, 50.0), 12.0)) };
+        let ground = rgb(0x2040a0);
+        let fonts = Fonts::new();
+        for (rect, radius, clip) in [
+            (Rect::new(10.0, 10.0, 80.0, 60.0), 0.0, clip),
+            (Rect::new(10.4, 9.7, 80.2, 60.0), 14.0, clip),
+            (Rect::new(0.0, 0.0, 120.0, 80.0), 0.0, round),
+            (Rect::new(10.0, 10.0, 80.0, 60.0), 40.0, round),
+        ] {
+            let mut scene = Scene::new(ground);
+            scene.push(Item::Box { rect: Rect::new(0.0, 0.0, 70.0, 80.0), radius: 0.0, fill: Fill::Solid(rgb(0xff0000)) }, clip);
+            scene.push(Item::Box { rect, radius, fill: Fill::Solid(rgb(0xeeeeee)) }, clip);
+            let mut whole = Pixmap::new(120, 80, Color::BLACK);
+            scene.draw_all(&mut whole, &fonts);
+            for size in [1, 7, 20] {
+                let mut parts = Pixmap::new(120, 80, Color::BLACK);
+                for y in (0..80).step_by(size) {
+                    for x in (0..120).step_by(size) {
+                        let part = Bounds::new(x, y, x + size as i32, y + size as i32).clip(ALL);
+                        scene.draw(&mut parts, &fonts, &[part]);
+                    }
+                }
+                assert!(whole.data() == parts.data(), "{rect:?} {radius} {size}");
+            }
+        }
+    }
+
     #[test]
     fn areas_never_overlap() {
         let mut areas = Vec::new();
+        let mut most = 0;
         let mut seed: u32 = 7;
         for _ in 0..200 {
             seed = seed.wrapping_mul(1664525).wrapping_add(1013904223);
             let (x, y) = ((seed >> 8 & 127) as i32, (seed >> 16 & 127) as i32);
-            add_area(&mut areas, Bounds::new(x, y, x + 9, y + 5));
+            add_area(&mut areas, Bounds::new(x * 9, y * 9, x * 9 + 9, y * 9 + 5));
+            most = most.max(areas.len());
             for i in 0..areas.len() {
                 for j in 0..i {
                     assert!(areas[i].clip(areas[j]).is_empty());
                 }
             }
         }
+        assert_eq!(most, MOST_AREAS);
     }
 
     #[test]

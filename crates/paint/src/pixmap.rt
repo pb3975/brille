@@ -4,6 +4,7 @@ use super::color::Color;
 use brille_kernel::blend::blend;
 use brille_kernel::pixels;
 use brille_kernel::span::Bounds;
+use std::simd::{f32x8, u8x8, u32x8};
 use std::rc::Rc;
 
 /// Each pixel is `0xffRRGGBB`, and rows follow each other with no gap.
@@ -69,7 +70,12 @@ impl Pixmap {
 
 /// `color` over a pixel, with its opacity scaled by `coverage`, where 255 is all of it.
 pub fn mix(pixel: u32, color: Color, coverage: u8) -> u32 {
-    let alpha = blend(0, color.a, coverage);
+    lay(pixel, color, blend(0, color.a, coverage))
+}
+
+/// `color` over a pixel, but as opaque as `alpha` says, where 255 hides the pixel.
+#[inline]
+pub fn lay(pixel: u32, color: Color, alpha: u8) -> u32 {
     if alpha == 0 {
         return pixel;
     }
@@ -82,20 +88,127 @@ pub fn mix(pixel: u32, color: Color, coverage: u8) -> u32 {
     0xff000000 | (r as u32) << 16 | (g as u32) << 8 | b as u32
 }
 
-/// Mixes a color over the pixels from `from` up to `to`.
-pub fn fill(row: &mut [u32], from: i32, to: i32, color: Color) {
-    if to <= from {
+/// Two of a pixel's channels at once, with room for 8 more bits above each.
+const PAIR: u32 = 0x00ff00ff;
+
+/// A color to lay over eight pixels at once.
+#[derive(Clone, Copy)]
+struct Over {
+    red_blue: u32x8,
+    green: u32x8,
+}
+
+impl Over {
+    fn new(color: Color) -> Over {
+        let pixel = color.pack();
+        Over { red_blue: u32x8::splat(pixel & PAIR), green: u32x8::splat(pixel >> 8 & 255) }
+    }
+
+    /// What `lay` gives for each of them, which a test compares. For what a channel can be, dividing by 255 is the same
+    /// as adding the number's own upper byte and 1, and then dividing by 256.
+    #[inline]
+    fn lay(self, pixels: u32x8, alphas: u32x8) -> u32x8 {
+        let (pair, byte) = (u32x8::splat(PAIR), u32x8::splat(255));
+        let rest = byte - alphas;
+        let red_blue = (pixels & pair) * rest + self.red_blue * alphas + u32x8::splat(0x007f007f);
+        let red_blue = (red_blue + u32x8::splat(0x00010001) + (red_blue >> 8 & pair)) >> 8 & pair;
+        let green = (pixels >> 8 & byte) * rest + self.green * alphas + u32x8::splat(127);
+        let green = (green + u32x8::splat(1) + (green >> 8)) & u32x8::splat(0xff00);
+        u32x8::splat(0xff000000) | red_blue | green
+    }
+}
+
+/// A color to draw pictures of coverage with, such as glyphs and shadows.
+#[derive(Clone, Copy)]
+pub struct Ink {
+    pub color: Color,
+    /// How much darker it makes half covered pixels. It is from `text_contrast`, and 0 for shapes.
+    pub contrast: f32,
+}
+
+impl Ink {
+    /// How much of a pixel to take as covered.
+    pub fn coverage(self, covered: u8) -> f32 {
+        let c = covered as f32 / 255.0;
+        c + c * (1.0 - c) * self.contrast
+    }
+
+    /// How opaque it is on each of eight pixels: what `blend(0, color.a, to_byte(coverage))` gives.
+    #[inline]
+    fn alphas(self, covered: [u8; 8]) -> u32x8 {
+        let mut covered = u8x8::from_array(covered).cast::<i32>();
+        if self.contrast != 0.0 {
+            let c = covered.cast::<f32>() / f32x8::splat(255.0);
+            let c = c + c * (f32x8::splat(1.0) - c) * f32x8::splat(self.contrast);
+            covered = (c * f32x8::splat(255.0) + f32x8::splat(0.5)).cast::<i32>();
+        }
+        let covered = covered.cast::<u32>();
+        if self.color.a == 255 {
+            return covered;
+        }
+        let sum = covered * u32x8::splat(self.color.a as u32) + u32x8::splat(127);
+        (sum + u32x8::splat(1) + (sum >> 8)) >> 8
+    }
+}
+
+/// Lays a color over a row of pixels, on each as much as `covered` says.
+pub fn lay_each(row: &mut [u32], ink: Ink, covered: &[u8]) {
+    lay_row(row, ink, Over::new(ink.color), covered);
+}
+
+/// Lays a color over the pixels of an area that is within the picture, on each as much as `covered` says. The area's
+/// first pixel is the first of `covered`, and the row below is `stride` further.
+pub fn lay_picture(target: &mut Pixmap, area: Bounds, ink: Ink, covered: &[u8], stride: usize) {
+    let over = Over::new(ink.color);
+    let width = (area.x.to - area.x.from) as usize;
+    for (y, covered) in (area.y.from..area.y.to).zip(covered.chunks(stride)) {
+        let row = &mut target.row_mut(y as usize)[area.x.from as usize..area.x.to as usize];
+        lay_row(row, ink, over, &covered[..width]);
+    }
+}
+
+#[inline]
+fn lay_row(row: &mut [u32], ink: Ink, over: Over, covered: &[u8]) {
+    let mut pixels = row.chunks_exact_mut(8);
+    let mut parts = covered.chunks_exact(8);
+    for (pixels, part) in (&mut pixels).zip(&mut parts) {
+        let mut eight = [0; 8];
+        eight.copy_from_slice(part);
+        // Much of a glyph's picture is blank.
+        if u64::from_le_bytes(eight) != 0 {
+            over.lay(u32x8::from_slice(pixels), ink.alphas(eight)).copy_to_slice(pixels);
+        }
+    }
+    let (rest, part) = (pixels.into_remainder(), parts.remainder());
+    let count = rest.len().min(part.len());
+    if count > 0 {
+        let (mut pixels, mut eight) = ([0xff000000; 8], [0; 8]);
+        pixels[..count].copy_from_slice(&rest[..count]);
+        eight[..count].copy_from_slice(&part[..count]);
+        let mixed = over.lay(u32x8::from_array(pixels), ink.alphas(eight)).to_array();
+        rest[..count].copy_from_slice(&mixed[..count]);
+    }
+}
+
+/// Lays a color over the pixels from `from` up to `to`, on each as opaque as `alpha` says.
+pub fn fill(row: &mut [u32], from: i32, to: i32, color: Color, alpha: u8) {
+    if to <= from || alpha == 0 {
         return;
     }
     let (from, to) = (from.max(0) as usize, to.max(0) as usize);
-    if color.a == 255 {
+    if alpha == 255 {
         pixels::fill(row, from, to, color.pack());
         return;
     }
     let end = to.min(row.len());
     if from < end {
-        for pixel in &mut row[from..end] {
-            *pixel = mix(*pixel, color, 255);
+        let over = Over::new(color);
+        let mut pixels = row[from..end].chunks_exact_mut(8);
+        for pixels in &mut pixels {
+            over.lay(u32x8::from_slice(pixels), u32x8::splat(alpha as u32)).copy_to_slice(pixels);
+        }
+        for pixel in pixels.into_remainder() {
+            *pixel = lay(*pixel, color, alpha);
         }
     }
 }
@@ -128,5 +241,62 @@ impl PartialEq for Picture {
 impl std::fmt::Debug for Picture {
     fn fmt(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
         write!(f, "Picture({}x{})", self.0.width(), self.0.height())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// For all that a channel, a color and an opacity can be.
+    #[test]
+    fn eight_pixels_at_once_are_the_same_as_one_by_one() {
+        let each: [u8; 256] = std::array::from_fn(|i| i as u8);
+        for over in 0..=255u8 {
+            let color = Color { r: over, g: over, b: 255 - over, a: 255 };
+            for under in 0..=255u32 {
+                let pixel = 0xff000000 | under << 16 | under << 8 | under;
+                let mut row = [pixel; 256];
+                lay_each(&mut row, Ink { color, contrast: 0.0 }, &each);
+                for (alpha, found) in row.iter().enumerate() {
+                    assert_eq!(*found, lay(pixel, color, alpha as u8), "{under} {over} {alpha}");
+                }
+            }
+        }
+    }
+
+    /// Each opacity and coverage, with contrasts as text has them, and rows that eight doesn't divide.
+    #[test]
+    fn ink_is_as_opaque_as_its_coverage_says() {
+        let each: [u8; 256] = std::array::from_fn(|i| i as u8);
+        for contrast in [0.0, 0.013, 0.2, 0.377, 0.45] {
+            for a in 0..=255u8 {
+                let ink = Ink { color: Color { r: 0, g: 90, b: 255, a }, contrast };
+                let count = 200 + a as usize % 57;
+                let mut row = [0xff40a0c0; 256];
+                lay_each(&mut row[..count], ink, &each[256 - count..]);
+                for (i, found) in row.iter().enumerate() {
+                    let covered = if i < count { each[256 - count + i] } else { 0 };
+                    let wanted = mix(0xff40a0c0, ink.color, (ink.coverage(covered) * 255.0 + 0.5) as u8);
+                    assert_eq!(*found, wanted, "{contrast} {a} {covered}");
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn a_fill_lays_the_color_on_its_pixels_alone() {
+        let color = Color { r: 200, g: 100, b: 7, a: 255 };
+        for (from, to) in [(0, 40), (3, 5), (3, 31), (5, 21), (-4, 90), (9, 9), (12, 3)] {
+            for alpha in [0, 1, 128, 254, 255] {
+                let mut row: Vec<u32> = (0..40).map(|i| 0xff000000 | i * 0x050301).collect();
+                let before = row.clone();
+                fill(&mut row, from, to, color, alpha);
+                for (x, (now, old)) in row.iter().zip(&before).enumerate() {
+                    let is_in = from <= x as i32 && (x as i32) < to;
+                    assert_eq!(*now, if is_in { lay(*old, color, alpha) } else { *old });
+                }
+            }
+        }
     }
 }

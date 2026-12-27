@@ -3,7 +3,7 @@
 use super::el::{El, canvas_of};
 use super::runtime::Cx;
 use super::style::Align;
-use brille_paint::text::Placed;
+use brille_paint::text::Glyphs;
 use brille_paint::{Clip, Color, Fill, Font, Fonts, Item, Picture, Pixmap, Point, Rect, Scene};
 use std::rc::Rc;
 
@@ -14,7 +14,7 @@ pub(crate) enum Paint {
     Border { rect: Rect, radius: f32, width: f32, color: Color },
     Glow { rect: Rect, radius: f32, blur: f32, color: Color },
     /// `glyphs` are placed in pixels, and `font` is in points.
-    Text { font: Font, text: String, width: f32, x: f32, top: f32, glyphs: Vec<Placed>, color: Color },
+    Text { font: Font, text: String, width: f32, x: f32, top: f32, glyphs: Glyphs, color: Color },
     Stroke { points: Vec<Point>, width: f32, color: Color },
     Polygon { points: Vec<Point>, color: Color },
     Image { picture: Picture, rect: Rect, opacity: f32, smooth: bool },
@@ -187,9 +187,9 @@ impl Painter {
     /// One line of text from this corner. The top is that of the font's line, so the letters are centered in it. It
     /// gives the width.
     pub fn text(&mut self, font: Font, text: &str, x: f32, top: f32, color: Color) -> f32 {
-        let width = self.fonts.width(font, text);
+        let (width, _) = self.fonts.line(font, text);
         if !text.is_empty() {
-            let glyphs = self.fonts.place(font.scale(self.scale), text);
+            let (_, glyphs) = self.fonts.line(font.scale(self.scale), text);
             self.add(Paint::Text { font, text: text.to_string(), width, x, top, glyphs, color });
         }
         width
@@ -197,7 +197,7 @@ impl Painter {
 
     /// One line of text in a box: centered up and down, and shortened with an ellipsis if it is too long.
     pub fn text_in(&mut self, font: Font, text: &str, rect: Rect, align: Align, color: Color) {
-        let mut width = self.fonts.width(font, text);
+        let (mut width, _) = self.fonts.line(font, text);
         let short;
         let mut shown = text;
         if width > rect.w + 0.05 {

@@ -1,6 +1,9 @@
 //! Lays out lines of text, and keeps the glyphs that have been drawn.
 
+use super::color::Color;
 use super::font::{Bitmap, Face};
+use super::pixmap::Ink;
+use super::shapes::to_byte;
 use std::cell::RefCell;
 use std::collections::HashMap;
 use std::rc::Rc;
@@ -42,6 +45,40 @@ pub struct Placed {
     pub x: f32,
 }
 
+/// The glyphs of a line. Many can share them, and what is shared is quick to compare.
+#[derive(Clone, Debug)]
+pub struct Glyphs(Rc<Vec<Placed>>);
+
+impl Glyphs {
+    pub fn as_slice(&self) -> &[Placed] {
+        &self.0
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.0.is_empty()
+    }
+
+    /// Only those for which `keeps` holds.
+    pub fn retain<F: Fn(&Placed) -> bool>(&mut self, keeps: F) {
+        // Most often it is all of them, and then nothing is copied.
+        if !self.0.iter().all(|placed| keeps(placed)) {
+            self.0 = Rc::new(self.0.iter().copied().filter(|placed| keeps(placed)).collect());
+        }
+    }
+}
+
+impl From<Vec<Placed>> for Glyphs {
+    fn from(placed: Vec<Placed>) -> Glyphs {
+        Glyphs(Rc::new(placed))
+    }
+}
+
+impl PartialEq for Glyphs {
+    fn eq(&self, other: &Glyphs) -> bool {
+        Rc::ptr_eq(&self.0, &other.0) || self.0 == other.0
+    }
+}
+
 /// Part of a text that is on one line. `end` leaves out the space or the newline that the line broke at.
 #[derive(Clone, Copy, PartialEq, Debug)]
 pub struct Line {
@@ -56,15 +93,110 @@ const SHIFTS: f32 = 4.0;
 /// When the cache has this many glyphs it starts over. An app shows a few hundred.
 const MOST_GLYPHS: usize = 8192;
 
+/// The cache of texts holds no more bytes of text than this, twice over.
+const MOST_TEXT: usize = 1 << 18;
+
+/// A text longer than this isn't kept.
+const LONGEST_KEPT: usize = 1 << 14;
+
+/// What is known of a text in one font.
+struct Known {
+    font: Font,
+    text: String,
+    line: Option<(f32, Glyphs)>,
+    /// Its lines for the last two widths that they were asked for, since a layout often tries one and settles on another.
+    lines: [Option<(f32, Rc<Vec<Line>>)>; 2],
+}
+
+/// Texts by a number made from the font and the text. If two have the same number, the later one has the place.
+///
+/// There are two halves. New texts go into the first one. Once it is full it becomes the second, and what that had is
+/// forgotten, unless it was asked for since. So what shows in each frame stays.
+#[derive(Default)]
+struct Texts {
+    recent: HashMap<u64, Known>,
+    older: HashMap<u64, Known>,
+    /// The bytes of text in `recent`.
+    size: usize,
+}
+
+impl Texts {
+    fn get(&mut self, font: Font, text: &str) -> &mut Known {
+        let id = number_of(font, text);
+        let is_it = |known: &Known| known.font == font && known.text == text;
+        if !self.recent.get(&id).is_some_and(is_it) {
+            // Even an empty text takes some room.
+            self.size += text.len() + 64;
+            if self.size > MOST_TEXT {
+                self.older = std::mem::take(&mut self.recent);
+                self.size = text.len() + 64;
+            }
+            let known = match self.older.remove(&id).filter(is_it) {
+                Some(known) => known,
+                None => Known { font, text: text.to_string(), line: None, lines: [None, None] },
+            };
+            self.recent.insert(id, known);
+        }
+        self.recent.get_mut(&id).unwrap()
+    }
+}
+
+/// Takes eight bytes at a time.
+fn number_of(font: Font, text: &str) -> u64 {
+    let sizes = (font.size.to_bits() as u64) << 32 | font.tracking.to_bits() as u64;
+    let mut number = step(sizes, (font.line.to_bits() as u64) << 32 | (font.face as u64) << 24 ^ text.len() as u64);
+    let mut parts = text.as_bytes().chunks_exact(8);
+    for part in &mut parts {
+        let mut eight = [0; 8];
+        eight.copy_from_slice(part);
+        number = step(number, u64::from_le_bytes(eight));
+    }
+    let rest = parts.remainder();
+    let mut eight = [0; 8];
+    eight[..rest.len()].copy_from_slice(rest);
+    step(number, u64::from_le_bytes(eight))
+}
+
+fn step(number: u64, part: u64) -> u64 {
+    let mixed = (number ^ part).wrapping_mul(0x9e3779b97f4a7c15);
+    mixed ^ mixed >> 32
+}
+
 pub struct Fonts {
     faces: Vec<Face>,
-    drawn: RefCell<HashMap<(u8, u16, u32, u8), Option<Rc<Bitmap>>>>,
+    texts: RefCell<Texts>,
+    drawn: RefCell<Drawn<(u8, u16, u32, u8)>>,
+    /// The same with a contrast added, whose bits are the last number.
+    strong: RefCell<Drawn<(u8, u16, u32, u8, u32)>>,
+}
+
+/// Pictures of glyphs. One that shows nothing has none.
+type Drawn<K> = HashMap<K, Option<Rc<Bitmap>>>;
+
+/// Adds blank columns until eight divides the width, as many pixels as are mixed at once.
+fn widen(bitmap: Bitmap) -> Bitmap {
+    let width = bitmap.width.next_multiple_of(8);
+    if width == bitmap.width || bitmap.width == 0 {
+        return bitmap;
+    }
+    let mut coverage = vec![0; width * bitmap.height];
+    for (to, from) in coverage.chunks_exact_mut(width).zip(bitmap.coverage.chunks_exact(bitmap.width)) {
+        to[..from.len()].copy_from_slice(from);
+    }
+    Bitmap { width, coverage, ..bitmap }
+}
+
+/// The whole pixel that a glyph with its left edge at `x` is drawn from, and how many steps further it starts.
+fn shift_of(x: f32) -> (i32, f32) {
+    let steps = (x * SHIFTS).round();
+    let whole = (steps / SHIFTS).floor();
+    (whole as i32, steps - whole * SHIFTS)
 }
 
 impl Fonts {
     /// With the four fonts that `Font` names. An app can `add` its own, and give them to `App::fonts`.
     pub fn new() -> Fonts {
-        Fonts { faces: Face::all(), drawn: RefCell::new(HashMap::new()) }
+        Fonts { faces: Face::all(), texts: RefCell::new(Texts::default()), drawn: RefCell::new(HashMap::new()), strong: RefCell::new(HashMap::new()) }
     }
 
     /// Adds a TrueType font, and gives the number to use as `Font::face`.
@@ -130,6 +262,35 @@ impl Fonts {
             }
         });
         placed
+    }
+
+    /// The width of one line and its glyphs, as `width` and `place` give them, but kept for the next time.
+    pub fn line(&self, font: Font, text: &str) -> (f32, Glyphs) {
+        let new = || {
+            let glyphs = Glyphs::from(self.place(font, text));
+            (self.width(font, text), glyphs)
+        };
+        if text.len() > LONGEST_KEPT {
+            return new();
+        }
+        self.texts.borrow_mut().get(font, text).line.get_or_insert_with(new).clone()
+    }
+
+    /// What `wrap` gives, but kept for the next time.
+    pub fn lines(&self, font: Font, text: &str, room: f32) -> Rc<Vec<Line>> {
+        if text.len() > LONGEST_KEPT {
+            return Rc::new(self.wrap(font, text, room));
+        }
+        let mut texts = self.texts.borrow_mut();
+        let known = texts.get(font, text);
+        for (asked, lines) in known.lines.iter().flatten() {
+            if *asked == room {
+                return lines.clone();
+            }
+        }
+        let lines = Rc::new(self.wrap(font, text, room));
+        known.lines = [Some((room, lines.clone())), known.lines[0].take()];
+        lines
     }
 
     /// How far from the line's start the character at this byte is.
@@ -233,20 +394,46 @@ impl Fonts {
 
     /// The picture of a glyph whose left edge is at `x`, and the whole pixel to draw it from.
     pub fn glyph(&self, font: Font, glyph: u16, x: f32) -> (i32, Option<Rc<Bitmap>>) {
-        let steps = (x * SHIFTS).round();
-        let whole = (steps / SHIFTS).floor();
-        let shift = steps - whole * SHIFTS;
+        let (whole, shift) = shift_of(x);
+        (whole, self.shifted(font, glyph, shift))
+    }
+
+    /// The same with a contrast from `text_contrast` in it already, so that no `Ink` has to add it for each pixel.
+    pub fn strong_glyph(&self, font: Font, glyph: u16, x: f32, contrast: f32) -> (i32, Option<Rc<Bitmap>>) {
+        let (whole, shift) = shift_of(x);
+        if contrast == 0.0 {
+            return (whole, self.shifted(font, glyph, shift));
+        }
+        let key = (font.face, glyph, font.size.to_bits(), shift as u8, contrast.to_bits());
+        let mut strong = self.strong.borrow_mut();
+        if let Some(found) = strong.get(&key) {
+            return (whole, found.clone());
+        }
+        // A color that moves to another has many contrasts on its way.
+        if strong.len() >= MOST_GLYPHS {
+            strong.clear();
+        }
+        let bitmap = self.shifted(font, glyph, shift).map(|plain| {
+            let ink = Ink { color: Color::BLACK, contrast };
+            let coverage = plain.coverage.iter().map(|c| to_byte(ink.coverage(*c))).collect();
+            Rc::new(Bitmap { coverage, ..*plain })
+        });
+        strong.insert(key, bitmap.clone());
+        (whole, bitmap)
+    }
+
+    fn shifted(&self, font: Font, glyph: u16, shift: f32) -> Option<Rc<Bitmap>> {
         let key = (font.face, glyph, font.size.to_bits(), shift as u8);
         let mut drawn = self.drawn.borrow_mut();
         if let Some(found) = drawn.get(&key) {
-            return (whole as i32, found.clone());
+            return found.clone();
         }
         if drawn.len() >= MOST_GLYPHS {
             drawn.clear();
         }
-        let bitmap = self.face(font).draw(glyph, font.size, shift / SHIFTS).map(Rc::new);
+        let bitmap = self.face(font).draw(glyph, font.size, shift / SHIFTS).map(|bitmap| Rc::new(widen(bitmap)));
         drawn.insert(key, bitmap.clone());
-        (whole as i32, bitmap)
+        bitmap
     }
 }
 
@@ -300,6 +487,44 @@ mod tests {
         }
         assert_eq!(fonts.index_at(BODY, text, 1000.0), text.len());
         assert_eq!(fonts.index_at(BODY, text, -5.0), 0);
+    }
+
+    #[test]
+    fn what_is_kept_is_what_would_be_found_anew() {
+        let fonts = Fonts::new();
+        let mono = Font::new(Font::MONO, 14.0, 20.0);
+        // Often enough that some are found again, some have been forgotten, and all the room is used more than once.
+        for round in 0..3 {
+            for i in 0..6000usize {
+                let text = format!("Text {} of many, on a few lines", i % (2000 * (round + 1)));
+                for font in [BODY, mono, BODY.tracked(0.5)] {
+                    if i % 40 == 0 {
+                        for room in [80.0, 30.0, f32::MAX, 80.0] {
+                            assert_eq!(*fonts.lines(font, &text, room), fonts.wrap(font, &text, room));
+                        }
+                    }
+                    let (width, glyphs) = fonts.line(font, &text);
+                    if i % 40 == 0 {
+                        assert_eq!(width, fonts.width(font, &text));
+                        assert_eq!(glyphs.as_slice(), &fonts.place(font, &text)[..]);
+                    }
+                }
+            }
+        }
+        let texts = fonts.texts.borrow();
+        assert!(texts.recent.len() + texts.older.len() <= 2 * MOST_TEXT / 64);
+    }
+
+    #[test]
+    fn a_text_in_the_place_of_another_is_not_taken_for_it() {
+        let fonts = Fonts::new();
+        fonts.line(BODY, "One");
+        let id = number_of(BODY, "Another");
+        let mut texts = fonts.texts.borrow_mut();
+        let one = texts.recent.remove(&number_of(BODY, "One")).unwrap();
+        texts.recent.insert(id, one);
+        drop(texts);
+        assert_eq!(fonts.line(BODY, "Another").0, fonts.width(BODY, "Another"));
     }
 
     #[test]

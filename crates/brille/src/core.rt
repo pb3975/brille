@@ -33,6 +33,20 @@ struct Kept {
     field_shift: f32,
 }
 
+impl Kept {
+    fn is_still(&self) -> bool {
+        self.x.is_still()
+            && self.y.is_still()
+            && self.w.is_still()
+            && self.h.is_still()
+            && self.opacity.is_still()
+            && self.fill.is_still()
+            && self.border.is_still()
+            && self.color.is_still()
+            && self.scroll.is_still()
+    }
+}
+
 /// Where a node was last shown, in points from the window's corner.
 #[derive(Clone, Copy, PartialEq, Debug)]
 pub struct Shown {
@@ -93,8 +107,10 @@ pub struct Core {
     pub shown: Vec<Option<Shown>>,
     hits: Vec<Bounds>,
     hit_nodes: Vec<usize>,
-    scene: Scene,
-    drawn: Option<Scene>,
+    /// Whether a lit caret and a help were in `scene`. They come and go with time alone.
+    had: (bool, bool),
+    scene: Rc<Scene>,
+    drawn: Option<Rc<Scene>>,
     pixels: Pixmap,
 }
 
@@ -173,7 +189,8 @@ impl Core {
             shown: Vec::new(),
             hits: Vec::new(),
             hit_nodes: Vec::new(),
-            scene: Scene::new(theme.bg),
+            had: (false, false),
+            scene: Rc::new(Scene::new(theme.bg)),
             drawn: None,
             pixels: Pixmap::new(1, 1, theme.bg),
         };
@@ -367,10 +384,12 @@ impl Core {
 
     // ---- Time
 
-    /// Moves everything on by `dt` seconds. It gives whether anything still moves.
-    pub fn step(&mut self, dt: f32) -> bool {
+    /// Moves everything on by `dt` seconds. It gives whether anything still moves, and whether anything now looks
+    /// different from what was last shown.
+    pub fn step(&mut self, dt: f32) -> (bool, bool) {
         self.time += dt as f64;
         let mut is_moving = false;
+        let mut has_moved = false;
         for i in 0..self.nodes.len() {
             let node = &self.nodes[i];
             let style = &node.style;
@@ -381,6 +400,10 @@ impl Core {
             // A bounce would show an element fainter again, or brighter than it can be.
             let fade = Spring { bounce: 0.0, ..place };
             let shade = style.motion.unwrap_or(motion::QUICK);
+            if kept.is_still() {
+                continue;
+            }
+            has_moved = true;
             kept.x.step(place, dt, CLOSE);
             kept.y.step(place, dt, CLOSE);
             kept.w.step(place, dt, CLOSE);
@@ -390,17 +413,20 @@ impl Core {
             kept.border.step(shade, dt);
             kept.color.step(shade, dt);
             kept.scroll.step(motion::QUICK, dt, CLOSE);
-            is_moving |= !(kept.x.is_still()
-                && kept.y.is_still()
-                && kept.w.is_still()
-                && kept.h.is_still()
-                && kept.opacity.is_still()
-                && kept.fill.is_still()
-                && kept.border.is_still()
-                && kept.color.is_still()
-                && kept.scroll.is_still());
+            is_moving |= !kept.is_still();
         }
-        is_moving
+        (is_moving, has_moved || self.had != (self.is_lit(), self.shows_help()))
+    }
+
+    /// Whether the caret shows, and not the gap between two blinks. Without a field that has the focus it never does.
+    fn is_lit(&self) -> bool {
+        self.is_active
+            && self.focused_field().is_some()
+            && ((self.time - self.touched) % ((BLINK * 2.0) as f64)) < (BLINK as f64)
+    }
+
+    fn shows_help(&self) -> bool {
+        self.pressed.is_none() && since(self.rested, self.time) >= HELP_DELAY && self.help().is_some()
     }
 
     /// When something next changes by itself: the caret blinks, or help appears.
@@ -616,7 +642,8 @@ impl Core {
             n += 1;
         }
         self.show_help(&mut out);
-        self.scene = out.scene;
+        self.had = (self.is_lit(), self.shows_help());
+        self.scene = Rc::new(out.scene);
         self.shown = out.shown;
         self.hits = out.hits;
         self.hit_nodes = out.hit_nodes;
@@ -784,7 +811,7 @@ impl Core {
 
     fn push_glyphs(&self, font: Font, text: &str, x: f32, top: f32, color: Color, clip: Clip, out: &mut Output) {
         let large = font.scale(self.scale);
-        let glyphs = self.fonts.place(large, text);
+        let (_, glyphs) = self.fonts.line(large, text);
         if glyphs.is_empty() || color.a == 0 {
             return;
         }
@@ -795,7 +822,7 @@ impl Core {
     fn show_text(&self, node: &Node, text: &str, inner: Rect, color: Color, clip: Clip, out: &mut Output) {
         let style = &node.style;
         let mut top = inner.y;
-        for line in &node.lines {
+        for line in node.lines.iter() {
             let whole = &text[line.start..line.end];
             let is_long = style.truncate && line.width > inner.w + 0.05;
             let short = if is_long { self.fonts.truncate(node.font, whole, inner.w) } else { String::new() };
@@ -844,8 +871,7 @@ impl Core {
         } else {
             self.push_glyphs(font, &shown, left, top, color.fade(opacity), clip, out);
         }
-        let is_lit = ((self.time - self.touched) % ((BLINK * 2.0) as f64)) < (BLINK as f64);
-        if self.is_active && is_focused && is_lit {
+        if is_focused && self.is_lit() {
             let thick = (1.5 * scale).round().max(1.0);
             let x = (at(field.caret) * scale).round();
             let rect = Rect::new(x, ((top + 1.0) * scale).round(), thick, ((font.line - 2.0) * scale).round());
@@ -868,7 +894,7 @@ impl Core {
     }
 
     fn show_help(&self, out: &mut Output) {
-        if self.pressed.is_some() || since(self.rested, self.time) < HELP_DELAY {
+        if !self.shows_help() {
             return;
         }
         let Some(i) = self.help() else {
@@ -878,7 +904,7 @@ impl Core {
             return;
         };
         let font = type_::CAPTION;
-        let (w, h) = (self.fonts.width(font, help).ceil() + 16.0, font.line + 8.0);
+        let (w, h) = (self.fonts.line(font, help).0.ceil() + 16.0, font.line + 8.0);
         let (x, y) = self.beside(shown.rect, w, h, Side::Below, Align::Center, 7.0);
         let clip = Clip { bounds: enlarge(Rect::new(0.0, 0.0, self.width, self.height), self.scale).bounds(), round: None };
         let place = snap(enlarge(Rect::new(x, y, w, h), self.scale));
@@ -906,9 +932,7 @@ impl Core {
             Some(before) => self.scene.damage(before, all),
             None => vec![all],
         };
-        for area in &areas {
-            self.scene.draw(&mut self.pixels, &self.fonts, *area);
-        }
+        self.scene.draw(&mut self.pixels, &self.fonts, &areas);
         if !areas.is_empty() {
             self.drawn = Some(self.scene.clone());
         }

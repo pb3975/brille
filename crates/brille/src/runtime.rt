@@ -228,10 +228,10 @@ impl<S> Runtime<S> {
     }
 
     /// Runs the view if the state may have changed. Each event does this first, so that it sees what is shown.
-    fn settle(&mut self) {
+    fn settle(&mut self) -> bool {
         self.tell_blur();
         if !self.is_stale && !self.has_focus_moved() {
-            return;
+            return false;
         }
         self.is_stale = false;
         // The state may need its frames again.
@@ -260,6 +260,7 @@ impl<S> Runtime<S> {
             }
         }
         self.show();
+        true
     }
 
     fn has_focus_moved(&self) -> bool {
@@ -338,15 +339,19 @@ impl<S> Runtime<S> {
         self.hear_waker();
         // A state that an event changed gets its frame before the view runs, so that the view runs only once.
         let ticks = self.ticks || self.is_stale;
+        let mut is_shown = false;
         if let (Some(run), true, Some(tick)) = (self.on_frame, ticks, tick) {
             let goes_on = run(&mut self.state, tick.min(LONGEST_TICK));
             self.is_stale = true;
-            self.settle();
+            is_shown = self.settle();
             self.ticks = goes_on;
         }
-        self.settle();
-        let is_moving = self.core.step(dt);
-        self.show();
+        is_shown |= self.settle();
+        let (is_moving, has_changed) = self.core.step(dt);
+        // What a new view shows was worked out just now, and most often nothing moves in it.
+        if has_changed || !is_shown {
+            self.show();
+        }
         self.tell_hover();
         self.settle();
         Pulse { is_moving: is_moving || self.ticks, wake_in: self.core.wake_in() }

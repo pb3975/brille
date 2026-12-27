@@ -1,7 +1,7 @@
 //! Gives each node a place and a size.
 //!
 //! It is a subset of CSS's flexible boxes. A box puts its children in a row or a column. Room that is left goes to
-//! those that `grow`, and room that is missing comes from those that `shrink`. As in Rune, nothing shrinks unless it
+//! those that `grow`, and room that is missing comes from those that `shrink`. Nothing shrinks unless it
 //! asks to. `brille_kernel::share` divides both, and it is proved to lose nothing to rounding.
 //!
 //! One function both measures a box and places what is in it, so the two can't disagree.
@@ -112,22 +112,21 @@ impl<'a> Layout<'a> {
             Kind::Canvas(_) => (across, down),
             Kind::Field(_) => (units(FIELD_WIDTH) + across, units(font.line) + down),
             Kind::Text(text) => {
-                let natural = units_up(self.fonts.width(font, text));
                 let limit = w.or(room).map(|limit| at_least_zero(limit - across));
                 let line = units_up(font.line);
                 match limit {
                     Some(limit) if style.wrap => {
-                        let lines = self.fonts.wrap(font, text, points(limit));
+                        let lines = self.fonts.lines(font, text, points(limit));
                         let widest = lines.iter().fold(0, |most: Unit, line| most.max(units_up(line.width)));
                         (widest + across, line * lines.len() as i32 + down)
                     }
                     // A newline breaks even text that doesn't wrap.
                     _ if text.contains('\n') => {
-                        let lines = self.fonts.wrap(font, text, f32::MAX);
+                        let lines = self.fonts.lines(font, text, f32::MAX);
                         let widest = lines.iter().fold(0, |most: Unit, line| most.max(units_up(line.width)));
                         (widest + across, line * lines.len() as i32 + down)
                     }
-                    _ => (natural + across, line + down),
+                    _ => (units_up(self.fonts.line(font, text).0) + across, line + down),
                 }
             }
         }
@@ -141,7 +140,7 @@ impl<'a> Layout<'a> {
         let style = &node.style;
         if let Kind::Text(text) = &style.kind {
             let room = if style.wrap { points(w - units(style.pad[0]) - units(style.pad[2])) } else { f32::MAX };
-            node.lines = self.fonts.wrap(node.font, text, room);
+            node.lines = self.fonts.lines(node.font, text, room);
         } else if let Kind::Box | Kind::Canvas(_) = &style.kind {
             self.flex(i, Some(w), Some(h), None, true);
             self.place_absolute(i, w, h);

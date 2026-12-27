@@ -89,7 +89,9 @@ impl Shade {
         if self.target != target {
             self.from = self.value();
             self.target = target;
-            self.along = Track { value: 0.0, speed: 0.0, target: 1.0 };
+            // Each view takes the color of what is under the pointer away and gives it back, and then nothing moves.
+            let is_there = self.from == target;
+            self.along = if is_there { Track::at(1.0) } else { Track { value: 0.0, speed: 0.0, target: 1.0 } };
         }
     }
 
