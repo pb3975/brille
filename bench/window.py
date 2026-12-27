@@ -1,12 +1,12 @@
 #!/usr/bin/env python3
-"""Measures the gallery and the monitor: drawing with no window, and then windows on a private display, of Xvfb.
+"""Measures the board, the gallery and the monitor: drawing with no window, and then windows on a private display, of Xvfb.
 
     tools/build.sh examples/gallery examples/monitor
-    tools/build.sh --o3 examples/gallery examples/monitor
+    tools/build.sh --o3 examples/gallery examples/monitor bench/board
     bench/window.py
 
-It gives the median of 21 runs, in turns, for the time that all of 3200x2000 pixels take, and for the time from the start
-of the gallery until its first frame is on the display. Then the memory of the gallery, 3 seconds after its start, and
+It gives the median of 21 runs, in turns, for the mean time of the board's frames, of which a run has 300, for the time that
+all of 3200x2000 pixels of the gallery take, and for the time from its start until its first frame is on the display. Then the memory of the gallery, 3 seconds after its start, and
 how much of a core the monitor takes in 20 seconds. The app has one core for itself, and the display another.
 """
 import mmap
@@ -63,6 +63,22 @@ def drawing():
         print(f"{level} {scene}: {statistics.median(times):.2f} ms, from {min(times):.2f} to {max(times):.2f}")
 
 
+def frames():
+    """The board, where every row changes in each frame, or only one."""
+    took = {}
+    for turn in range(RUNS):
+        for scene in ("all", "one"):
+            command = ["build/o3/board", "--scene", scene, "--scale", "2", "--bench", "5"]
+            said = subprocess.run([*ON_OURS, *command], cwd=ROOT, capture_output=True, text=True, check=True).stdout
+            each, layout, pixels = re.search(r"([\d.]+) ms each, ([\d.]+) for the view .* for (\d+) pixels", said).groups()
+            took.setdefault((*command,), []).append((float(each), float(layout), int(pixels)))
+    for command, times in took.items():
+        show(command)
+        each, layout, pixels = zip(*times)
+        print(f"{statistics.median(each):.2f} ms a frame, from {min(each):.2f} to {max(each):.2f}, of which the view and the layout"
+              f" are {statistics.median(layout):.2f}, for {statistics.median(pixels)} pixels")
+
+
 def lowest(folder, *command):
     """The place and the color of the lowest pixel of the first frame that isn't background. Frames are sent from the top
     down, so the whole frame is there when this is."""
@@ -110,6 +126,7 @@ def used(app):
 def main():
     print("load average:", *Path("/proc/loadavg").read_text().split()[:3])
     os.sched_setaffinity(0, os.sched_getaffinity(0) - OURS - SERVER)
+    frames()
     drawing()
     with tempfile.TemporaryDirectory(prefix="brille-window-") as folder:
         server = window_test.serve(Path(folder), "2560x2600")

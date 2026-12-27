@@ -23,7 +23,7 @@ For nearly all of the code, this is what safe Rust promises too. What differs is
 - `blend` mixes one channel of two colors, rounds to the nearest value, and stays between the two.
 - `fill` sets the pixels it was given, as far as the row goes, and no others.
 
-Layout, painting and the hit test call these functions, and are themselves proved only to be memory safe. So no theorem says that the children of a row fill it, or that a click goes to what is drawn on top.
+Layout, painting and the hit test call these functions, and are themselves proved only to be memory safe. Glyphs, shadows and see-through fills mix eight pixels at once, with code of their own that isn't proved to do the same as `blend`. A test compares the two for every value that a channel, a color and an opacity can have. So no theorem says that the children of a row fill it, or that a click goes to what is drawn on top.
 
 ## What it doesn't mean
 

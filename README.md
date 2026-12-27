@@ -8,12 +8,12 @@ https://github.com/user-attachments/assets/ed5ddaf8-a58d-49e8-b378-1daaaccfff43
 
 A Rattle program drew every frame of this film with Brille's renderer, on the CPU. The apps in it are the real programs, worked by a script and recorded frame by frame, so it isn't in real time. [The film's own page](https://github.com/pb3975/brille-apps/tree/main/film#readme) says what else in it isn't as in a window. It has sound, which starts switched off.
 
-An app is a plain struct, a function from it to elements, and closures that change it. Below that, everything is written in Rattle: Brille lays out, moves and draws on the CPU, and talks to the display over a socket. There is no C library, no browser and no GPU code under it. A finished app is one static file, of 1.6 MB for the gallery. [Try it](#setting-up): the download needs nothing else, and building an app takes a minute.
+An app is a plain struct, a function from it to elements, and closures that change it. Below that, everything is written in Rattle: Brille lays out, moves and draws on the CPU, and talks to the display over a socket. There is no C library, no browser and no GPU code under it. [How fast that is](bench/README.md) has been measured. A finished app is one static file, of 1.6 MB for the gallery. [Try it](#setting-up): the download needs nothing else, and building an app takes a minute.
 
 - **An alpha** means that it is new, that it has only run in test sessions without a screen so far, and that anything can still change. Screen readers get nothing from it yet, and Chinese, Japanese, Korean and Arabic don't work. [Limits](docs/limits.md) says what else is missing.
 - **The AI is Claude**, by Anthropic, who also make Rattle. It wrote nearly all of the code, the tests and this text. A person chose what to build and directed it.
 - **Rattle is a research preview,** and its README says that it isn't maintained. It isn't security audited either, and its makers say that it and its proof checker have known holes. [What is proved](docs/proofs.md), as far as that goes, is memory safety. Safe Rust promises the same for nearly all of this code. About 290 lines of arithmetic are also proved to do what their contracts say. An app can still panic, hang or run out of memory, and nothing is proved about how it looks.
-- **[Rune](https://github.com/anomalyco/rune)** is the UI library for Rust that Brille learned from. Brille is much smaller, and [slower](bench/README.md). Its API follows Rune's closely, and many names of elements, methods, tokens and command line options are the same. The code behind them is Brille's own.
+- **The inspiration is [Rune](https://github.com/anomalyco/rune)**, the UI library for Rust.
 
 A brille is the clear scale over a snake's eye.
 
@@ -155,4 +155,4 @@ Brille is under the [Apache License 2.0](LICENSE). As with MIT, you may use it, 
 
 An app also contains Rattle's standard library, so Rattle's [license](https://github.com/anthropics/rattle/blob/main/LICENSE) and [NOTICE](https://github.com/anthropics/rattle/blob/main/NOTICE) go along too, with the licenses of [the projects](https://github.com/anthropics/rattle/blob/main/rattle/NOTICE) that parts of it are from. `tools/package.sh` packs all of them.
 
-[NOTICE](NOTICE) names the other code that is adapted here: from font-rs and puff.c in the library, from Rune in the `hello` example and the benchmark, and from GPUI in the benchmark.
+[NOTICE](NOTICE) names the other code that is adapted here, from font-rs and puff.c.

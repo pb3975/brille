@@ -23,18 +23,6 @@ $ WHOLE=1 taskset -c 2,18 build/o3/gallery --size 1600x1000 --scale 2 --scene su
 $ WHOLE=1 taskset -c 2,18 build/o3/gallery --size 1600x1000 --scale 2 --scene dialog
 6352000 pixels: painted in 6.63 ms (6.62 to 6.65), written to the socket in 3.22 ms (3.17 to 3.25), drawn by Xvfb after 4.69 ms (4.64 to 4.74)
 
---- a/bench/cards/src/main.rt
-+++ b/bench/cards/src/main.rt
-@@ -131,6 +131,9 @@
-         }
-         return 0;
-     }
-+    if is_set("WINDOW") {
-+        return brille::App::new("Cards", (1280.0, 1300.0), new_state(true), view).every(1.0 / 120.0, step).run();
-+    }
-     let mut r = Runtime::new(new_state(true), view, (1280.0, 1300.0), Env { is_dark: true, scale: 2.0 });
-     r.finish_motion();
-     r.render();
 --- a/crates/brille/src/x11/connection.rt
 +++ b/crates/brille/src/x11/connection.rt
 @@ -497,7 +497,7 @@

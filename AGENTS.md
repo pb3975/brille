@@ -11,7 +11,7 @@
 | `crates/brille` | Elements, layout, motion, input and the window. `x11/` speaks to the display, and `headless.rt` runs an app without one |
 | `crates/kit` | The components: buttons, menus, dialogs and the rest |
 | `examples` | `counter`, whose code is in the README, `hello`, `gallery` with the components, and `monitor` |
-| `bench` | The comparison with Rune and GPUI |
+| `bench` | How fast Brille is: a scene to measure, a script and its results |
 | `fonts` | The fonts' licenses, and the script that makes the embedded versions |
 | `tools` | Everything below. `harness` is the program that runs a crate's tests, and `probe` an app for `window_test.py` |
 
@@ -61,5 +61,5 @@ A new version of Rattle: [build its compiler](#making-the-compiler-yourself), ru
 - Look at the pictures: `--snap`, at a scale of 1 and 2, dark and light, and in a small window.
 - Measure before and after a change that is about speed, with a build from `--o3`.
 - [Limits](docs/limits.md) says what is missing, and [What is proved](docs/proofs.md) what the proofs cover. Change them with the code.
-- A number in a README says what it measures, on which machine, and what the other side does better.
+- A number in a README says what it measures, on which machine, and where it is weak.
 - Texts are in simple English and in whole words, without abbreviations.

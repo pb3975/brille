@@ -35,9 +35,3 @@ freely, subject to the following restrictions:
 3. This notice may not be removed or altered from any source distribution.
 
 Mark Adler    madler@alumni.caltech.edu
-
-The example `hello` and the benchmark in `bench` adapt code from Rune, under the MIT License in bench/LICENSE-Rune.txt:
-Rune, Copyright (c) 2026 Anomaly (https://github.com/anomalyco/rune)
-
-The benchmark also has a patch for GPUI, bench/gpui.patch, with some lines of GPUI in it, under the Apache License 2.0:
-GPUI, Copyright 2022 - 2025 Zed Industries, Inc. (https://github.com/zed-industries/gpui)

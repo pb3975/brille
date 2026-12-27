@@ -1,0 +1,63 @@
+//! A departure board that counts down, to measure how long a frame takes. `bench/window.py` runs it.
+//!
+//! In the scene `all`, each of the 40 rows shows something new in every frame, and in `one` only the first does.
+
+#![dialect(Rust)]
+
+use brille::tok::type_;
+use brille::{Align, App, Cx, El, col, el, row, text};
+
+const PLACES: [(&str, &str); 8] = [
+    ("Adderbury", "Calls at Mossford, Little Wending and Adderbury North"),
+    ("Coldharbour", "Calls at Fenwick, Stonebridge, Ashby Halt and Coldharbour Quay"),
+    ("Dunmere", "Fast to Dunmere, with a buffet between the third and the fourth carriage"),
+    ("Eastling", "Calls at all stations. Change at Fenwick for the coast"),
+    ("Greywater", "Calls at Stonebridge and Greywater, where the last two carriages stay"),
+    ("Kingsmarsh", "Calls at Little Wending, Orchard Road and Kingsmarsh"),
+    ("Northcliff", "Along the coast by way of Saltby. Bicycles need a reservation"),
+    ("Wyvern Hill", "Calls at Mossford, Ashby Halt, Orchard Road and Wyvern Hill"),
+];
+
+struct Board {
+    /// Seconds until each train leaves.
+    left: Vec<u32>,
+    is_one: bool,
+}
+
+fn step(b: &mut Board) {
+    let count = if b.is_one { 1 } else { b.left.len() };
+    for left in &mut b.left[..count] {
+        *left = if *left == 0 { 5999 } else { *left - 1 };
+    }
+}
+
+fn train(i: usize, left: u32, cx: &Cx) -> El<Board> {
+    let t = cx.theme;
+    let (place, calls) = PLACES[i % PLACES.len()];
+    let is_soon = left < 600;
+    let clock = text(&format!("{:02}:{:02}", left / 60, left % 60)).font(type_::MONO).color(if is_soon { t.accent } else { t.text });
+    let platform = el().w(34.0).py(1.0).radius(5.0).fill(t.control).child(text(&(i % 12 + 1).to_string()).font(type_::CAPTION).text_align(Align::Center).w_full());
+    let line = el().w(120.0).h(4.0).radius(2.0).fill(t.control)
+        .child(el().w(120.0 * (left % 600) as f32 / 600.0).h(4.0).radius(2.0).fill(t.accent));
+    row().key(&format!("train-{i}")).w_full().h(22.0).px(10.0).gap(14.0).items_center().radius(6.0)
+        .fill(if i % 2 == 0 { t.surface } else { t.bg })
+        .child(clock)
+        .child(text(place).font(type_::BODY).w(110.0))
+        .child(text(calls).font(type_::CAPTION).color(t.muted).grow(1.0))
+        .child(line)
+        .child(platform)
+}
+
+fn view(b: &Board, cx: &Cx) -> El<Board> {
+    let trains = b.left.iter().enumerate().map(|(i, left)| train(i, *left, cx));
+    col().full().fill(cx.theme.bg).p(16.0).gap(2.0).children(trains)
+}
+
+fn main() -> u8 {
+    let left = (0..40).map(|i| 300 + i * 137).collect();
+    App::new("Departures", (1600.0, 1000.0), Board { left, is_one: false }, view)
+        .scene("all", |b| b.is_one = false)
+        .scene("one", |b| b.is_one = true)
+        .every(1.0 / 120.0, step)
+        .run()
+}
