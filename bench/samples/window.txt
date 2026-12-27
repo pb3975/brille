@@ -1,28 +1,32 @@
-load average: 1.23 0.99 1.98
+load average: 21.25 12.17 6.12
+$ build/o3/board --scene all --scale 2 --bench 5
+0.25 ms a frame, from 0.24 to 0.26, of which the view and the layout are 0.10, for 307965 pixels
+$ build/o3/board --scene one --scale 2 --bench 5
+0.10 ms a frame, from 0.10 to 0.11, of which the view and the layout are 0.09, for 29678 pixels
 $ echo settle | build/o3/gallery --size 1600x1000 --scale 2 --script - --bench 0.001
-o3 controls: 2.51 ms, from 2.35 to 2.87
-o3 fields: 2.17 ms, from 1.76 to 2.60
-o3 surfaces: 3.76 ms, from 3.45 to 4.23
+o3 controls: 1.82 ms, from 1.26 to 2.46
+o3 fields: 1.63 ms, from 1.30 to 2.12
+o3 surfaces: 2.60 ms, from 1.92 to 3.00
 $ echo settle | build/o3/gallery --scene dialog --size 1600x1000 --scale 2 --script - --bench 0.001
-o3 dialog: 7.02 ms, from 6.64 to 7.60
+o3 dialog: 3.93 ms, from 3.37 to 4.37
 $ echo settle | build/dev/gallery --size 1600x1000 --scale 2 --script - --bench 0.001
-dev controls: 5.03 ms, from 4.96 to 5.07
-dev fields: 4.54 ms, from 4.49 to 4.74
-dev surfaces: 7.45 ms, from 7.37 to 7.65
+dev controls: 3.45 ms, from 3.19 to 4.91
+dev fields: 2.96 ms, from 2.72 to 3.13
+dev surfaces: 4.17 ms, from 3.96 to 4.41
 $ echo settle | build/dev/gallery --scene dialog --size 1600x1000 --scale 2 --script - --bench 0.001
-dev dialog: 29.98 ms, from 29.88 to 30.39
+dev dialog: 12.53 ms, from 12.29 to 13.02
 $ build/o3/gallery --scale 1
-first frame after 5.8 ms, from 4.1 to 6.5
+first frame after 4.3 ms, from 3.3 to 6.0
 $ build/o3/gallery --scale 1
-5.9 MB
+6.0 MB
 $ build/o3/gallery --size 1280x1300 --scale 2
-52.6 MB
+52.7 MB
 $ build/o3/monitor --scale 1
-11% of a core
+6% of a core
 $ build/o3/monitor --scale 2
-16% of a core
+8% of a core
 $ build/dev/monitor --scale 1
-18% of a core
+9% of a core
 $ build/dev/monitor --scale 2
-36% of a core
-load average: 0.53 0.80 1.79
+14% of a core
+load average: 3.91 8.61 5.52
