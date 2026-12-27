@@ -121,23 +121,28 @@ struct Texts {
 }
 
 impl Texts {
-    fn get(&mut self, font: Font, text: &str) -> &mut Known {
+    /// Runs `find` with what is known of a text, which may be nothing yet.
+    fn with<R, F: FnOnce(&mut Known) -> R>(&mut self, font: Font, text: &str, find: F) -> R {
         let id = number_of(font, text);
         let is_it = |known: &Known| known.font == font && known.text == text;
-        if !self.recent.get(&id).is_some_and(is_it) {
-            // Even an empty text takes some room.
-            self.size += text.len() + 64;
-            if self.size > MOST_TEXT {
-                self.older = std::mem::take(&mut self.recent);
-                self.size = text.len() + 64;
+        if let Some(known) = self.recent.get_mut(&id) {
+            if is_it(known) {
+                return find(known);
             }
-            let known = match self.older.remove(&id).filter(is_it) {
-                Some(known) => known,
-                None => Known { font, text: text.to_string(), line: None, lines: [None, None] },
-            };
-            self.recent.insert(id, known);
         }
-        self.recent.get_mut(&id).unwrap()
+        // Even an empty text takes some room.
+        self.size += text.len() + 64;
+        if self.size > MOST_TEXT {
+            self.older = std::mem::take(&mut self.recent);
+            self.size = text.len() + 64;
+        }
+        let mut known = match self.older.remove(&id).filter(is_it) {
+            Some(known) => known,
+            None => Known { font, text: text.to_string(), line: None, lines: [None, None] },
+        };
+        let found = find(&mut known);
+        self.recent.insert(id, known);
+        found
     }
 }
 
@@ -254,26 +259,30 @@ impl Fonts {
 
     /// The glyphs of one line, without those that show nothing.
     pub fn place(&self, font: Font, text: &str) -> Vec<Placed> {
+        self.place_and_measure(font, text).1
+    }
+
+    fn place_and_measure(&self, font: Font, text: &str) -> (f32, Vec<Placed>) {
         let blank = self.face(font).glyph(' ');
         let mut placed = Vec::with_capacity(text.len());
-        self.walk(font, text, |_, glyph, x| {
+        let width = self.walk(font, text, |_, glyph, x| {
             if glyph != blank {
                 placed.push(Placed { glyph, x });
             }
         });
-        placed
+        (width, placed)
     }
 
     /// The width of one line and its glyphs, as `width` and `place` give them, but kept for the next time.
     pub fn line(&self, font: Font, text: &str) -> (f32, Glyphs) {
         let new = || {
-            let glyphs = Glyphs::from(self.place(font, text));
-            (self.width(font, text), glyphs)
+            let (width, placed) = self.place_and_measure(font, text);
+            (width, Glyphs::from(placed))
         };
         if text.len() > LONGEST_KEPT {
             return new();
         }
-        self.texts.borrow_mut().get(font, text).line.get_or_insert_with(new).clone()
+        self.texts.borrow_mut().with(font, text, |known| known.line.get_or_insert_with(new).clone())
     }
 
     /// What `wrap` gives, but kept for the next time.
@@ -281,16 +290,16 @@ impl Fonts {
         if text.len() > LONGEST_KEPT {
             return Rc::new(self.wrap(font, text, room));
         }
-        let mut texts = self.texts.borrow_mut();
-        let known = texts.get(font, text);
-        for (asked, lines) in known.lines.iter().flatten() {
-            if *asked == room {
-                return lines.clone();
+        self.texts.borrow_mut().with(font, text, |known| {
+            for (asked, lines) in known.lines.iter().flatten() {
+                if *asked == room {
+                    return lines.clone();
+                }
             }
-        }
-        let lines = Rc::new(self.wrap(font, text, room));
-        known.lines = [Some((room, lines.clone())), known.lines[0].take()];
-        lines
+            let lines = Rc::new(self.wrap(font, text, room));
+            known.lines = [Some((room, lines.clone())), known.lines[0].take()];
+            lines
+        })
     }
 
     /// How far from the line's start the character at this byte is.
