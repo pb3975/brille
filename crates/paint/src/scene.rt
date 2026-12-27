@@ -138,6 +138,9 @@ pub struct Scene {
 /// the areas.
 type Shapes = HashMap<usize, Option<Bitmap>>;
 
+/// How many things at once `damage` can see come or go, between two that stay.
+const REACH: usize = 32;
+
 /// With more areas than this, some are merged.
 const MOST_AREAS: usize = 64;
 
@@ -185,27 +188,38 @@ impl Scene {
             return vec![all];
         }
         let (new, old) = (&self.entries, &before.entries);
-        let shorter = new.len().min(old.len());
-        let mut start = 0;
-        while start < shorter && new[start] == old[start] {
-            start += 1;
-        }
-        let mut tail = 0;
-        while tail < shorter - start && new[new.len() - 1 - tail] == old[old.len() - 1 - tail] {
-            tail += 1;
-        }
-
         let mut areas: Vec<Bounds> = Vec::new();
-        let pairs_up = new.len() == old.len();
-        for i in start..new.len() - tail {
-            if !pairs_up || new[i] != old[i] {
-                add_area(&mut areas, self.bounds[i].clip(all));
+        // What is in both, in the same order, looks the same wherever nothing else has changed. So each of the others is
+        // an area. This need not find all that is in both, since what it misses is only drawn again.
+        let (mut i, mut j) = (0, 0);
+        while i < new.len() && j < old.len() {
+            if new[i] == old[j] {
+                i += 1;
+                j += 1;
+                continue;
             }
+            // Something may have been added here, or taken away. Otherwise one thing has become another.
+            let further = (1..=REACH).find_map(|by| {
+                if new.get(i + by) == Some(&old[j]) {
+                    Some((by, 0))
+                } else if old.get(j + by) == Some(&new[i]) {
+                    Some((0, by))
+                } else {
+                    None
+                }
+            });
+            let (added, gone) = further.unwrap_or((1, 1));
+            for n in i..i + added {
+                add_area(&mut areas, self.bounds[n].clip(all));
+            }
+            for n in j..j + gone {
+                add_area(&mut areas, before.bounds[n].clip(all));
+            }
+            i += added;
+            j += gone;
         }
-        for i in start..old.len() - tail {
-            if !pairs_up || new[i] != old[i] {
-                add_area(&mut areas, before.bounds[i].clip(all));
-            }
+        for bounds in self.bounds[i..].iter().chain(&before.bounds[j..]) {
+            add_area(&mut areas, bounds.clip(all));
         }
         areas
     }
@@ -399,6 +413,62 @@ mod tests {
         let areas = scene(5.0, "Two", &fonts).damage(&scene(5.0, "One", &fonts), ALL);
         assert_eq!(areas.len(), 1);
         assert!(areas[0].y.from > 30);
+    }
+
+    /// Things come, go, change and change places, and drawing only the damage always leaves the right pixels.
+    #[test]
+    fn any_change_is_within_its_damage() {
+        let mut seed: u32 = 7;
+        let mut next = |below: u32| {
+            seed = seed.wrapping_mul(1664525).wrapping_add(1013904223);
+            (seed >> 10) % below
+        };
+        let fonts = Fonts::new();
+        let clip = Clip { bounds: ALL, round: None };
+        let mut boxes: Vec<(f32, f32, u32)> = Vec::new();
+        let mut before = Scene::new(Color::BLACK);
+        let mut kept = Pixmap::new(120, 80, Color::BLACK);
+        for round in 0..400 {
+            for _ in 0..next(4) {
+                let at = next(boxes.len() as u32 + 1) as usize;
+                let new = (next(100) as f32, next(60) as f32 + 0.5, next(0xffffff));
+                match next(4) {
+                    0 if at < boxes.len() => drop(boxes.remove(at)),
+                    1 if at < boxes.len() => boxes[at] = new,
+                    2 if at < boxes.len() => {
+                        let one = boxes.remove(at);
+                        boxes.push(one);
+                    }
+                    _ => boxes.insert(at, new),
+                }
+            }
+            let mut scene = Scene::new(Color::BLACK);
+            for (x, y, color) in &boxes {
+                let fill = Fill::Solid(Color { a: 180, ..rgb(*color) });
+                scene.push(Item::Box { rect: Rect::new(*x, *y, 18.0, 12.0), radius: 4.0, fill }, clip);
+            }
+            scene.draw(&mut kept, &fonts, &scene.damage(&before, ALL));
+            let mut fresh = Pixmap::new(120, 80, Color::WHITE);
+            scene.draw_all(&mut fresh, &fonts);
+            assert!(kept.data() == fresh.data(), "{round}");
+            before = scene;
+        }
+    }
+
+    #[test]
+    fn what_comes_and_goes_is_all_that_is_drawn_again() {
+        let clip = Clip { bounds: ALL, round: None };
+        let scene = |has: [bool; 5]| {
+            let mut scene = Scene::new(Color::BLACK);
+            for i in (0..5).filter(|i| has[*i]) {
+                let rect = Rect::new(i as f32 * 20.0, 10.0, 10.0, 10.0);
+                scene.push(Item::Box { rect, radius: 0.0, fill: Fill::Solid(Color::WHITE) }, clip);
+            }
+            scene
+        };
+        // The second goes and the fourth comes, so the third stays.
+        let areas = scene([true, false, true, true, true]).damage(&scene([true, true, true, false, true]), ALL);
+        assert_eq!(areas, vec![Bounds::new(20, 10, 30, 20), Bounds::new(60, 10, 70, 20)]);
     }
 
     /// What is below an opaque box is left out, but only where the box hides all of it.

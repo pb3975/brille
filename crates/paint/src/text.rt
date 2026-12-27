@@ -94,7 +94,7 @@ const SHIFTS: f32 = 4.0;
 const MOST_GLYPHS: usize = 8192;
 
 /// The cache of texts holds no more bytes of text than this, twice over.
-const MOST_TEXT: usize = 1 << 18;
+const MOST_TEXT: usize = 1 << 20;
 
 /// A text longer than this isn't kept.
 const LONGEST_KEPT: usize = 1 << 14;

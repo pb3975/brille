@@ -105,7 +105,7 @@ A crate whose `main.rt` or `lib.rt` starts with `#![dialect(Rust)]` is Rust to r
 
 ## State, view, handlers
 
-The view is a function from the state to elements. It runs again after each event, so it has to be quick, and it can't change the state. All of it is built and laid out each time: nothing keeps a part of the window that didn't change, though the texts in it are measured only once. A few hundred rows are fine, but a thousand with a few parts each take about 8 ms. Of a longer list show only a part, as the monitor does with its 40, or draw it on a canvas. Handlers change the state. What a view would compute again each time belongs in the state, worked out when what it depends on changes. Where only the view knows enough, as for a picture at the window's scale, a `RefCell` in the state can keep it.
+The view is a function from the state to elements. It runs again after each event, so it has to be quick, and it can't change the state. All of it is built and laid out each time: nothing keeps a part of the window that didn't change, though the texts in it are measured only once. A few hundred rows are fine, but a thousand with a few parts each take about 3 ms. Of a longer list show only a part, as the monitor does with its 40, or draw it on a canvas. Handlers change the state. What a view would compute again each time belongs in the state, worked out when what it depends on changes. Where only the view knows enough, as for a picture at the window's scale, a `RefCell` in the state can keep it.
 
 A handler has to own what it captures, so give it an index or an id rather than a reference. Large data that many places share goes in an `Rc`.
 
