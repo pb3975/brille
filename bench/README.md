@@ -38,7 +38,7 @@ Usually far less than a window is redrawn, since only what changed is. But for a
 
 ## The samples
 
-[window.txt](samples/window.txt) has the numbers of the tables, each with its command, and [sending.txt](samples/sending.txt) those for sending, with the patch that makes an app print them. For the first, get the compiler with `tools/get-rattle.sh`, as in [Setting up](../README.md#setting-up), and Xvfb. This takes about four minutes, in which the computer should be quiet:
+[window.txt](samples/window.txt) has the numbers of the tables, each with its command, and [sending.txt](samples/sending.txt) those for sending, with the patch that makes an app print them. For the first, get the compiler with `tools/get-rattle.sh`, as in [Setting up](../README.md#setting-up), and Xvfb. This takes about two minutes, in which the computer should be quiet:
 
 ```sh
 tools/build.sh examples/gallery examples/monitor
