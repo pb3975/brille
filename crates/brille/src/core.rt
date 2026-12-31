@@ -28,6 +28,7 @@ struct Kept {
     color: Shade,
     /// How far its content is scrolled.
     scroll: Track,
+    scroll_rest: f32,
     /// How far it can be.
     most_scroll: f32,
     /// How far a field's text is moved left, to show the caret.
@@ -321,6 +322,7 @@ impl Core {
             border: Shade::at(border),
             color: Shade::at(color),
             scroll: Track::at(if style.follows { most } else { 0.0 }),
+            scroll_rest: 0.0,
             most_scroll: most,
             field_shift: shift,
         };
@@ -422,7 +424,7 @@ impl Core {
             kept.fill.step(if style.hover_fill.is_some() { motion::QUICK } else { shade }, dt);
             kept.border.step(shade, dt);
             kept.color.step(shade, dt);
-            kept.scroll.step(motion::QUICK, dt, CLOSE);
+            kept.scroll.step_far(motion::QUICK, dt, CLOSE, &mut kept.scroll_rest);
             is_moving |= !kept.is_still();
         }
         (is_moving, has_moved || self.had != (self.is_lit(), self.shows_help()))
