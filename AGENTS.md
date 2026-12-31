@@ -26,7 +26,8 @@ Only `crates/kernel` has contracts. The rest is in the Rust dialect, for which t
 | Command | What it does |
 |---|---|
 | `tools/window_test.py` | Uses `build/dev/gallery` in a real X11 window, and compares every pixel with a headless run. Build that first. It also builds a small app of its own, `tools/probe`. Needs Python, Xvfb and xdotool |
-| `tools/outside_test.sh` | Makes an app in an empty folder as [the guide](docs/guide.md#your-own-app) says, word for word and with the last commit, and builds and tests it. With `--proofs`, Bazel proves it too |
+| `tools/outside_test.sh` | Makes an app in an empty folder as [the guide](docs/guide.md#your-own-app) says, word for word and with the last commit, and builds and tests it. It also checks that `tools/new.sh` makes the same. With `--proofs`, Bazel proves it too |
+| `tools/new.sh` | Makes a repository for a new app, with the counter for a start |
 | `tools/get-rattle.sh` | Gets the compiler and its library, for all but proving. With `--proofs`, for proving too |
 | `tools/package.sh` | Proves and packs the programs of a release, which are in `tools/packed.txt` |
 | `tools/library.sh` | Builds Rattle's library from its source, if you have made the compiler yourself |

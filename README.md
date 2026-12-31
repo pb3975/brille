@@ -126,7 +126,13 @@ They work from any folder of the clone, and all paths go from its root. Use the 
 tools/build.sh examples/counter && build/dev/counter
 ```
 
-An app of your own goes into a repository of its own, with Brille in it as a submodule, as [brille-apps](https://github.com/pb3975/brille-apps) is. [The guide](docs/guide.md#your-own-app) has the four files and the commands for that.
+An app of your own goes into a repository of its own, with Brille in it as a submodule, as [brille-apps](https://github.com/pb3975/brille-apps) is. This makes one beside your clone:
+
+```sh
+tools/new.sh ../my_app
+```
+
+[The guide](docs/guide.md#your-own-app) says what is in it.
 
 ## Without a window
 

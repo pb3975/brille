@@ -32,4 +32,5 @@ for crate; do
   echo "$crate: $(grep -c '^ok' <<< "$results" || true) passed, $(grep -c '^FAILED' <<< "$results" || true) failed"
   ! grep -q '^FAILED' <<< "$results" || failed=1
 done
+echo "No proof was checked. ${brille}tools/bazel.sh test //... does that, and refuses some code that runs here." >&2
 exit $failed

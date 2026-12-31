@@ -32,12 +32,24 @@ trap clean_up EXIT
 cd "$work"
 export GIT_CONFIG_COUNT=2 GIT_CONFIG_KEY_0=protocol.file.allow GIT_CONFIG_VALUE_0=always
 export GIT_CONFIG_KEY_1=url.file://$home.insteadOf GIT_CONFIG_VALUE_1=https://github.com/pb3975/brille.git
-eval "$(block 'In a new folder')"
+eval "$(block 'By hand, in a new folder')"
 ln -s "$toolchain" brille/.toolchain
 for file in BUILD.bazel MODULE.bazel .bazelignore .gitignore; do
   block "\`$file\` " > $file
   [ -s $file ] || stop "docs/guide.md has no $file"
 done
+
+# The command that makes all of this gives the same.
+mkdir made
+"$home/tools/new.sh" made/counter > message
+for file in BUILD.bazel MODULE.bazel .bazelignore .gitignore src .gitmodules; do diff -r $file made/counter/$file; done
+[ "$(git -C made/counter/brille rev-parse HEAD)" = "$(git -C "$home" rev-parse HEAD)" ] || stop "tools/new.sh takes another version of Brille"
+"$home/tools/new.sh" made/other >> message
+(cd made/other && brille/tools/build.sh . && build/dev/other --tree) | grep -F "$shows" || stop "the app that tools/new.sh makes doesn't show: $shows"
+for wrong in made/counter made/brille_kit made/std made/Upper made/with-dash --help; do
+  ! "$home/tools/new.sh" "$wrong" 2>> message || stop "tools/new.sh takes $wrong"
+done
+rm -rf made
 
 # No window opens with --tree.
 commands=$(block 'These are the commands' | sed -E 's, (build/dev|bazel-bin)/counter|^bazel-bin/counter,& --tree,')

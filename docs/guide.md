@@ -6,7 +6,13 @@ This is for whoever writes an app, a person or an agent. The [README](../README.
 
 An app is a repository with Brille in it as a submodule, so that each version of it says which version of Brille it needs. For a try, a folder in a clone of Brille is enough, as [the counter](../examples/counter) is. The tools are at `tools/` there.
 
-In a new folder, with the counter for a start:
+One command in a clone of Brille makes such a repository, with the counter for a start. The app is named like the folder:
+
+```sh
+tools/new.sh ../my_app
+```
+
+That is the same as what follows. By hand, in a new folder:
 
 ```sh
 git init
