@@ -73,6 +73,68 @@ fn equal_parts_are_as_wide_as_the_widest() {
 }
 
 #[test]
+fn room_between_reaches_both_ends() {
+    let mut r = show((), |_, _| {
+        row().full().gap(1.0).justify(Justify::Between)
+            .child(el().key("a").w(20.0)).child(el().w(30.0)).child(el().w(10.0)).child(el().key("d").w(40.0))
+    });
+    assert_eq!(rect(&mut r, "a").0, 0.0);
+    assert_eq!(rect(&mut r, "d").0, 160.0);
+}
+
+#[test]
+fn a_negative_gap_lets_children_overlap() {
+    let mut r = show((), |_, _| {
+        row().full().gap(-10.0).justify(Justify::End).child(el().key("a").w(30.0)).child(el().key("b").w(30.0)).child(el().key("c").w(30.0))
+    });
+    assert_eq!((rect(&mut r, "a").0, rect(&mut r, "b").0, rect(&mut r, "c").0), (130.0, 150.0, 170.0));
+}
+
+/// Rows and columns of 80 children, which are each as large as they can be.
+fn far(&(gap, kind): &(f32, u8), _: &Cx) -> El<(f32, u8)> {
+    let child = |_| {
+        let own = el().size(1e9, 1e9);
+        match kind {
+            0 => own,
+            1 => own.shrink(),
+            2 => own.grow(1e9),
+            _ => el().grow(1.0).max_w(1e9).child(own),
+        }
+    };
+    let many = |across: El<(f32, u8)>| across.gap(gap).children((0..80).map(child));
+    el().full()
+        .child(many(row()))
+        .child(many(col()))
+        .child(row().child(many(row())).child(many(col())))
+        .child(many(col()).scroll())
+        .child(many(row()).justify(Justify::Between))
+}
+
+// These sums don't fit in 32 bits, and one that overflows ends the program.
+#[test]
+fn no_length_is_too_much_for_a_row() {
+    for gap in [0.0, 1e9, -1e9, f32::NAN] {
+        for kind in 0..4 {
+            show((gap, kind), far);
+        }
+    }
+}
+
+#[test]
+fn no_inset_is_too_much() {
+    show((), |_, _| {
+        (0..40).fold(el(), |inside, _| {
+            el().inset(Some(-1e9), Some(-1e9), Some(-1e9), Some(-1e9)).p(-1e9).child(inside)
+        })
+    });
+}
+
+#[test]
+fn no_number_of_lines_is_too_much() {
+    show("\n".repeat(2_000_000), |lines, _| el().full().child(text(lines)));
+}
+
+#[test]
 fn places_in_a_box() {
     let mut r = show((), |_, _| {
         el().full().p(10.0)

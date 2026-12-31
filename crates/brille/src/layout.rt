@@ -2,13 +2,14 @@
 //!
 //! It is a subset of CSS's flexible boxes. A box puts its children in a row or a column. Room that is left goes to
 //! those that `grow`, and room that is missing comes from those that `shrink`. Nothing shrinks unless it
-//! asks to. `brille_kernel::share` divides both, and it is proved to lose nothing to rounding.
+//! asks to. `brille_kernel::row` does both and says where each child starts, and what it says is proved: no child is on
+//! top of another, all are inside if there is room, and no room is lost to rounding.
 //!
 //! One function both measures a box and places what is in it, so the two can't disagree.
 
 use super::style::{Align, Axis, Justify, Kind, Position, Size, Style};
 use super::tree::{Frame, Measured, Node, Unit, find, key_id, points, units, units_up};
-use brille_kernel::share::share;
+use brille_kernel::row::{Item, LONGEST, Spread, fit, needed, starts, used};
 use brille_kernel::span::{Place, offset};
 use brille_paint::Fonts;
 
@@ -33,8 +34,9 @@ pub fn lay_out(nodes: &mut Vec<Node>, fonts: &Fonts, width: f32, height: f32) {
     }
 }
 
-fn at_least_zero(value: Unit) -> Unit {
-    value.max(0)
+/// The nearest length. With none above `LONGEST`, a few of them and a few numbers from a style add up in 32 bits.
+fn length(value: Unit) -> Unit {
+    value.max(0).min(LONGEST)
 }
 
 fn clamp(value: Unit, least: f32, most: Option<f32>) -> Unit {
@@ -42,7 +44,7 @@ fn clamp(value: Unit, least: f32, most: Option<f32>) -> Unit {
         Some(most) => value.min(units(most)),
         None => value,
     };
-    limited.max(units(least)).max(0)
+    length(limited.max(units(least)))
 }
 
 fn clamp_width(style: &Style, value: Unit) -> Unit {
@@ -75,9 +77,23 @@ fn weight(grow: f32) -> u32 {
     (grow.max(0.0).min(1000.0) * 1000.0) as u32
 }
 
+/// How high so many lines are.
+fn height_of(line: Unit, count: usize) -> Unit {
+    (line as i64 * count as i64).min(LONGEST as i64) as i32
+}
+
+fn spread(justify: Justify) -> Spread {
+    match justify {
+        Justify::Start => Spread::Start,
+        Justify::Center => Spread::Middle,
+        Justify::End => Spread::End,
+        Justify::Between => Spread::Between,
+    }
+}
+
 /// How far from its start an item goes that is this much smaller than its room. If it is larger, it stays there.
 fn shift(free: Unit, place: Place) -> Unit {
-    offset(at_least_zero(free) as u32, place) as i32
+    offset(length(free) as u32, place) as i32
 }
 
 impl<'a> Layout<'a> {
@@ -112,19 +128,19 @@ impl<'a> Layout<'a> {
             Kind::Canvas(_) => (across, down),
             Kind::Field(_) => (units(FIELD_WIDTH) + across, units(font.line) + down),
             Kind::Text(text) => {
-                let limit = w.or(room).map(|limit| at_least_zero(limit - across));
+                let limit = w.or(room).map(|limit| length(limit - across));
                 let line = units_up(font.line);
                 match limit {
                     Some(limit) if style.wrap => {
                         let lines = self.fonts.lines(font, text, points(limit));
                         let widest = lines.iter().fold(0, |most: Unit, line| most.max(units_up(line.width)));
-                        (widest + across, line * lines.len() as i32 + down)
+                        (widest + across, height_of(line, lines.len()) + down)
                     }
                     // A newline breaks even text that doesn't wrap.
                     _ if text.contains('\n') => {
                         let lines = self.fonts.lines(font, text, f32::MAX);
                         let widest = lines.iter().fold(0, |most: Unit, line| most.max(units_up(line.width)));
-                        (widest + across, line * lines.len() as i32 + down)
+                        (widest + across, height_of(line, lines.len()) + down)
                     }
                     _ => (units_up(self.fonts.line(font, text).0) + across, line + down),
                 }
@@ -160,9 +176,9 @@ impl<'a> Layout<'a> {
             units(style.pad[3]),
         ];
         let gap = units(style.gap);
-        let inner_w = w.map(|w| at_least_zero(w - left - right));
-        let inner_h = h.map(|h| at_least_zero(h - top - bottom));
-        let inner_room = inner_w.or(room.map(|room| at_least_zero(room - left - right)));
+        let inner_w = w.map(|w| length(w - left - right));
+        let inner_h = h.map(|h| length(h - top - bottom));
+        let inner_room = inner_w.or(room.map(|room| length(room - left - right)));
         // What scrolls has as much room as it wants.
         let main = if is_row { inner_w } else if scrolls { None } else { inner_h };
         let cross = if is_row { inner_h } else { inner_w };
@@ -170,10 +186,9 @@ impl<'a> Layout<'a> {
         let children: Vec<usize> =
             self.nodes[i].children.iter().copied().filter(|c| self.nodes[*c].style.position == Position::Flow).collect();
         let count = children.len();
-        let gaps = gap * at_least_zero(count as i32 - 1);
 
         // How long each child is before any grows or shrinks, and how wide it is if that is known.
-        let mut lengths: Vec<Unit> = Vec::with_capacity(count);
+        let mut items: Vec<Item> = Vec::with_capacity(count);
         let mut widths: Vec<Option<Unit>> = Vec::with_capacity(count);
         for c in &children {
             let style = &self.nodes[*c].style;
@@ -186,39 +201,27 @@ impl<'a> Layout<'a> {
                 }
                 _ => None,
             });
-            let least = if is_row { clamp_width(style, 0) } else { clamp_height(style, 0) };
+            let (least, most) = if is_row {
+                (clamp_width(style, 0), clamp_width(style, LONGEST))
+            } else {
+                (clamp_height(style, 0), clamp_height(style, LONGEST))
+            };
+            let (weight, shrinks) = (weight(style.grow), style.shrink);
             let length = match along {
                 Some(length) => length,
                 None if style.grow > 0.0 && main.is_some() => least,
                 None if is_row => self.measure(*c, None, known, inner_room).0,
                 None => self.measure(*c, known, None, inner_room).1,
             };
-            lengths.push(length);
+            let least = if shrinks { least } else { length };
+            items.push(Item { length: length as u32, least: least as u32, most: most as u32, weight });
             widths.push(known);
         }
 
-        if let Some(main) = main {
-            let free = main - gaps - lengths.iter().sum::<Unit>();
-            if free > 0 {
-                let weights: Vec<u32> = children.iter().map(|c| weight(self.nodes[*c].style.grow)).collect();
-                if weights.iter().any(|w| *w > 0) {
-                    self.grow(&children, &mut lengths, &weights, free, is_row);
-                }
-            } else if free < 0 {
-                let spare: Vec<u32> = (0..count)
-                    .map(|n| {
-                        let style = &self.nodes[children[n]].style;
-                        let least = if is_row { clamp_width(style, 0) } else { clamp_height(style, 0) };
-                        if style.shrink { at_least_zero(lengths[n] - least) as u32 } else { 0 }
-                    })
-                    .collect();
-                let missing = ((-free) as u32).min(spare.iter().sum::<u32>());
-                let cuts = share(missing, &spare);
-                for n in 0..count {
-                    lengths[n] -= cuts[n] as i32;
-                }
-            }
-        }
+        let lengths: Vec<u32> = match main {
+            Some(main) => fit(&items, gap, main as u32),
+            None => items.iter().map(|item| item.length).collect(),
+        };
 
         // Now that each length is known, so is how wide its child needs to be.
         let mut widest = 0;
@@ -226,37 +229,27 @@ impl<'a> Layout<'a> {
             let c = children[n];
             let width = match widths[n] {
                 Some(width) => width,
-                None if is_row => self.measure(c, Some(lengths[n]), None, inner_room).1,
-                None => self.measure(c, None, Some(lengths[n]), inner_room).0,
+                None if is_row => self.measure(c, Some(lengths[n] as i32), None, inner_room).1,
+                None => self.measure(c, None, Some(lengths[n] as i32), inner_room).0,
             };
             widths[n] = Some(width);
             widest = widest.max(width);
         }
 
-        let used = lengths.iter().sum::<Unit>() + gaps;
-        let wanted = if scrolls { used } else { self.fitting(&children, &lengths) + gaps };
+        let long = used(&lengths, gap);
+        let wanted = || if scrolls { long } else { needed(&items, gap) };
         let size = if is_row {
-            (w.unwrap_or(wanted + left + right), h.unwrap_or(widest + top + bottom))
+            (w.unwrap_or_else(|| wanted() + left + right), h.unwrap_or(widest + top + bottom))
         } else {
-            (w.unwrap_or(widest + left + right), h.unwrap_or(wanted + top + bottom))
+            (w.unwrap_or(widest + left + right), h.unwrap_or_else(|| wanted() + top + bottom))
         };
         if !place {
             return size;
         }
 
-        self.nodes[i].content_height = if is_row { widest + top + bottom } else { used + top + bottom };
+        self.nodes[i].content_height = if is_row { widest } else { long } + top + bottom;
         let cross = cross.unwrap_or(widest);
-        let free = at_least_zero(main.unwrap_or(used) - used);
-        let mut at = match justify {
-            Justify::Start | Justify::Between => 0,
-            Justify::Center => shift(free, Place::Middle),
-            Justify::End => shift(free, Place::End),
-        };
-        let between: Vec<u32> = if justify == Justify::Between && count > 1 {
-            share(free as u32, &vec![1; count - 1])
-        } else {
-            Vec::new()
-        };
+        let starts = starts(&lengths, gap, length(main.unwrap_or(long)) as u32, spread(justify));
         for n in 0..count {
             let c = children[n];
             let style = &self.nodes[c].style;
@@ -272,57 +265,13 @@ impl<'a> Layout<'a> {
                 Align::Center => shift(cross - width, Place::Middle),
                 Align::End => shift(cross - width, Place::End),
             };
+            let (at, length) = (starts[n], lengths[n] as i32);
             let (x, y, w, h) =
-                if is_row { (left + at, top + side, lengths[n], width) } else { (left + side, top + at, width, lengths[n]) };
+                if is_row { (left + at, top + side, length, width) } else { (left + side, top + at, width, length) };
             self.nodes[c].frame = Frame { x, y, w, h };
             self.place(c, w, h);
-            at += lengths[n] + gap;
-            if n < between.len() {
-                at += between[n] as i32;
-            }
         }
         size
-    }
-
-    /// How long a box has to be so that each child has as much as its content needs, once those that grow have taken
-    /// their shares. Three equal parts need three times the longest one.
-    fn fitting(&self, children: &[usize], lengths: &[Unit]) -> Unit {
-        let weights: Vec<i64> = children.iter().map(|c| weight(self.nodes[*c].style.grow) as i64).collect();
-        let all: i64 = weights.iter().sum();
-        let (mut fixed, mut growing) = (0, 0);
-        for (length, weight) in lengths.iter().zip(weights.iter()) {
-            if *weight > 0 {
-                growing = growing.max((*length as i64 * all + *weight - 1) / *weight);
-            } else {
-                fixed += *length as i64;
-            }
-        }
-        (fixed + growing).min(i32::MAX as i64 / 4) as Unit
-    }
-
-    /// Hands out room to the children that grow. One that reaches its limit gives the rest back to the others.
-    fn grow(&self, children: &[usize], lengths: &mut Vec<Unit>, weights: &[u32], free: Unit, is_row: bool) {
-        let mut weights = weights.to_vec();
-        let mut left = free;
-        // Each round either hands out everything or fixes a child.
-        for _ in 0..children.len() {
-            let parts = share(at_least_zero(left) as u32, &weights);
-            let mut kept = 0;
-            for n in 0..children.len() {
-                let style = &self.nodes[children[n]].style;
-                let wanted = lengths[n] + parts[n] as i32;
-                let limited = if is_row { clamp_width(style, wanted) } else { clamp_height(style, wanted) };
-                if limited < wanted {
-                    weights[n] = 0;
-                    kept += wanted - limited;
-                }
-                lengths[n] = limited;
-            }
-            left = kept;
-            if left <= 0 || weights.iter().all(|w| *w == 0) {
-                break;
-            }
-        }
     }
 
     fn place_absolute(&mut self, i: usize, w: Unit, h: Unit) {
@@ -335,7 +284,7 @@ impl<'a> Layout<'a> {
             let (left, top) = (left.map(units), top.map(units));
             let (right, bottom) = (right.map(units), bottom.map(units));
             let between = |from: Option<Unit>, to: Option<Unit>, all: Unit| match (from, to) {
-                (Some(from), Some(to)) => Some(at_least_zero(all - from - to)),
+                (Some(from), Some(to)) => Some(length(all - from - to)),
                 _ => None,
             };
             let known_w = asked_width(style, Some(w)).or(between(left, right, w));

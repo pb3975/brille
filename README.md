@@ -12,7 +12,7 @@ An app is a plain struct, a function from it to elements, and closures that chan
 
 - **An alpha** means that it is new, that it has only run in test sessions without a screen so far, and that anything can still change. Screen readers get nothing from it yet, and Chinese, Japanese, Korean and Arabic don't work. [Limits](docs/limits.md) says what else is missing.
 - **The AI is Claude**, by Anthropic, who also make Rattle. It wrote nearly all of the code, the tests and this text. A person chose what to build and directed it.
-- **Rattle is a research preview,** and its README says that it isn't maintained. It isn't security audited either, and its makers say that it and its proof checker have known holes. [What is proved](docs/proofs.md), as far as that goes, is memory safety. Safe Rust promises the same for nearly all of this code. About 290 lines of arithmetic are also proved to do what their contracts say. An app can still panic, hang or run out of memory, and nothing is proved about how it looks.
+- **Rattle is a research preview,** and its README says that it isn't maintained. It isn't security audited either, and its makers say that it and its proof checker have known holes. [What is proved](docs/proofs.md), as far as that goes, is memory safety. Safe Rust promises the same for nearly all of this code. About 620 lines of arithmetic are also proved to do what their contracts say, for example that the children of a row don't overlap, and fill it if they can grow. An app can still panic, hang or run out of memory, and nothing is proved about how it looks.
 - **The inspiration is [Rune](https://github.com/anomalyco/rune)**, the UI library for Rust.
 
 A brille is the clear scale over a snake's eye.
