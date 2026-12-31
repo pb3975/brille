@@ -14,7 +14,7 @@ For nearly all of the code, this is what safe Rust promises too. What differs is
 
 ## The one crate with contracts
 
-[`brille_kernel`](../crates/kernel) also does what its contracts say. It has about 620 lines of arithmetic on whole numbers, contracts and comments included, of the about 14,800 in the library without its tests and fonts. None of these functions can panic or go on forever:
+[`brille_kernel`](../crates/kernel) also does what its contracts say. It has about 620 lines of arithmetic on whole numbers, contracts and comments included, of the about 16,500 in the library without its tests and fonts. None of these functions can panic or go on forever:
 
 - `share` divides a length by a list of weights. If these add up to less than 2<sup>64</sup>, one after the other gets what is left, times its weight, divided by the weights that are left, rounded down. The parts add up to exactly that length if a weight is above 0.
 - `fit` gives each child of a row or a column its length. If there is room left, none gets shorter than it was or longer than it may be, and the lengths and the gaps never add up to more than the space. They add up to exactly the space, unless every child that grows is as long as it may be. If room is missing, they do so too, unless every child that can shrink is as short as it may be.
