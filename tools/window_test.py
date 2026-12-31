@@ -466,16 +466,17 @@ class Relay(threading.Thread):
 
 
 class Hyprland(threading.Thread):
-    """Listens where Hyprland does, and answers as it would with a monitor of scale 2. It can also hang: then it lets nobody
-    connect, never answers, or gives a byte now and then."""
+    """Listens where Hyprland does, and answers as it would with a monitor of scale 2 that has the focus, and beside it one of
+    scale 1. It can also hang: then it lets nobody connect, never answers, or gives a byte now and then."""
 
-    ANSWER = (b'{"option": "xwayland:force_zero_scaling", "bool": true, "set": true }\n\n\n'
-              b'[{\n    "name": "eDP-1",\n    "scale": 2,\n    "transform": 0,\n    "focused": true\n}]')
+    QUESTION = b"[[BATCH]]j/getoption xwayland:force_zero_scaling;j/monitors;j/clients"
 
     def __init__(self, folder, manner):
         super().__init__(daemon=True)
         place = folder / "hypr/test"
         place.mkdir(parents=True)
+        # The process whose window is on the second monitor.
+        self.second, self.asked = None, 0
         self.manner, self.socket, self.kept = manner, socket.socket(socket.AF_UNIX), []
         self.socket.bind(str(place / ".socket.sock"))
         self.socket.listen(0 if manner == "full" else 8)
@@ -486,18 +487,26 @@ class Hyprland(threading.Thread):
         else:
             self.start()
 
+    def answer(self):
+        monitors = [f'{{\n    "id": {number},\n    "name": "eDP-{number}",\n    "scale": {scale},\n    "transform": 0,\n    "focused": {focus}\n}}'
+                    for number, scale, focus in ((0, "2.00", "true"), (1, "1.00", "false"))]
+        windows = [f'{{\n    "monitor": 1,\n    "title": "Gallery",\n    "pid": {self.second},\n    "xwayland": true\n}}'] if self.second else []
+        lists = "".join(f"[{','.join(items)}]\n\n\n" for items in (monitors, windows))
+        return ('{"option": "xwayland:force_zero_scaling", "bool": true, "set": true }\n\n\n' + lists).encode()
+
     def run(self):
         while True:
             link, _ = self.socket.accept()
             self.kept.append(link)
             question = link.recv(1000)
-            if self.manner == "silent" or question != b"[[BATCH]]j/getoption xwayland:force_zero_scaling;j/monitors":
+            self.asked += 1
+            if self.manner == "silent" or question != self.QUESTION:
                 continue
             try:
-                for byte in self.ANSWER if self.manner == "slow" else []:
+                for byte in self.answer() if self.manner == "slow" else []:
                     link.sendall(bytes([byte]))
                     time.sleep(0.3)
-                link.sendall(self.ANSWER)
+                link.sendall(self.answer())
             except OSError:
                 pass
             link.close()
@@ -615,6 +624,33 @@ def same(name, folder, want):
         save(out / f"{name}, headless.png", want)
     print(f"{'ok     ' if not wrong else 'FAILED '} {name}" + (f": rows {wrong[0]} to {wrong[-1]} differ" if wrong else ""))
     return not wrong
+
+
+def follows_monitors(other, hyprland, app, window):
+    """Whether the window gets the scale of the monitor that it is dragged to, and doesn't stop while Hyprland hangs."""
+    time.sleep(0.5)
+    hyprland.second, asked = app.pid, hyprland.asked
+    for x in range(1, 21):
+        run("xdotool", "windowmove", window, str(x), "0")
+    is_right = has_size("a move to a monitor with another scale on Hyprland", window, "488x560")
+    time.sleep(0.5)
+    # Once for the drag and once for the size that came of it, and more if this computer is slow at dragging.
+    is_rare = 1 <= hyprland.asked - asked <= 8
+    print(f"{'ok     ' if is_rare else 'FAILED '} it is asked once a window rests: {hyprland.asked - asked} times")
+    hyprland.manner, asked = "silent", hyprland.asked
+    run("xdotool", "windowmove", window, "0", "0")
+    end = time.monotonic() + 5
+    while hyprland.asked == asked and time.monotonic() < end:
+        time.sleep(0.01)
+    # From now on, the window manager's messages come here.
+    other.send(2, 0, struct.pack("<III", other.root, 0x800, 0x80000))
+    began = time.monotonic()
+    other.send_message(int(window), "_NET_WM_PING", 7, int(window))
+    other.event(33)
+    took = time.monotonic() - began
+    is_quick = hyprland.asked > asked and took < 0.3
+    print(f"{'ok     ' if is_quick else 'FAILED '} a window goes on while Hyprland hangs: it answers after {took:.2f} seconds")
+    return is_right and is_rare and is_quick
 
 
 def keeps_pace(program, env):
@@ -796,6 +832,7 @@ def main():
                 failed |= not is_small
                 print(f"{'ok     ' if is_small else 'FAILED '} the pointer there")
                 run("xdotool", "mousemove", "300", "5")
+                failed |= not follows_monitors(other, hyprland, window, shown)
             other.close()
             status |= window.wait(5)
 

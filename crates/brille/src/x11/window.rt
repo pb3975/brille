@@ -6,7 +6,7 @@ use super::super::runtime::{Env, Runtime};
 use super::clipboard::Clipboard;
 use super::connection::{ATOM, CREATE_CONTEXT, CREATE_PIXMAP, Connection, FREE_PIXMAP, Packet, Request, STRING, host_name, longs, numbers, to_latin1};
 use super::cursors::Cursors;
-use super::desktop::{LARGEST, RESOURCE_MANAGER, fit, read_scale};
+use super::desktop::{LARGEST, Question, RESOURCE_MANAGER, ask_hyprland, fit, has_hyprland, is_in_hyprland, read_scale, read_settings};
 use super::icon::{draw_icon, draw_letter};
 use super::keyboard::Keyboard;
 use super::pointer::{Pointer, Turn};
@@ -58,6 +58,8 @@ const FRAME: f32 = 1.0 / 120.0;
 const TOGETHER: f32 = 1.0;
 /// How long the window manager has for a size that the window asked for, before it asks once more.
 const AGAIN: f32 = 0.4;
+/// How long the window has to stay where it is before it asks for the scale of its monitor, in seconds.
+const REST: f32 = 0.25;
 /// How long keys wait for pastes that don't come, however many of those are among them, in seconds. It starts anew once a
 /// text has come.
 const LONGEST: f32 = 3.0;
@@ -115,6 +117,13 @@ struct Window {
     is_spread: bool,
     /// Whether the window asks for a size once it isn't that any more.
     asks_later: bool,
+    /// Whether the scale can change with the monitor without a word, as on Hyprland.
+    follows_monitors: bool,
+    /// When the window last moved or got another size, until it has asked for the scale that it has there.
+    moved: Option<Instant>,
+    /// What `wished` was before the first of these moves.
+    wished_at_rest: (f32, f32),
+    question: Option<Question>,
     clipboard: Clipboard,
     /// What had the focus when a paste began, which gets the text even if it comes late.
     pastes_to: Option<u64>,
@@ -265,6 +274,10 @@ impl Window {
             asks_again: false,
             is_spread: false,
             asks_later: false,
+            follows_monitors: !is_scale_given && has_hyprland(),
+            moved: None,
+            wished_at_rest: size,
+            question: None,
             clipboard,
             pastes_to: None,
             is_paused: false,
@@ -312,7 +325,19 @@ impl Window {
 
     /// Goes along when the desktop gets another cursor theme or scale.
     fn follow_desktop(&mut self) -> Result<(), String> {
-        let scale = if self.is_scale_given { self.scale } else { read_scale(&mut self.connection) };
+        let mut scale = self.scale;
+        if !self.is_scale_given {
+            match read_settings(&mut self.connection) {
+                Some(told) => scale = told,
+                None if is_in_hyprland(&mut self.connection) => self.note_move(),
+                None => scale = 1.0,
+            }
+        }
+        self.follow_scale(scale)
+    }
+
+    /// Makes the pointer and the window as large as this scale wants.
+    fn follow_scale(&mut self, scale: f32) -> Result<(), String> {
         self.cursors.follow(&mut self.connection, scale);
         self.show_cursor();
         if scale == self.scale {
@@ -324,6 +349,43 @@ impl Window {
         }
         self.scale = scale;
         self.ask_for_size()
+    }
+
+    /// Has the window ask for its monitor's scale, once it stays where it is.
+    fn note_move(&mut self) {
+        if self.moved.is_none() && self.question.is_none() {
+            self.wished_at_rest = self.wished;
+        }
+        self.moved = Some(Instant::now());
+    }
+
+    /// Asks Hyprland for the scale once the window has come to rest, and goes along when the answer is there. It gives the
+    /// seconds until it has to look again.
+    fn check_monitor(&mut self) -> Result<Option<f32>, String> {
+        if let Some(question) = &self.question {
+            let Some(answer) = question.answer() else {
+                // There is never a second one beside it.
+                return Ok(question.next_look());
+            };
+            self.question = None;
+            if let Some(scale) = answer.filter(|scale| *scale != self.scale) {
+                // Hyprland has resized the window by itself as it came to the monitor, which isn't a wish.
+                (self.wished, self.before) = (self.wished_at_rest, self.wished_at_rest);
+                self.follow_scale(scale)?;
+            }
+        }
+        let Some(moved) = self.moved else {
+            return Ok(None);
+        };
+        let left = REST - moved.elapsed().as_secs_f32();
+        if left > 0.0 {
+            return Ok(Some(left));
+        }
+        self.moved = None;
+        if read_settings(&mut self.connection).is_none() {
+            self.question = ask_hyprland(&mut self.connection);
+        }
+        Ok(self.question.as_ref().and_then(|question| question.next_look()))
     }
 
     /// Asks for the size that the window should have at this scale. One that is maximized keeps its size for now.
@@ -626,9 +688,14 @@ impl Window {
                 runtime.pointer_leave();
             }
             DESTROY => return Err(String::from("another app destroyed the window")),
-            // One that another app sent has nothing new if it is a window manager's, and is wrong otherwise.
-            CONFIGURE if !event.is_sent() => {
-                self.take_size(((event.short(20) as u32).clamp(1, LARGEST), (event.short(22) as u32).clamp(1, LARGEST)));
+            // One that another app sent has no new size if it is a window manager's, and is wrong otherwise.
+            CONFIGURE => {
+                if self.follows_monitors {
+                    self.note_move();
+                }
+                if !event.is_sent() {
+                    self.take_size(((event.short(20) as u32).clamp(1, LARGEST), (event.short(22) as u32).clamp(1, LARGEST)));
+                }
             }
             CLIENT_MESSAGE if is_close => {
                 (self.is_closed, self.closed_at) = (true, event.long(16));
@@ -769,7 +836,8 @@ pub fn run<S>(app: App<S>) -> Result<(), String> {
         if let Some(last_move) = moved.take() {
             window.handle(last_move, &mut runtime, &mut exposed)?;
         }
-        let window_wait = window.check_clipboard().into_iter().chain(window.check_size()).reduce(f32::min);
+        let monitor_wait = window.check_monitor()?;
+        let window_wait = window.check_clipboard().into_iter().chain(window.check_size()).chain(monitor_wait).reduce(f32::min);
         if let (true, Some(ask)) = (window.is_closed, on_close) {
             window.is_closed = runtime.may_close(ask);
             if !window.is_closed {
