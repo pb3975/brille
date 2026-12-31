@@ -46,7 +46,7 @@ This is for whoever doesn't want to trust ours, and for a new version of Rattle.
 
 ## CI
 
-`.github/workflows/ci.yml` runs on each push to `main` and on each pull request. One job builds, tests, drives a real window under Xvfb, and makes an app as the guide says. The other proves everything. Once a week and when it is started by hand, that one also checks the proofs of Rattle's own library. While the repository is private, its variable `CI_RUNS_ON` keeps them on our own runners. Those only serve private repositories, so delete the variable when the repository becomes public.
+`.github/workflows/ci.yml` runs on each push to `main` and on each pull request. One job builds, tests, drives a real window under Xvfb, and makes an app as the guide says. The other proves everything. Once a week and when it is started by hand, that one also checks the proofs of Rattle's own library. Both use GitHub's own runners, which cost nothing for a public repository.
 
 ## Releases
 

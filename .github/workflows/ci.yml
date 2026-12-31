@@ -15,12 +15,10 @@ concurrency:
   group: ci-${{ github.event_name }}-${{ github.ref }}
   cancel-in-progress: true
 
-# While the repository is private, its variable CI_RUNS_ON sends the jobs to our own runners. A public repository has to
-# use GitHub's: delete the variable then. The token is only needed while it is private, too.
 jobs:
   test:
     name: Build and test
-    runs-on: ${{ fromJSON(vars.CI_RUNS_ON || '"ubuntu-26.04"') }}
+    runs-on: ubuntu-26.04
     timeout-minutes: 15
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -35,8 +33,6 @@ jobs:
           python3 -m py_compile $(git ls-files '*.py')
       - name: Get Rattle
         run: tools/get-rattle.sh
-        env:
-          GH_TOKEN: ${{ github.event.repository.private && github.token || '' }}
       - name: Build everything, quickly and with the fastest code
         run: |
           crates=$(git ls-files 'examples/*BUILD.bazel' 'bench/*BUILD.bazel' | xargs dirname)
@@ -57,7 +53,7 @@ jobs:
 
   proofs:
     name: Prove Brille and its examples
-    runs-on: ${{ fromJSON(vars.CI_RUNS_ON || '"ubuntu-26.04"') }}
+    runs-on: ubuntu-26.04
     timeout-minutes: 180
     env:
       # `take` counts the proofs of Rattle's own library as checked, as they were when we packed the toolchain. Once a week,
@@ -71,17 +67,10 @@ jobs:
         run: |
           command -v zstd || { sudo apt-get update -qq && sudo apt-get install -y -qq --no-install-recommends zstd > /dev/null; }
           tools/get-rattle.sh --proofs
-        env:
-          GH_TOKEN: ${{ github.event.repository.private && github.token || '' }}
-      # GitHub's runners have 16 GB of memory and promise 14 of disk, but hold much that nobody here needs. Ours have 5 GB
-      # of memory.
-      - name: Make room in memory and on the disk if there is little
+      # The runners promise 14 GB of disk, but hold much that nobody here needs.
+      - name: Make room on the disk if there is little
         run: |
           [ "$(df --output=avail -BG . | tail -1 | tr -dc 0-9)" -ge 25 ] || sudo rm -rf /usr/local/lib/android /usr/share/dotnet
-          if [ "$(awk '/^MemTotal/ { print $2 }' /proc/meminfo)" -lt 12000000 ]; then
-            sudo fallocate -l 5G "$RUNNER_TEMP/swap" && sudo chmod 600 "$RUNNER_TEMP/swap"
-            sudo mkswap "$RUNNER_TEMP/swap" && sudo swapon "$RUNNER_TEMP/swap"
-          fi
           free -m && df -h .
       - name: Prove
         run: tools/bazel.sh test --define "checked=$CHECKED" --curses=no --show_progress_rate_limit=30 //...

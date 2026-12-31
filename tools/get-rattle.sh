@@ -11,8 +11,7 @@
 #
 # An app that has Brille as a submodule calls brille/tools/get-rattle.sh, and all of it goes into brille/.toolchain.
 #
-# BRILLE_RELEASE is another place to get the files from, such as file:///some/folder. While the repository is private,
-# GH_TOKEN has to be a token that can read it, as in: GH_TOKEN=$(gh auth token) tools/get-rattle.sh
+# BRILLE_RELEASE is another place to get the files from, such as file:///some/folder.
 set -euo pipefail
 # shellcheck source=tools/toolchain.sh
 source "$(dirname "$0")/toolchain.sh"
@@ -23,8 +22,8 @@ toolchain_sum=1e632aa1d49314ba0f48627fc7d91aba692dadb69f237ca28c06f7c9adada969
 checked_sum=18fb429a8c2dc368ee4a9cd3781f41a18719eca9a63273cb914431067ffd0364
 bazelisk=https://github.com/bazelbuild/bazelisk/releases/download/v1.31.0/bazelisk-linux-amd64
 bazelisk_sum=37c6c243a5a0d2cb6a16a74012c108c47ae9eb5c0455251881e66e7f393a4ce1
-repository=pb3975/brille tag=rattle-${commit::8}
-release=${BRILLE_RELEASE:-https://github.com/$repository/releases/download/$tag}
+tag=rattle-${commit::8}
+release=${BRILLE_RELEASE:-https://github.com/pb3975/brille/releases/download/$tag}
 
 proofs=
 case ${1:-} in
@@ -46,28 +45,16 @@ trap 'rm -rf "$work"' EXIT
 
 has() { [ -e "$1" ] && echo "$2  $1" | sha256sum --check --status; }
 
-# download ADDRESS SUM CURL-OPTION...: puts it in $work/file.
+# download ADDRESS SUM: puts it in $work/file.
 download() {
-  curl -fL --retry 3 --progress-bar -o "$work/file" "${@:3}" "$1" || stop "Could not get $1"
+  curl -fL --retry 3 --progress-bar -o "$work/file" "$1" || stop "Could not get $1"
   has "$work/file" "$2" || stop "$1 isn't the file that it should be. Nothing was changed."
 }
 
-# from_release NAME SUM. The files of a private repository have addresses that only GitHub's API tells.
+# from_release NAME SUM
 from_release() {
   echo "Getting $1"
-  if [ -z "${GH_TOKEN:-}" ] || curl -fsIL -o /dev/null "$release/$1"; then
-    download "$release/$1" "$2"
-    return
-  fi
-  local assets address
-  # The token goes through a pipe, so that no other user sees it in the list of processes.
-  token() { echo "header = \"Authorization: Bearer $GH_TOKEN\""; }
-  assets=$(curl -fsSL --retry 3 --config <(token) "https://api.github.com/repos/$repository/releases/tags/$tag") ||
-    stop "GH_TOKEN can't read the release $tag of $repository"
-  address=$(python3 -c 'import json, sys; print(*[a["url"] for a in json.load(sys.stdin)["assets"] if a["name"] == sys.argv[1]])' \
-    "$1" <<< "$assets")
-  [ -n "$address" ] || stop "The release $tag of $repository has no $1"
-  download "$address" "$2" --config <(token; echo 'header = "Accept: application/octet-stream"')
+  download "$release/$1" "$2"
 }
 
 if [ -e "$to/bin/rattle" ]; then
