@@ -86,7 +86,7 @@ pub fn used(lengths: &[u32], gap: i32) -> i32
 
 /// Where each child starts: after the one before it, the gap, and its part of the room if that goes between them.
 ///
-/// No two overlap unless the gap is negative. If the lengths and the gaps fit into the space, then all are inside, and
+/// Unless the gap is negative, no two overlap. And if the lengths and the gaps then fit into the space, all are inside, and
 /// `Between` and `End` have the last one end where the space does. What would start further than `LONGEST` starts there.
 #[total]
 pub fn starts(lengths: &[u32], gap: i32, space: u32, spread: Spread) -> Vec<i32>

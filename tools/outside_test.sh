@@ -44,11 +44,14 @@ mkdir made
 "$home/tools/new.sh" made/counter > message
 for file in BUILD.bazel MODULE.bazel .bazelignore .gitignore src .gitmodules; do diff -r $file made/counter/$file; done
 [ "$(git -C made/counter/brille rev-parse HEAD)" = "$(git -C "$home" rev-parse HEAD)" ] || stop "tools/new.sh takes another version of Brille"
+git -C made/counter diff --quiet --ignore-submodules=dirty || stop "git has another version of Brille than tools/new.sh takes"
 "$home/tools/new.sh" made/other >> message
 (cd made/other && brille/tools/build.sh . && build/dev/other --tree) | grep -F "$shows" || stop "the app that tools/new.sh makes doesn't show: $shows"
-for wrong in made/counter made/brille_kit made/std made/Upper made/with-dash --help; do
+for wrong in made/counter made/brille_kit made/std made/Upper made/with-dash made/ends_ made/match made/rattle --help; do
   ! "$home/tools/new.sh" "$wrong" 2>> message || stop "tools/new.sh takes $wrong"
 done
+! GIT_CONFIG_KEY_1=url.file:///nowhere.insteadOf "$home/tools/new.sh" made/late 2>> message || stop "tools/new.sh needs no Brille"
+[ ! -e made/late ] || stop "tools/new.sh leaves a folder behind if it can't get Brille"
 rm -rf made
 
 # No window opens with --tree.

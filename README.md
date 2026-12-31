@@ -147,7 +147,7 @@ build/dev/gallery --script steps.txt                     # click, type, drag, wa
 
 The clock is simulated, so the same script gives the same pixels each time, unless the app reads something that changes, as the [system monitor](examples/monitor/src/main.rt) does without `--scene demo`. `--help` lists every option and step. In a test, [`Runtime`](crates/brille/src/runtime.rt) does the same from code, as in [the kit's tests](crates/kit/src/tests.rt).
 
-`--size`, `--scale`, `--scene`, `--light` and `--dark` work for a window too. Without `--scale`, a window goes by the variable `BRILLE_SCALE`, or else by the desktop's `Xft.dpi`, also when that changes. If neither is set, on Hyprland with `force_zero_scaling`, as on Omarchy, it asks Hyprland for the scale of the monitor with the focus. What the desktop or Hyprland says is rounded to quarters, from 1 to 4. `BRILLE_SCALE` is taken as it is, from 0.5 to 8. The pointer has the desktop's theme and size.
+`--size`, `--scale`, `--scene`, `--light` and `--dark` work for a window too. Without `--scale`, a window goes by the variable `BRILLE_SCALE`, or else by the desktop's `Xft.dpi`, also when that changes. If neither is set, on Hyprland with `force_zero_scaling`, as on Omarchy, it asks Hyprland for the scale of the monitor that the window is on, or, before it opens, of the one with the focus. It asks again after the window has moved. What the desktop or Hyprland says is rounded to quarters, from 1 to 4. `BRILLE_SCALE` is taken as it is, from 0.5 to 8. The pointer has the desktop's theme and size.
 
 ## Problems
 

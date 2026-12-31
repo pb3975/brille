@@ -83,6 +83,8 @@ impl Cx {
     ///
     /// `long_list` in the kit uses this for a list that has elements only for the rows that can be seen.
     pub fn scrolled(&self, key: &str, step: f32) -> usize {
+        // Also for one that isn't a number, which never equals itself.
+        let step = step.max(1.0);
         let id = key_id(key);
         let mut scrolls = self.scrolls.borrow_mut();
         if let Some(known) = scrolls.iter_mut().find(|s| s.id == id && s.step == step) {
@@ -263,15 +265,24 @@ impl<S> Runtime<S> {
     /// Runs the view if the state may have changed. Each event does this first, so that it sees what is shown.
     fn settle(&mut self) -> bool {
         self.tell_blur();
-        if !self.is_stale && !self.has_focus_moved() && !self.has_scrolled() {
+        let has_changed = self.is_stale || self.has_focus_moved();
+        if !has_changed && !self.has_scrolled() {
             return false;
         }
         self.is_stale = false;
         // The state may need its frames again.
         self.ticks = self.on_frame.is_some();
-        // Without a key an element is known by its place, which is another's once something comes or goes above it.
+        // Without a key an element is known by its place, which is another's once something comes or goes above it. If the view
+        // runs only because a list glides, that is so for the rows of the list, but not for what is in a row with a key.
         if let Some(press) = &mut self.press {
-            press.counts_away &= find(&self.core.nodes, press.id).is_some_and(|i| self.core.nodes[i].style.key.is_some());
+            let nodes = &self.core.nodes;
+            press.counts_away &= find(nodes, press.id).is_some_and(|mut i| loop {
+                match nodes[i].parent {
+                    _ if nodes[i].style.key.is_some() => break true,
+                    Some(parent) if !has_changed && !nodes[i].style.scroll => i = parent,
+                    _ => break false,
+                }
+            });
         }
         for _ in 0..MOST_VIEWS {
             let cx = Cx {
@@ -314,7 +325,7 @@ impl<S> Runtime<S> {
     }
 
     fn steps(&self, of: &Scrolled) -> usize {
-        (self.core.scrolled(of.id) / of.step.max(1.0)).max(0.0) as usize
+        (self.core.scrolled(of.id) / of.step).max(0.0) as usize
     }
 
     /// Notes for the next view how far things are scrolled, but only those that the last one asked for.

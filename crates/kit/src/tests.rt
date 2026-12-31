@@ -1029,6 +1029,31 @@ fn the_chosen_row_of_a_long_list_keeps_the_focus() {
 }
 
 #[test]
+fn a_click_in_a_long_list_that_glides_is_no_miss() {
+    /// The row whose button was pressed, and how often the view ran.
+    type Deletes = (Option<usize>, std::cell::Cell<u32>);
+    // The buttons have no key of their own.
+    fn deletes(s: &Deletes, cx: &Cx) -> El<Deletes> {
+        s.1.set(s.1.get() + 1);
+        let row_of = |i: usize| row().child(row().full().label("Delete").on_press(move |s: &mut Deletes| s.0 = Some(i)));
+        col().full().child(long_list(cx, "many", 200, 20.0, None, row_of).grow(1.0))
+    }
+    for (by, before) in [(60.0, 1), (60.0, 3), (120.0, 4), (300.0, 6)] {
+        let mut r = Runtime::new((None, std::cell::Cell::new(0)), deletes, (240.0, 205.0), Env { is_dark: false, scale: 1.0 });
+        r.pointer_move(20.0, 50.0);
+        r.wheel(by);
+        (0..before).for_each(|_| { r.frame(1.0 / 60.0); });
+        let pressed = (0..200).find(|i| r.rect(&format!("many/{i}")).is_some_and(|at| at.y <= 50.0 && at.bottom() > 50.0));
+        r.pointer_down(20.0, 50.0);
+        let views = r.state.1.get();
+        (0..5).for_each(|_| { r.frame(1.0 / 60.0); });
+        assert!(r.state.1.get() > views || by < 100.0);
+        r.pointer_up(20.0, 50.0);
+        assert_eq!(r.state.0, pressed, "{by} {before}");
+    }
+}
+
+#[test]
 fn a_long_list_ends_where_a_layout_does() {
     let mut r = start_many(60_000);
     r.pointer_move(20.0, 50.0);

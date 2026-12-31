@@ -30,7 +30,8 @@ struct Kept {
     scroll: Track,
     scroll_rest: f32,
     /// How far it can be.
-    most_scroll: f32,
+    /// Whether it is scrolled to its end, and stays there if more comes.
+    is_at_end: bool,
     /// How far a field's text is moved left, to show the caret.
     field_shift: f32,
 }
@@ -304,10 +305,9 @@ impl Core {
             } else {
                 kept.fill = Shade::at(fill);
             }
-            let was_at_end = kept.scroll.target >= kept.most_scroll - 1.0;
-            let wanted = if style.follows && was_at_end { most } else { kept.scroll.target };
+            let wanted = if style.follows && kept.is_at_end { most } else { kept.scroll.target };
             kept.scroll.target = wanted.max(0.0).min(most);
-            kept.most_scroll = most;
+            kept.is_at_end = kept.scroll.target >= most;
             return;
         }
 
@@ -323,7 +323,7 @@ impl Core {
             color: Shade::at(color),
             scroll: Track::at(if style.follows { most } else { 0.0 }),
             scroll_rest: 0.0,
-            most_scroll: most,
+            is_at_end: style.follows || most == 0.0,
             field_shift: shift,
         };
         if let Some(entrance) = style.entrance {
@@ -538,6 +538,8 @@ impl Core {
             kept.scroll.value = (target - (kept.scroll.target - kept.scroll.value)).max(0.0).min(most);
         }
         kept.scroll.target = target;
+        // Whoever goes down to within a point of the end means the end. The other way, the least step of a finger leaves it.
+        kept.is_at_end = target >= if by > 0.0 { most - 1.0 } else { most };
         true
     }
 

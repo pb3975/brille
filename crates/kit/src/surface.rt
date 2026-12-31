@@ -115,7 +115,9 @@ pub fn list<S>(cx: &Cx, rows: Vec<El<S>>) -> El<S> {
 /// list goes to any row with `s.chosen = i; tx.focus(&format!("KEY/{i}"))`, and the focus stays there. Tab only knows the
 /// rows that are there. In the same way, a row with `motion` glides to a new place only if it was there before.
 ///
-/// Nothing in a layout is longer than `brille::LONGEST`, a million points. So rows after that are left out: with 30
+/// A click on a row counts while the list glides, but not once the row has gone a whole view away with the button down.
+///
+/// No element can ask for more than `brille::LONGEST`, a million points. So rows after that are left out: with 30
 /// points each, those after the first 33,333. An app that can have more has to say so, or show them in parts.
 pub fn long_list<S, F: FnMut(usize) -> El<S>>(cx: &Cx, key: &str, count: usize, height: f32, chosen: Option<usize>, mut row: F) -> El<S> {
     let height = height.max(1.0);

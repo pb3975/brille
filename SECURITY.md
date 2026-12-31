@@ -4,7 +4,7 @@ Please don't open a public issue for a hole. Use "Report a vulnerability" under 
 
 These come from outside, and can be made to do harm:
 
-- **The library** reads what the X server sends, the clipboard of other apps, the desktop's settings and its cursor theme, what Hyprland says about its monitors, and the PNG files and fonts that an app gives it.
+- **The library** reads what the X server sends, the clipboard of other apps, the desktop's settings and its cursor theme, what Hyprland says about its monitors and windows, and the PNG files and fonts that an app gives it.
 - **The six apps** read documents, sheets, pictures and molecules. They are in [their own repository](https://github.com/pb3975/brille-apps), so please report a hole in one of them there. If you can't tell which it is, either place is fine.
 
 A way for one of these to run code, to read or change a file that nobody chose, or to get an app's data out is what matters most. A picture or a paste that makes an app panic, hang or take all memory is a bug too. Open a normal issue for that.

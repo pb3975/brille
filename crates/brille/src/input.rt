@@ -160,7 +160,7 @@ pub struct Pointer {
 }
 
 /// A turn of the wheel, or what two fingers scroll on a touchpad, in points, where more shows what is further right or
-/// down. One notch of a wheel is 60, and fingers make small parts of that.
+/// down. One notch of a wheel is 60, and fingers make small parts of that, often in both directions at once.
 #[derive(Clone, Copy, PartialEq, Debug)]
 pub struct Wheel {
     pub dx: f32,

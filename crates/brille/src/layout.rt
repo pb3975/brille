@@ -2,8 +2,8 @@
 //!
 //! It is a subset of CSS's flexible boxes. A box puts its children in a row or a column. Room that is left goes to
 //! those that `grow`, and room that is missing comes from those that `shrink`. Nothing shrinks unless it
-//! asks to. `brille_kernel::row` does both and says where each child starts, and what it says is proved: no child is on
-//! top of another, all are inside if there is room, and no room is lost to rounding.
+//! asks to. `brille_kernel::row` does both and says where each child starts, and what it says is proved. Unless a gap is
+//! negative, no child is on top of another, all are inside if there is room, and no room is lost to rounding.
 //!
 //! One function both measures a box and places what is in it, so the two can't disagree.
 

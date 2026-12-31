@@ -13,18 +13,27 @@ home=$PWD
 [ $# = 1 ] && [[ $1 != -* ]] || stop "usage: tools/new.sh FOLDER"
 cd "$here"
 name=$(basename -- "$1")
-[[ $name =~ ^[a-z][a-z0-9_]*$ ]] || stop "The app is named like its folder, and a crate's name has only small letters, digits and _: $name"
-! grep -qx "$name" <(cd "$home" && sed -nE 's/^ *name = "([^"]*)",$/\1/p' crates/*/BUILD.bazel; printf '%s\n' "${library[@]}" harness test) ||
+[[ $name =~ ^[a-z]([a-z0-9_]*[a-z0-9])?$ ]] ||
+  stop "The app is named like its folder, and a crate's name has only small letters, digits and _, which isn't the last: $name"
+keywords="abstract as async await become box break const continue crate do dyn else enum extern false final fn for gen if impl in
+  let loop macro match mod move mut override priv pub ref return self static struct super trait true try type typeof unsafe
+  unsized use virtual where while yield"
+! grep -qwF -- "$name" <<< "$keywords" || stop "$name is a word of Rust, so take another one."
+! grep -qx "$name" <(cd "$home" && sed -nE 's/^ *name = "([^"]*)",$/\1/p' crates/*/BUILD.bazel; printf '%s\n' "${library[@]}" rattle brille harness test) ||
   stop "$name is the name of a crate that the app needs, so take another one."
 [ ! -e "$1" ] || stop "$1 is there already."
 
 mkdir -p -- "$1"
 cd -- "$1"
+folder=$PWD
+# Without this, a download that fails would leave a folder that is in the way the next time.
+trap 'cd "$here" && rm -rf -- "$folder"' EXIT
 git init -q
 git submodule --quiet add https://github.com/pb3975/brille.git
 # The version that this clone has, unless it is one that nobody else can get.
 git -C brille checkout -q "$(git -C "$home" rev-parse HEAD)" 2> /dev/null ||
   echo "This clone of Brille is at a commit that isn't on GitHub, so the app has the newest one from there."
+git add brille
 if [ -e "$toolchain/bin/rattle" ]; then ln -s "$(realpath "$toolchain")" brille/.toolchain; fi
 
 cp -r brille/examples/counter/src .
@@ -47,6 +56,7 @@ END
 printf '%s\n' brille build > .bazelignore
 printf '%s\n' build/ 'bazel-*' > .gitignore
 
+trap - EXIT
 echo "The app is in $1. Now, in that folder:"
 step() { printf '  %-52s %s\n' "$1" "$2"; }
 [ -e brille/.toolchain ] || step "brille/tools/get-rattle.sh" "gets the compiler"

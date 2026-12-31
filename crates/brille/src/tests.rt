@@ -713,6 +713,18 @@ fn a_view_runs_again_when_what_it_asked_for_is_scrolled() {
 }
 
 #[test]
+fn a_step_that_is_no_number_counts_as_a_point() {
+    let mut r = show(0, |count: &u32, cx: &Cx| {
+        cx.scrolled("list", f32::NAN);
+        long(count, cx)
+    });
+    r.pointer_move(10.0, 10.0);
+    r.wheel(60.0);
+    r.finish_motion();
+    assert!(!r.frame(1.0 / 60.0).is_moving);
+}
+
+#[test]
 fn a_finger_scrolls_at_once() {
     let mut r = show(0, long);
     r.pointer_move(10.0, 10.0);
@@ -920,6 +932,25 @@ fn a_button_is_pressed_though_the_press_itself_changes_its_text() {
 
 fn log(count: &u32, _: &Cx) -> El<u32> {
     col().full().child(col().key("list").h(50.0).scroll_to_end().children((0..*count).map(|i| el().key(&format!("{i}")).h(20.0))))
+}
+
+#[test]
+fn a_slow_finger_leaves_the_end_of_a_log_that_keeps_changing() {
+    let mut r = show(10, log);
+    r.pointer_move(10.0, 10.0);
+    let slide = |r: &mut Runtime<u32>, by: f32| {
+        r.slide_by(0.0, by);
+        r.touch();
+        r.frame(1.0 / 60.0);
+    };
+    (0..40).for_each(|_| slide(&mut r, -0.5));
+    assert_eq!(rect(&mut r, "9").1, 50.0);
+    // Back to nearly the end, which is where it then stays.
+    (0..39).for_each(|_| slide(&mut r, 0.5));
+    r.state = 11;
+    r.touch();
+    r.finish_motion();
+    assert_eq!(rect(&mut r, "10").1, 30.0);
 }
 
 #[test]

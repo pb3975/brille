@@ -41,14 +41,16 @@ pub struct Present {
 }
 
 impl Present {
-    /// Gives nothing if the display lacks it.
+    /// Gives nothing if the display lacks it, or refuses to say which version it has.
     pub fn open(connection: &mut Connection, window: u32) -> Result<Option<Present>, String> {
         let (Some((opcode, _)), Some((fixes, _))) = (connection.extension("Present")?, connection.extension("XFIXES")?) else {
             return Ok(None);
         };
         // Both want to hear the version first, and regions came with the second one of XFIXES.
-        connection.ask(Request::new(opcode, 0).long(1).long(0))?;
-        if connection.ask(Request::new(fixes, 0).long(2).long(0))?.long(8) < 2 {
+        if connection.ask(Request::new(opcode, 0).long(1).long(0)).is_err() {
+            return Ok(None);
+        }
+        if !connection.ask(Request::new(fixes, 0).long(2).long(0)).is_ok_and(|version| version.long(8) >= 2) {
             return Ok(None);
         }
         let (events, region) = (connection.new_id(), connection.new_id());
@@ -146,6 +148,29 @@ pub mod tests {
             frame.finish()[40]
         };
         assert_eq!([options(1, false), options(40, false), options(1, true)].map(u32::from), [COPY, COPY | ASYNC, COPY | ASYNC]);
+    }
+
+    #[test]
+    fn a_display_that_refuses_a_version_does_without() {
+        let reply = |sequence: u16, more: [u8; 3]| {
+            let mut bytes = vec![0; 32];
+            (bytes[0], bytes[2]) = (1, sequence as u8);
+            bytes[8..11].copy_from_slice(&more);
+            bytes
+        };
+        let refusal = |sequence: u16| {
+            let mut bytes = vec![0; 32];
+            (bytes[1], bytes[2]) = (1, sequence as u8);
+            bytes
+        };
+        let known = [reply(1, [1, 146, 0]), reply(2, [1, 138, 0])].concat();
+        for bad in [refusal(3), [reply(3, [1, 0, 0]), refusal(4)].concat(), [reply(3, [1, 0, 0]), reply(4, [1, 0, 0])].concat()] {
+            let (mut connection, _other) = Connection::with_answers(&[known.clone(), bad].concat());
+            assert!(Present::open(&mut connection, 7).unwrap().is_none());
+        }
+        let good = [known, reply(3, [1, 0, 0]), reply(4, [2, 0, 0])].concat();
+        let (mut connection, _other) = Connection::with_answers(&good);
+        assert!(Present::open(&mut connection, 7).unwrap().is_some());
     }
 
     #[test]
