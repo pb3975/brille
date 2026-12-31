@@ -332,12 +332,11 @@ impl<S> El<S> {
         self
     }
 
-    /// Lets the content be taller than the box, and scroll. It hides what is outside. The children go from top to
-    /// bottom, even in a `row`.
+    /// Lets the content be longer than the box, and scroll: up and down in a `col`, and left and right in a `row`. It
+    /// hides what is outside. For both ways, put a `row` that scrolls in a `col` that does.
     pub fn scroll(mut self) -> Self {
         self.style.scroll = true;
         self.style.clip = true;
-        self.style.axis = Axis::Column;
         self
     }
 

@@ -2,7 +2,7 @@
 //! of it depends on the app's type.
 
 use super::el::{El, Handlers};
-use super::style::{Align, Kind, Position, Style};
+use super::style::{Align, Axis, Kind, Position, Style};
 use super::tok::type_;
 use brille_paint::Font;
 use brille_paint::text::Line;
@@ -69,8 +69,8 @@ pub struct Node {
     pub has_menu: bool,
 
     pub frame: Frame,
-    /// Of all that is in a box that scrolls.
-    pub content_height: Unit,
+    /// How long all that is in a box is along its axis, for one that scrolls.
+    pub content_length: Unit,
     pub lines: Rc<Vec<Line>>,
     pub measured: Vec<Measured>,
 }
@@ -81,6 +81,17 @@ impl Node {
             Kind::Text(text) => text,
             _ => "",
         }
+    }
+
+    /// Whether its children go from left to right, and it scrolls that way.
+    pub fn is_row(&self) -> bool {
+        self.style.axis == Axis::Row
+    }
+
+    /// How far its content can scroll, in points. It is 0 if all of that fits.
+    pub fn most_scroll(&self) -> f32 {
+        let room = if self.is_row() { self.frame.w } else { self.frame.h };
+        (points(self.content_length) - points(room)).max(0.0)
     }
 
     pub fn is_field(&self) -> bool {
@@ -178,7 +189,7 @@ fn add<S>(
         takes_wheel: on.wheel.is_some() && !is_off,
         has_menu: on.menu.is_some() && !is_off,
         frame: Frame::default(),
-        content_height: 0,
+        content_length: 0,
         lines: none.clone(),
         measured: Vec::new(),
     });

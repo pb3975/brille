@@ -29,7 +29,7 @@ Screen readers get nothing. Elements have roles and labels, but only `--tree` sh
 ## Layout and drawing
 
 - A row or a column ends after about 8.4 million points, and nothing in it is longer. What would come after that is all in one place, at the end.
-- Rows don't wrap onto a next line. Scrolling goes up and down only, and menus have no menus in them.
+- Rows don't wrap onto a next line, and menus have no menus in them. The bar of what scrolls only shows where it is, and can't be dragged.
 - The whole view is built and laid out for each change, so a list of thousands of rows should only have elements for those that show.
 - Elements can't animate out, only in. If rounded clips are inside of each other, only the innermost one rounds its corners.
 - Pictures are PNG only, with 8 bits for each color, and are written without transparency. On a canvas, text can't be turned.

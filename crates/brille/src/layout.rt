@@ -178,9 +178,10 @@ impl<'a> Layout<'a> {
         let gap = units(style.gap);
         let inner_w = w.map(|w| length(w - left - right));
         let inner_h = h.map(|h| length(h - top - bottom));
-        let inner_room = inner_w.or(room.map(|room| length(room - left - right)));
         // What scrolls has as much room as it wants.
-        let main = if is_row { inner_w } else if scrolls { None } else { inner_h };
+        let inner_room =
+            if is_row && scrolls { None } else { inner_w.or(room.map(|room| length(room - left - right))) };
+        let main = if scrolls { None } else if is_row { inner_w } else { inner_h };
         let cross = if is_row { inner_h } else { inner_w };
 
         let children: Vec<usize> =
@@ -247,7 +248,7 @@ impl<'a> Layout<'a> {
             return size;
         }
 
-        self.nodes[i].content_height = if is_row { widest } else { long } + top + bottom;
+        self.nodes[i].content_length = long + if is_row { left + right } else { top + bottom };
         let cross = cross.unwrap_or(widest);
         let starts = starts(&lengths, gap, length(main.unwrap_or(long)) as u32, spread(justify));
         for n in 0..count {

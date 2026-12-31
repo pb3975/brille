@@ -820,11 +820,12 @@ impl<S> Runtime<S> {
     }
 
     /// Turns the wheel over what the pointer is on. It goes to the nearest element that uses it: by its `on_wheel`,
-    /// or because it scrolls and isn't at its end.
-    pub fn wheel_by(&mut self, dx: f32, dy: f32) {
+    /// or because it scrolls that way and isn't at its end. A turn both ways can be for two of them.
+    pub fn wheel_by(&mut self, mut dx: f32, mut dy: f32) {
         self.settle();
         let (x, y) = self.core.pointer.unwrap_or((0.0, 0.0));
         let mut at = self.core.hot;
+        let mut has_scrolled = false;
         while let Some(i) = at {
             if let (Some(run), Some(shown), true) = (self.handlers[i].wheel.clone(), self.core.shown[i], self.core.nodes[i].takes_wheel) {
                 let wheel = Wheel { dx, dy, x: x - shown.rect.x, y: y - shown.rect.y, mods: self.mods };
@@ -833,14 +834,19 @@ impl<S> Runtime<S> {
                     break;
                 }
             }
-            if self.core.nodes[i].style.scroll && dy != 0.0 && self.core.scroll_by(i, dy) {
-                break;
+            let along = if self.core.nodes[i].is_row() { &mut dx } else { &mut dy };
+            if self.core.nodes[i].style.scroll && *along != 0.0 && self.core.scroll_by(i, *along) {
+                *along = 0.0;
+                has_scrolled = true;
+                if dx == 0.0 && dy == 0.0 {
+                    break;
+                }
             }
             // A dialog or a list is in front of the page, though it is a part of it here.
             let node = &self.core.nodes[i];
             at = if node.style.modal || node.is_floating() { None } else { node.parent };
         }
-        if at.is_some() {
+        if has_scrolled || at.is_some() {
             self.note_scrolled();
         }
         self.settle();
@@ -1262,13 +1268,14 @@ impl<S> Runtime<S> {
                     self.activate(i);
                 }
             }
-            Key::PageDown | Key::PageUp | Key::Down | Key::Up => {
+            Key::PageDown | Key::PageUp | Key::Down | Key::Up | Key::Left | Key::Right => {
+                let is_across = press.key == Key::Left || press.key == Key::Right;
                 let page = if press.key == Key::PageDown || press.key == Key::PageUp { 0.9 } else { 0.0 };
-                let is_back = press.key == Key::PageUp || press.key == Key::Up;
+                let is_back = matches!(press.key, Key::PageUp | Key::Up | Key::Left);
                 let from = self.core.focused().or(self.core.hot);
                 // Not what is behind a dialog, and not what fits, as most dialogs do.
                 let ground = self.core.ground();
-                let scrolls = |n: &Node| n.style.scroll && n.content_height > n.frame.h;
+                let scrolls = |n: &Node| n.style.scroll && n.is_row() == is_across && n.most_scroll() > 0.0;
                 let target = self
                     .core
                     .above(from, scrolls)

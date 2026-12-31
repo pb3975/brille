@@ -254,7 +254,7 @@ impl Core {
         let style = &node.style;
         let stamp = self.stamp;
         let shift = self.field_shift(i);
-        let most = (points(node.content_height) - h).max(0.0);
+        let most = node.most_scroll();
 
         if let Some(kept) = self.kept.get_mut(&node.id) {
             // With two nodes of one key, the first has it.
@@ -509,13 +509,14 @@ impl Core {
         }
     }
 
-    pub fn scroll_by(&mut self, i: usize, dy: f32) -> bool {
+    /// Scrolls a node along its own axis. It gives whether there was anywhere to go.
+    pub fn scroll_by(&mut self, i: usize, by: f32) -> bool {
         let node = &self.nodes[i];
-        let most = (points(node.content_height) - points(node.frame.h)).max(0.0);
+        let most = node.most_scroll();
         let Some(kept) = self.kept.get_mut(&node.id) else {
             return false;
         };
-        let target = (kept.scroll.target + dy).max(0.0).min(most);
+        let target = (kept.scroll.target + by).max(0.0).min(most);
         if target == kept.scroll.target {
             return false;
         }
@@ -529,7 +530,7 @@ impl Core {
             return;
         };
         // Where it will be once all that scrolls has arrived.
-        let (mut top, mut bottom) = (shown.rect.y, shown.rect.bottom());
+        let mut rect = shown.rect;
         let mut at = i;
         // What floats is shown wherever the page is, so the page needn't scroll for it.
         while !self.nodes[at].is_floating() {
@@ -537,17 +538,20 @@ impl Core {
                 return;
             };
             if let (Some(view), true) = (self.shown[outer], self.nodes[outer].style.scroll) {
+                let is_row = self.nodes[outer].is_row();
                 let left = self.left_to_scroll(outer);
-                let above = view.rect.y + 8.0 - (top - left);
-                let below = (bottom - left) - view.rect.bottom() + 8.0;
-                if above > 0.0 {
-                    self.scroll_by(outer, -above);
-                } else if below > 0.0 {
-                    self.scroll_by(outer, below);
+                let (before, after) = if is_row {
+                    (view.rect.x + 8.0 - (rect.x - left), (rect.right() - left) - view.rect.right() + 8.0)
+                } else {
+                    (view.rect.y + 8.0 - (rect.y - left), (rect.bottom() - left) - view.rect.bottom() + 8.0)
+                };
+                if before > 0.0 {
+                    self.scroll_by(outer, -before);
+                } else if after > 0.0 {
+                    self.scroll_by(outer, after);
                 }
                 let left = self.left_to_scroll(outer);
-                top -= left;
-                bottom -= left;
+                rect = if is_row { rect.offset(-left, 0.0) } else { rect.offset(0.0, -left) };
             }
             at = outer;
         }
@@ -781,7 +785,8 @@ impl Core {
             }
         }
 
-        let mut inside = Around { x: rect.x, y: rect.y - kept.scroll.value, opacity, color, is_moving, is_fading, ..around };
+        let (x, y) = if node.is_row() { (rect.x - kept.scroll.value, rect.y) } else { (rect.x, rect.y - kept.scroll.value) };
+        let mut inside = Around { x, y, opacity, color, is_moving, is_fading, ..around };
         if style.clip {
             inside.clip = intersect(around.clip, rect);
             if radius > 0.5 {
@@ -881,14 +886,19 @@ impl Core {
 
     /// The bar that says where a box is scrolled to.
     fn show_thumb(&self, node: &Node, scroll: f32, rect: Rect, opacity: f32, clip: Clip, out: &mut Output) {
-        let content = points(node.content_height);
-        if content <= rect.h + 0.5 {
+        let content = points(node.content_length);
+        let shown = if node.is_row() { rect.w } else { rect.h };
+        if content <= shown + 0.5 {
             return;
         }
-        let room = rect.h - 6.0;
-        let length = (room * rect.h / content).max(24.0).min(room);
-        let along = (scroll / (content - rect.h)).max(0.0).min(1.0);
-        let thumb = Rect::new(rect.right() - 7.0, rect.y + 3.0 + (room - length) * along, 4.0, length);
+        let room = shown - 6.0;
+        let length = (room * shown / content).max(24.0).min(room);
+        let start = 3.0 + (room - length) * (scroll / (content - shown)).max(0.0).min(1.0);
+        let thumb = if node.is_row() {
+            Rect::new(rect.x + start, rect.bottom() - 7.0, length, 4.0)
+        } else {
+            Rect::new(rect.right() - 7.0, rect.y + start, 4.0, length)
+        };
         let fill = Fill::Solid(self.theme.faint.fade(0.55 * opacity));
         out.scene.push(Item::Box { rect: enlarge(thumb, self.scale), radius: 2.0 * self.scale, fill }, clip);
     }
