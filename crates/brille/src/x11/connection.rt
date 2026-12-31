@@ -588,6 +588,15 @@ impl Connection {
 
 #[cfg(test)]
 impl Connection {
+    /// One where these answers have come already, and the other end of it, which has to stay there.
+    pub fn with_answers(answers: &[u8]) -> (Connection, UnixStream) {
+        let (own, other) = UnixStream::pair().unwrap();
+        let mut connection = Connection::to_nobody(128);
+        connection.stream = Stream::Local(own);
+        connection.incoming.extend_from_slice(answers);
+        (connection, other)
+    }
+
     /// One to nobody, for requests of up to this many bytes.
     pub fn to_nobody(longest: usize) -> Connection {
         Connection::to_somebody(longest).0

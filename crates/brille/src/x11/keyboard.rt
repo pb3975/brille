@@ -1,14 +1,41 @@
 //! Which key or character a key's number means.
 
 use super::super::input::{Key, KeyPress, Mods};
+use super::connection::numbers;
 
-/// The display's table: for each key, what it means alone, with Shift, and in other groups.
+/// The display's table: what each key means, in each layout and with each of the keys that are held.
 pub struct Keyboard {
-    pub first: u8,
-    pub per_key: usize,
-    pub symbols: Vec<u32>,
+    /// The number of the first key.
+    first: u8,
+    keys: Vec<Symbols>,
+    types: Vec<Type>,
     /// The accent that waits for its letter.
-    pub accent: Option<u32>,
+    accent: Option<u32>,
+}
+
+/// What one key can mean.
+struct Symbols {
+    /// For each of its groups, which are the layouts, the number of the type that chooses between the group's symbols.
+    types: Vec<usize>,
+    /// How many symbols each group has.
+    width: usize,
+    symbols: Vec<u32>,
+    /// What happens in a layout that the key has no group for, in the bits that XKEYBOARD has for that.
+    others: u8,
+}
+
+/// Which symbol of a group is meant, given what is held.
+struct Type {
+    /// What matters of an event's state. Without a level for what is held, it is the first one.
+    mask: u16,
+    levels: Vec<Level>,
+}
+
+struct Level {
+    held: u16,
+    level: usize,
+    /// What of that still acts on the symbol, as Caps Lock can.
+    kept: u16,
 }
 
 const SHIFT: u16 = 1;
@@ -18,20 +45,135 @@ const ALT: u16 = 8;
 const NUM_LOCK: u16 = 16;
 /// The key with a logo on it, whose shortcuts are those of the desktop.
 const SUPER: u16 = 64;
-/// The key to the right of the space bar, on most layouts but the American.
+/// The key to the right of the space bar, on most layouts but the American. Only the older table needs its bit, since
+/// types have their own.
 const ALT_GR: u16 = 128;
+
+// What `others` says: the last group, or the one that the two bits below name. Otherwise they start over.
+const CLAMP: u8 = 0x40;
+const REDIRECT: u8 = 0x80;
 
 /// The rows of an American keyboard, from the lowest one up: the number of the first key, which is the same on all PCs, and
 /// the letters.
 const AMERICAN: [(u8, &str); 3] = [(52, "zxcvbnm"), (38, "asdfghjkl"), (24, "qwertyuiop")];
 
 impl Keyboard {
-    fn symbol(&self, code: u8, column: usize) -> u32 {
-        if code < self.first || column >= self.per_key {
-            return 0;
+    /// Reads the answer of XKEYBOARD about types and symbols. `None` if it isn't one, or is cut off.
+    pub fn from_extension(answer: &[u8]) -> Option<Keyboard> {
+        /// The two parts that have to be there.
+        const PARTS: u8 = 3;
+        let mut rest = answer;
+        let head = take(&mut rest, 40)?;
+        // The keys count the types from the first one, so that has to be there too.
+        if head[12] & PARTS != PARTS || head[14] != 0 {
+            return None;
         }
-        let at = (code - self.first) as usize * self.per_key + column;
-        self.symbols.get(at).copied().unwrap_or(0)
+
+        let mut types = Vec::new();
+        for _ in 0..head[15] {
+            let about = take(&mut rest, 8)?;
+            let count = about[5] as usize;
+            let entries = take(&mut rest, count * 8)?;
+            let kept = if about[6] != 0 { take(&mut rest, count * 4)? } else { &[] };
+            let mut levels = Vec::new();
+            for (at, entry) in entries.chunks_exact(8).enumerate() {
+                // One that isn't active needs a modifier that no key has.
+                if entry[0] != 0 {
+                    levels.push(Level { held: entry[1] as u16, level: entry[2] as usize, kept: kept.get(at * 4).copied().unwrap_or(0) as u16 });
+                }
+            }
+            types.push(Type { mask: about[0] as u16, levels });
+        }
+
+        let mut keys = Vec::new();
+        for _ in 0..head[20] {
+            let about = take(&mut rest, 8)?;
+            let (groups, width) = ((about[4] & 15) as usize, about[5] as usize);
+            let count = u16::from_le_bytes([about[6], about[7]]) as usize;
+            let own: Vec<usize> = about.get(..4)?.get(..groups)?.iter().map(|number| *number as usize).collect();
+            if count != groups * width || own.iter().any(|number| *number >= types.len()) {
+                return None;
+            }
+            keys.push(Symbols { types: own, width, symbols: numbers(take(&mut rest, count * 4)?), others: about[4] });
+        }
+        Some(Keyboard { first: head[17], keys, types, accent: None })
+    }
+
+    /// Reads the older table, which each display has: so many symbols for each key, two of them for each layout and then
+    /// those with AltGr. It has no room for a third layout, and doesn't say where the second one's with AltGr are.
+    pub fn from_core(first: u8, per_key: usize, symbols: &[u32]) -> Keyboard {
+        // The keypad's keys are digits if either Num Lock or Shift is on. There is a type for each case of a key that is
+        // of the keypad without AltGr, with it, both or neither.
+        let mut types = Vec::new();
+        for is_keypad in [[false, false], [true, false], [false, true], [true, true]] {
+            let mut levels = Vec::new();
+            for held in 0..8 {
+                let (shift, num_lock, third) = (held & 1, held >> 1 & 1, held >> 2);
+                let level = third * 2 + if is_keypad[third] { shift ^ num_lock } else { shift };
+                levels.push(Level { held: shift as u16 * SHIFT | num_lock as u16 * NUM_LOCK | third as u16 * ALT_GR, level, kept: 0 });
+            }
+            types.push(Type { mask: SHIFT | NUM_LOCK | ALT_GR, levels });
+        }
+
+        let mut keys = Vec::new();
+        for own in symbols.chunks(per_key.max(1)).take(256) {
+            let symbol = |column: usize| own.get(column).copied().unwrap_or(0);
+            // What is missing is as without Shift, or else as in the first layout without AltGr.
+            let pair = |column: usize| {
+                let (plain, shifted) = (symbol(column), symbol(column + 1));
+                (plain, if shifted != 0 { shifted } else { plain })
+            };
+            let start = pair(0);
+            // The third level of the second layout comes after that of the first, if both have one. The table doesn't say
+            // so, but with two layouts the key then has eight symbols. With more, the last two can be those of the third.
+            let third = if per_key <= 10 && symbol(6) != 0 && symbol(8) == 0 { 6 } else { 4 };
+            let mut key = Symbols { types: Vec::new(), width: 4, symbols: Vec::new(), others: REDIRECT };
+            let layouts = if pair(2) == (0, 0) { 1 } else { 2 };
+            for columns in [[0, 4], [2, third]].iter().take(layouts) {
+                let mut number = 0;
+                for (at, column) in columns.iter().enumerate() {
+                    let (plain, shifted) = pair(*column);
+                    let (plain, shifted) = (if plain != 0 { plain } else { start.0 }, if shifted != 0 { shifted } else { start.1 });
+                    number |= ((0xff80..=0xffb9).contains(&shifted) as usize) << at;
+                    key.symbols.extend_from_slice(&[plain, shifted]);
+                }
+                key.types.push(number);
+            }
+            keys.push(key);
+        }
+        Keyboard { first, keys, types, accent: None }
+    }
+
+    fn key(&self, code: u8) -> Option<&Symbols> {
+        self.keys.get(code.checked_sub(self.first)? as usize)
+    }
+
+    /// What a key means in one of its groups, given what is held, and what of that still acts on it.
+    fn symbol(&self, code: u8, group: usize, state: u16) -> Option<(u32, u16)> {
+        let key = self.key(code)?;
+        let kind = self.types.get(*key.types.get(group)?)?;
+        let held = state & kind.mask;
+        let (level, kept) = kind.levels.iter().find(|level| level.held == held).map_or((0, 0), |level| (level.level, level.kept));
+        if level >= key.width {
+            return None;
+        }
+        Some((*key.symbols.get(group * key.width + level)?, state & (!kind.mask | kept)))
+    }
+
+    /// The group of a key in a layout. A key such as Enter has only one for all of them.
+    fn group(&self, code: u8, layout: usize) -> usize {
+        let Some(key) = self.key(code) else {
+            return layout;
+        };
+        let count = key.types.len();
+        if layout < count || count == 0 {
+            return layout;
+        }
+        match key.others & (CLAMP | REDIRECT) {
+            CLAMP => count - 1,
+            REDIRECT => Some((key.others >> 4 & 3) as usize).filter(|group| *group < count).unwrap_or(0),
+            _ => layout % count,
+        }
     }
 
     /// Shift, Control and Alt, from the state that comes with each event.
@@ -44,7 +186,7 @@ impl Keyboard {
         if state & SUPER != 0 {
             return None;
         }
-        let symbol = self.meant(code, state);
+        let (symbol, _) = self.meant(code, state);
         if ACCENTS.iter().any(|a| a.0 == symbol) && state & (CONTROL | ALT) == 0 {
             let is_twice = self.accent == Some(symbol);
             self.accent = if is_twice { None } else { Some(symbol) };
@@ -67,44 +209,32 @@ impl Keyboard {
         Some(press)
     }
 
-    /// The number of what a key stands for, given the state of the others.
-    fn meant(&self, code: u8, state: u16) -> u32 {
-        let has = |bit: u16| state & bit != 0;
-        let shift = has(SHIFT);
-        let group = if state >> 13 & 3 == 1 { 2 } else { 0 };
-        // The third level of the second layout comes after that of the first, if both have one. The table doesn't say
-        // so, but with two layouts the key then has eight symbols. With more, the last two can be those of the third.
-        let has_eight = self.symbol(code, 6) != 0 && self.symbol(code, 8) == 0;
-        let third = if group == 2 && self.per_key <= 10 && has_eight { 6 } else { 4 };
-        let start = if has(ALT_GR) { third } else { group };
-
-        let plain = self.symbol(code, start);
-        let shifted = self.symbol(code, start + 1);
-        // The keypad's keys are digits if either Num Lock or Shift is on.
-        let is_keypad = shifted >= 0xff80 && shifted <= 0xffb9;
-        let uses_shift = if is_keypad { has(NUM_LOCK) != shift } else { shift };
-        let mut symbol = if uses_shift && shifted != 0 { shifted } else { plain };
-        if symbol == 0 {
-            symbol = self.symbol(code, if shift { 1 } else { 0 });
-        }
-
+    /// The number of what a key stands for, given the state of the others, and what of that still acts on it.
+    fn meant(&self, code: u8, state: u16) -> (u32, u16) {
+        let layout = (state >> 13 & 3) as usize;
+        let (symbol, kept) = self.symbol(code, self.group(code, layout), state).unwrap_or((0, 0));
         // Ctrl+C is the same key while a Greek or Cyrillic layout is on. Some of the keys give a sign there, as that of `q`
         // does in Greek.
-        if has(CONTROL) && (!(0x20..0x7f).contains(&symbol) || !self.is_latin(group)) {
-            symbol = self.latin(code).unwrap_or(symbol);
+        if state & CONTROL != 0 && (!(0x20..0x7f).contains(&symbol) || !self.is_latin(layout)) {
+            return (self.latin(code).unwrap_or(symbol), kept);
         }
-        symbol
+        (symbol, kept)
     }
 
-    /// Whether a layout has Latin letters, given its first column.
-    fn is_latin(&self, group: usize) -> bool {
-        (0..=u8::MAX).any(|code| (0x61..0x7b).contains(&self.symbol(code, group)))
+    /// The small Latin letter that a key has in a layout.
+    fn letter(&self, code: u8, layout: usize) -> Option<u32> {
+        self.symbol(code, layout, 0).map(|found| found.0).filter(|symbol| (0x61..0x7b).contains(symbol))
     }
 
-    /// The Latin letter of a key, for shortcuts. If neither layout has such letters, it is that of an American keyboard.
+    /// Whether a layout has Latin letters.
+    fn is_latin(&self, layout: usize) -> bool {
+        (0..=u8::MAX).any(|code| self.letter(code, layout).is_some())
+    }
+
+    /// The Latin letter of a key, for shortcuts. If no layout has such letters, it is that of an American keyboard.
     fn latin(&self, code: u8) -> Option<u32> {
-        if [0, 2].iter().any(|group| self.is_latin(*group)) {
-            return [0, 2].iter().map(|group| self.symbol(code, *group)).find(|symbol| (0x61..0x7b).contains(symbol));
+        if (0..4).any(|layout| self.is_latin(layout)) {
+            return (0..4).find_map(|layout| self.letter(code, layout));
         }
         let (first, letters) = AMERICAN.iter().find(|row| code >= row.0)?;
         letters.as_bytes().get((code - first) as usize).map(|letter| *letter as u32)
@@ -114,12 +244,12 @@ impl Keyboard {
     fn read(&self, code: u8, state: u16) -> Option<KeyPress> {
         let has = |bit: u16| state & bit != 0;
         let shift = has(SHIFT);
-        let symbol = self.meant(code, state);
+        let (symbol, kept) = self.meant(code, state);
         let mut key = to_key(symbol)?;
-        if has(CAPS_LOCK) {
+        if kept & CAPS_LOCK != 0 {
             if let Key::Char(c) = key {
                 // The key's own other letter comes first, since it is İ for `i` on a Turkish keyboard.
-                key = match to_key(self.meant(code, state ^ SHIFT)) {
+                key = match to_key(self.meant(code, state ^ SHIFT).0) {
                     Some(Key::Char(other)) if c.is_lowercase() && other.is_uppercase() || c.is_uppercase() && other.is_lowercase() => Key::Char(other),
                     _ => Key::Char(if shift { lower(c) } else { upper(c) }),
                 };
@@ -128,6 +258,13 @@ impl Keyboard {
         let mods = Mods { shift: shift || symbol == LEFT_TAB, ctrl: has(CONTROL), alt: has(ALT) };
         Some(KeyPress::of(key, mods))
     }
+}
+
+/// Cuts so many bytes off the front, if they are there.
+fn take<'a>(rest: &mut &'a [u8], count: usize) -> Option<&'a [u8]> {
+    let taken = rest.get(..count)?;
+    *rest = &rest[count..];
+    Some(taken)
 }
 
 /// The capital of a letter, or the letter itself if that would be more than one, as of ß.
@@ -255,7 +392,7 @@ mod tests {
         symbols.extend_from_slice(&[0xff96, 0xffb4, 0, 0, 0, 0]);
         symbols.extend_from_slice(&[0x65, 0x45, 0, 0, 0x20ac, 0]);
         symbols.extend_from_slice(&[0xff67, 0, 0, 0, 0, 0]);
-        Keyboard { first: 8, per_key: 6, symbols, accent: None }
+        Keyboard::from_core(8, 6, &symbols)
     }
 
     #[test]
@@ -266,7 +403,7 @@ mod tests {
         assert_eq!(k.read(8, CAPS_LOCK).unwrap().key, Key::Char('A'));
         assert_eq!(k.read(8, CAPS_LOCK | SHIFT).unwrap().key, Key::Char('a'));
         // `i` and `ı` on a Turkish keyboard, `ß` on a German one, and `é` on a French one, which has 2 with Shift.
-        let k = Keyboard { first: 8, per_key: 2, symbols: vec![0x69, 0x2a9, 0x2b9, 0x49, 0xdf, 0x3f, 0xe9, 0x32], accent: None };
+        let k = Keyboard::from_core(8, 2, &[0x69, 0x2a9, 0x2b9, 0x49, 0xdf, 0x3f, 0xe9, 0x32]);
         let types = |state: u16| (8..12).map(|code| k.read(code, state).unwrap().key).collect::<Vec<_>>();
         assert_eq!(types(CAPS_LOCK), [Key::Char('İ'), Key::Char('I'), Key::Char('ß'), Key::Char('É')]);
         assert_eq!(types(CAPS_LOCK | SHIFT), [Key::Char('i'), Key::Char('ı'), Key::Char('?'), Key::Char('2')]);
@@ -308,13 +445,163 @@ mod tests {
         let types = |per_key: usize, symbols: &[u32]| {
             let mut symbols = symbols.to_vec();
             symbols.resize(per_key, 0);
-            Keyboard { first: 8, per_key, symbols, accent: None }.read(8, 1 << 13 | ALT_GR).unwrap().key
+            Keyboard::from_core(8, per_key, &symbols).read(8, 1 << 13 | ALT_GR).unwrap().key
         };
         // The key of `q` in French and German, and in English and German.
         assert_eq!(types(10, &[0x61, 0x41, 0x71, 0x51, 0xe6, 0xc6, 0x40, 0x7d9]), Key::Char('@'));
         assert_eq!(types(10, &[0x71, 0x51, 0x71, 0x51, 0x40, 0x7d9]), Key::Char('@'));
         // That of `a` in English, Polish and Ukrainian.
         assert_eq!(types(15, &[0x61, 0x41, 0x61, 0x41, 0x1b1, 0x1a1, 0x6c6, 0x6e6]), Key::Char('ą'));
+    }
+
+    /// The types that most keys have, each with the modifiers that matter and its levels: what is held, the level, and what
+    /// of that is kept. They are as Xvfb gives them, but for those of keys that type nothing.
+    const ONE: (u8, &[[u8; 3]]) = (0, &[]);
+    const LETTER: (u8, &[[u8; 3]]) = (3, &[[1, 1, 0], [2, 1, 0]]);
+    const KEYPAD: (u8, &[[u8; 3]]) = (0x11, &[[0x10, 1, 0]]);
+    const SIGNS: (u8, &[[u8; 3]]) = (0x81, &[[1, 1, 0], [0x80, 2, 0], [0x81, 3, 0]]);
+    /// Those with AltGr don't follow Caps Lock.
+    const LETTER_AND_SIGNS: (u8, &[[u8; 3]]) = (0x83, &[[1, 1, 0], [2, 1, 0], [0x80, 2, 0], [0x81, 3, 0], [0x82, 2, 2], [0x83, 3, 2]]);
+    /// With the third modifier for the fifth level, as in the layout Neo.
+    const EIGHT: (u8, &[[u8; 3]]) = (0xa1, &[[1, 1, 0], [0x80, 2, 0], [0x81, 3, 0], [0x20, 4, 0], [0x21, 5, 0], [0xa0, 6, 0]]);
+    const TYPES: [(u8, &[[u8; 3]]); 6] = [ONE, LETTER, KEYPAD, SIGNS, LETTER_AND_SIGNS, EIGHT];
+
+    /// What the display answers about keys from 24 on, each with its types, what it says of its groups, and its symbols.
+    fn answer(keys: &[([u8; 4], u8, &[u32])]) -> Vec<u8> {
+        let mut bytes = vec![0; 40];
+        (bytes[0], bytes[12], bytes[15], bytes[17], bytes[20]) = (1, 3, TYPES.len() as u8, 24, keys.len() as u8);
+        for (mask, levels) in TYPES {
+            let keeps = levels.iter().any(|level| level[2] != 0);
+            // The first is for a modifier that no key has, and would be in the way of all the others.
+            bytes.extend_from_slice(&[mask, mask, 0, 0, 8, levels.len() as u8 + 1, keeps as u8, 0, 0, 0, 7, 0, 0, 0, 0, 0]);
+            for level in levels {
+                bytes.extend_from_slice(&[1, level[0], level[1], level[0], 0, 0, 0, 0]);
+            }
+            for level in [[0; 3]].iter().chain(levels).filter(|_| keeps) {
+                bytes.extend_from_slice(&[level[2], level[2], 0, 0]);
+            }
+        }
+        for (types, info, symbols) in keys {
+            let width = symbols.len() / (info & 15).max(1) as usize;
+            bytes.extend_from_slice(types);
+            bytes.extend_from_slice(&[*info, width as u8, symbols.len() as u8, 0]);
+            for symbol in *symbols {
+                bytes.extend_from_slice(&symbol.to_le_bytes());
+            }
+        }
+        bytes
+    }
+
+    /// The keys of `q`, `e`, `/`, Space and the keypad's 4 with the American, the German and the Russian layout, as Xvfb
+    /// gives them.
+    fn three_layouts() -> Vec<u8> {
+        answer(&[
+            ([1, 4, 1, 0], 3, &[0x71, 0x51, 0, 0, 0x71, 0x51, 0x40, 0x7d9, 0x6ca, 0x6ea, 0, 0]),
+            ([1, 4, 1, 0], 3, &[0x65, 0x45, 0, 0, 0x65, 0x45, 0x20ac, 0x20ac, 0x6d5, 0x6f5, 0, 0]),
+            ([3, 3, 3, 0], 3, &[0x2f, 0x3f, 0, 0, 0x2d, 0x5f, 0xaaa, 0xaa9, 0x2e, 0x2c, 0, 0]),
+            ([0, 0, 0, 0], 1, &[0x20]),
+            ([2, 0, 0, 0], 1, &[0xff96, 0xffb4]),
+        ])
+    }
+
+    fn key_of(keyboard: &Keyboard, code: u8, state: u16) -> Option<Key> {
+        keyboard.read(code, state).map(|press| press.key)
+    }
+
+    #[test]
+    fn each_of_three_layouts_has_its_own_letters_and_signs() {
+        let k = Keyboard::from_extension(&three_layouts()).unwrap();
+        let types = |layout: u16, held: u16| (24..29).map(|code| key_of(&k, code, layout << 13 | held)).collect::<Vec<_>>();
+        let chars = |text: &str, last: Key| text.chars().map(|c| Some(Key::Char(c))).chain([Some(last)]).collect::<Vec<_>>();
+        for (layout, plain, shifted) in [(0, "qe/ ", "QE? "), (1, "qe- ", "QE_ "), (2, "йу. ", "ЙУ, ")] {
+            assert_eq!(types(layout, 0), chars(plain, Key::Left));
+            assert_eq!(types(layout, SHIFT), chars(shifted, Key::Left));
+            assert_eq!(types(layout, NUM_LOCK), chars(plain, Key::Char('4')));
+        }
+        assert_eq!(types(1, ALT_GR), chars("@€– ", Key::Left));
+        // No other layout's signs, and none if this one has no such.
+        assert_eq!(key_of(&k, 24, 2 << 13 | ALT_GR), Some(Key::Char('й')));
+        assert_eq!(key_of(&k, 26, 2 << 13 | ALT_GR), None);
+        assert_eq!(key_of(&k, 24, ALT_GR), Some(Key::Char('q')));
+        // Shortcuts are those of the first layout with Latin letters.
+        for layout in 0..3 {
+            assert_eq!(key_of(&k, 24, layout << 13 | CONTROL), Some(Key::Char('q')));
+        }
+    }
+
+    #[test]
+    fn caps_lock_is_as_the_type_says() {
+        // `q` with `@` and Ω, `é` with 2 and `~`, `a` with `ą`, and `i` with İ.
+        let k = Keyboard::from_extension(&answer(&[
+            ([4, 0, 0, 0], 1, &[0x71, 0x51, 0x40, 0x7d9]),
+            ([3, 0, 0, 0], 1, &[0xe9, 0x32, 0x7e, 0]),
+            ([4, 0, 0, 0], 1, &[0x61, 0x41, 0x1b1, 0x1a1]),
+            ([1, 0, 0, 0], 1, &[0x69, 0x2a9]),
+        ])).unwrap();
+        let types = |held: u16| (24..28).filter_map(|code| k.read(code, held)).map(|press| if let Key::Char(c) = press.key { c } else { '?' }).collect::<String>();
+        assert_eq!(types(0), "qéai");
+        assert_eq!(types(CAPS_LOCK), "QÉAİ");
+        assert_eq!(types(CAPS_LOCK | SHIFT), "q2ai");
+        assert_eq!(types(ALT_GR), "@~ąi");
+        assert_eq!(types(CAPS_LOCK | ALT_GR), "@~Ąİ");
+    }
+
+    #[test]
+    fn modifiers_are_those_of_the_type() {
+        // The key of `u` in Neo, which is Home on its fifth level.
+        let k = Keyboard::from_extension(&answer(&[([5, 0, 0, 0], 1, &[0x75, 0x55, 0x5c, 0, 0xff50, 0xff50, 0x8da, 0])])).unwrap();
+        let types = [0, SHIFT, ALT_GR, 0x20, 0x20 | SHIFT, 0x20 | ALT_GR].map(|held| key_of(&k, 24, held));
+        assert_eq!(types, [Key::Char('u'), Key::Char('U'), Key::Char('\\'), Key::Home, Key::Home, Key::Char('⊂')].map(Some));
+        assert_eq!(k.read(24, 0x20 | CONTROL), Some(KeyPress { key: Key::Char('u'), mods: Mods::CTRL }));
+    }
+
+    #[test]
+    fn a_key_without_the_layout_says_which_it_takes() {
+        let types = |info: u8| {
+            let k = Keyboard::from_extension(&answer(&[([0, 0, 0, 0], info, &[0x61, 0x62, 0x63][..(info & 15) as usize])])).unwrap();
+            [0, 1, 2, 3].map(|layout| key_of(&k, 24, layout << 13)).map(|key| if let Some(Key::Char(c)) = key { c } else { '?' })
+        };
+        assert_eq!(types(1), ['a', 'a', 'a', 'a']);
+        assert_eq!(types(2), ['a', 'b', 'a', 'b']);
+        assert_eq!(types(3), ['a', 'b', 'c', 'a']);
+        assert_eq!(types(CLAMP | 2), ['a', 'b', 'b', 'b']);
+        assert_eq!(types(REDIRECT | 1 << 4 | 2), ['a', 'b', 'b', 'b']);
+        assert_eq!(types(REDIRECT | 3 << 4 | 2), ['a', 'b', 'a', 'a']);
+    }
+
+    #[test]
+    fn a_bad_answer_is_none() {
+        let good = three_layouts();
+        for length in 0..good.len() {
+            assert!(Keyboard::from_extension(&good[..length]).is_none(), "{length}");
+        }
+        let with = |at: usize, byte: u8| {
+            let mut bytes = good.clone();
+            bytes[at] = byte;
+            Keyboard::from_extension(&bytes)
+        };
+        let keys = good.len() - (3 * 56 + 12 + 16);
+        // Without one of the parts, with only the later types, with a type or groups that aren't there, and with another
+        // number of symbols than those need.
+        for (at, byte) in [(12, 1), (12, 2), (14, 1), (keys, TYPES.len() as u8), (keys + 4, 5), (keys + 4, 2), (keys + 5, 3), (keys + 6, 11)] {
+            assert!(with(at, byte).is_none(), "{at}");
+        }
+        // Whatever else is wrong, all keys can be read.
+        for at in 0..good.len() {
+            for byte in [0, 1, 0x7f, 0xff] {
+                let Some(k) = with(at, byte) else { continue };
+                for state in [0, SHIFT, CONTROL, 0x60ff & !SUPER, 0xffff & !SUPER] {
+                    for code in [0, 23, 24, 25, 26, 27, 28, 29, 255] {
+                        k.read(code, state);
+                    }
+                }
+            }
+        }
+        // A level that the key isn't wide enough for isn't another group's.
+        let k = Keyboard::from_extension(&answer(&[([1, 1, 0, 0], 2, &[0x61, 0x62])])).unwrap();
+        assert_eq!(key_of(&k, 24, SHIFT), None);
+        let none = Keyboard::from_extension(&answer(&[([0; 4], 0, &[])]));
+        assert_eq!(none.and_then(|k| k.read(24, 0)), None);
     }
 
     #[test]
@@ -342,12 +629,12 @@ mod tests {
     #[test]
     fn shortcuts_work_in_any_script() {
         // The key of `c`, with `с` in the second layout, in the first and in the only one, and that to the right of `l`.
-        let second = |symbols: Vec<u32>| Keyboard { first: 54, per_key: 4, symbols, accent: None };
+        let second = |symbols: Vec<u32>| Keyboard::from_core(54, 4, &symbols);
         for (k, group) in [(second(vec![0x63, 0x43, 0x6d3, 0x6f3]), 1 << 13), (second(vec![0x6d3, 0x6f3, 0x63, 0x43]), 0), (second(vec![0x6d3, 0x6f3, 0, 0]), 0)] {
             assert_eq!(k.read(54, group).unwrap().key, Key::Char('с'));
             assert_eq!(k.read(54, group | CONTROL).unwrap().key, Key::Char('c'));
         }
-        let k = Keyboard { first: 47, per_key: 2, symbols: vec![0x6d6, 0x6f6], accent: None };
+        let k = Keyboard::from_core(47, 2, &[0x6d6, 0x6f6]);
         assert_eq!(k.read(47, CONTROL).unwrap().key, Key::Char('ж'));
     }
 
@@ -362,7 +649,7 @@ mod tests {
             for (at, code) in [24, 25, 61].iter().enumerate() {
                 symbols[(code - 24) * 4..][..4].copy_from_slice(&[first[at][0], first[at][1], second[at][0], second[at][1]]);
             }
-            let k = Keyboard { first: 24, per_key: 4, symbols, accent: None };
+            let k = Keyboard::from_core(24, 4, &symbols);
             [24, 25, 61].map(|code| k.read(code, state).unwrap().key)
         };
         let latin = |sign: char| [Key::Char('q'), Key::Char('w'), Key::Char(sign)];
@@ -386,7 +673,7 @@ mod tests {
     fn an_accent_joins_the_next_letter() {
         // The keys of the acute and the diaeresis, `e`, Space, Shift, Control, Backspace and Greek iota.
         let symbols = vec![0xfe51, 0xfe57, 0x65, 0x45, 0x20, 0x20, 0xffe1, 0xffe1, 0xffe3, 0xffe3, 0xff08, 0xff08, 0x7e9, 0x7c9];
-        let mut k = Keyboard { first: 8, per_key: 2, symbols, accent: None };
+        let mut k = Keyboard::from_core(8, 2, &symbols);
         let mut types = |keys: &[(u8, u16)]| keys.iter().filter_map(|(code, state)| k.next(*code, *state)).map(|p| p.key).collect::<Vec<_>>();
         assert_eq!(types(&[(8, 0), (9, 0), (9, 0)]), [Key::Char('é'), Key::Char('e')]);
         assert_eq!(types(&[(8, SHIFT), (11, 0), (12, 0), (9, SHIFT)]), [Key::LeftShift, Key::Char('Ë')]);

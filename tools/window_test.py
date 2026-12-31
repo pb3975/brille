@@ -2,7 +2,8 @@
 """Drives the gallery in a real X11 window, and checks that it looks just as it does with no window.
 
 It starts a private Xvfb, uses xdotool for the pointer and the keyboard, and compares each pixel of the window with a
-headless run of the same steps. Both programs come from the PATH, or from .toolchain/x11/root.
+headless run of the same steps. Both programs, and setxkbmap for the layouts of the keyboard, come from the PATH, or from
+.toolchain/x11/root.
 """
 
 import os
@@ -28,6 +29,8 @@ FIELD_HEADLESS = ["move 300 229", "down 300 229", "up 300 229", "key ctrl+a"]
 LONG = "0123456789 \u00fc\u4e2d" * 20000
 # As much of that as a field takes.
 HELD = LONG.encode()[:1 << 16].decode()
+# The numbers that these keys have on all PCs.
+Q, E, CONTROL, A, SHIFT, ALT_GR = 24, 26, 37, 38, 50, 108
 
 # Each step does the same to the window and to the headless run. A function is something that another app does meanwhile.
 STEPS = [
@@ -107,6 +110,18 @@ STEPS = [
     # That key is the window manager's, whatever comes with it.
     ("keys with Super", [*FIELD, ["key", "super+e"], ["key", "super+Delete"], ["type", "z"], ["key", "Tab"]],
      [*FIELD_HEADLESS, "type z", "key Tab"]),
+    # The keys of A, E and Q on an American keyboard, alone and with the one to the right of the space bar.
+    ("three keyboard layouts", [
+        lambda other: run("setxkbmap", "us,de,fr"), *FIELD, lambda other: other.press(0, A, E, Q), lambda other: other.press(1, A, E, Q),
+        lambda other: other.press(1, A, E, Q, held=ALT_GR), lambda other: other.press(2, A, E, Q), lambda other: other.press(2, A, E, Q, held=ALT_GR),
+        lambda other: other.press(2, A, E, Q, held=SHIFT), lambda other: other.press(0), lambda other: run("setxkbmap", "us"), ["key", "Tab"]],
+     [*FIELD_HEADLESS, "type aeqaeq\u00e6\u20ac@qea@\u20ac\u00e6QEA", "key Tab"]),
+    # Ctrl+A takes all but the last three letters, though its key is an \u0444 or an \u03b1 there.
+    ("a shortcut in a third layout", [
+        lambda other: run("setxkbmap", "us,gr,ru"), *FIELD, lambda other: other.press(2, E), lambda other: other.press(2, A, held=CONTROL),
+        lambda other: other.press(1, A, E), lambda other: other.press(1, E, held=ALT_GR), lambda other: other.press(1, A, held=CONTROL),
+        lambda other: other.press(2, A, E, Q), lambda other: other.press(0), lambda other: run("setxkbmap", "us"), ["key", "Tab"]],
+     [*FIELD_HEADLESS, "type \u0444\u0443\u0439", "key Tab"]),
     ("keys while the window is on another workspace", [
         *FIELD, lambda other: other.iconify(True), ["type", "elsewhere"], ["key", "Tab"], lambda other: other.iconify(False)],
      [*FIELD_HEADLESS, "type elsewhere", "key Tab"]),
@@ -308,6 +323,16 @@ class Other(threading.Thread):
             if time.monotonic() > end:
                 sys.exit(f"the clipboard has {got and len(got)} bytes as {kind}, and not {len(text)}")
             time.sleep(0.05)
+
+    def press(self, layout, *keys, held=None):
+        """Presses keys by their numbers, with this one of the layouts on, and maybe with another key held."""
+        xkeyboard, test = (self.ask(98, 0, struct.pack("<Hxx", len(name)) + name)[9] for name in (b"XKEYBOARD", b"XTEST"))
+        self.ask(xkeyboard, 0, struct.pack("<HH", 1, 0))
+        self.send(xkeyboard, 5, struct.pack("<HBBBBBBxBH", 0x100, 0, 0, 1, layout, 0, 0, 0, 0))
+        presses = [(kind, key) for key in keys for kind in (2, 3)]
+        for kind, key in [(2, held), *presses, (3, held)] if held else presses:
+            self.send(test, 2, struct.pack("<BB30x", kind, key))
+        self.atom("sent")
 
     def cover(self):
         self.lid = self.window + 1

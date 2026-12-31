@@ -135,7 +135,8 @@ struct Window {
     waits_since: Option<Instant>,
     /// The keys that are down, by their numbers, and what each meant when it went down.
     held: Vec<(u8, Key)>,
-    layout_event: Option<u8>,
+    /// What requests to XKEYBOARD start with, and the event that tells of a new layout.
+    xkeyboard: Option<(u8, u8)>,
     /// The window manager says so, as of a window that is minimized or on another workspace.
     is_hidden: bool,
     /// The server's time when a person last used a key or the pointer.
@@ -154,22 +155,26 @@ fn held_bit(button: Button) -> u16 {
     }
 }
 
-fn read_keyboard(connection: &mut Connection) -> Result<Keyboard, String> {
+/// Reads what the keys mean, given what requests to XKEYBOARD start with.
+fn read_keyboard(connection: &mut Connection, extension: Option<(u8, u8)>) -> Result<Keyboard, String> {
+    if let Some((opcode, _)) = extension {
+        // All types, the symbols of all keys, and no part of anything.
+        let request = Request::new(opcode, 8).short(0x100).short(3).data(&[0; 20]);
+        // A display that refuses that or answers nonsense still has the older table.
+        let answer = connection.ask(request).ok();
+        if let Some(keyboard) = answer.and_then(|answer| Keyboard::from_extension(&answer.bytes)) {
+            return Ok(keyboard);
+        }
+    }
     let (first, last) = (connection.setup.first_key, connection.setup.last_key);
     let count = last.saturating_sub(first).saturating_add(1);
     let reply = connection.ask(Request::new(GET_KEYBOARD_MAPPING, 0).byte(first).byte(count).short(0))?;
-    let mut symbols = Vec::new();
-    let mut at = 32;
-    while at + 4 <= reply.bytes.len() {
-        symbols.push(reply.long(at));
-        at += 4;
-    }
-    Ok(Keyboard { first, per_key: reply.byte(1) as usize, symbols, accent: None })
+    Ok(Keyboard::from_core(first, reply.byte(1) as usize, &numbers(reply.bytes.get(32..).unwrap_or(&[]))))
 }
 
 /// Asks the display to repeat a key that is held by its presses alone. Otherwise each comes with a release, and a game
-/// would think that the key came up.
-fn repeat_without_release(connection: &mut Connection) -> Result<Option<u8>, String> {
+/// would think that the key came up. Gives what requests to XKEYBOARD start with, and its event, if the display has it.
+fn repeat_without_release(connection: &mut Connection) -> Result<Option<(u8, u8)>, String> {
     let Some((opcode, event)) = connection.extension("XKEYBOARD")? else {
         return Ok(None);
     };
@@ -185,7 +190,7 @@ fn repeat_without_release(connection: &mut Connection) -> Result<Option<u8>, Str
     // Having used XKEYBOARD, this client hears of a new layout only by the extension's own events.
     let all: u16 = 0xff;
     connection.send(Request::new(opcode, 1).short(0x100).short(3).short(0).short(3).short(all).short(all));
-    Ok(Some(event))
+    Ok(Some((opcode, event)))
 }
 
 impl Window {
@@ -209,8 +214,9 @@ impl Window {
                 connection.atom("_NET_WM_STATE_FULLSCREEN")?,
             ],
         };
-        let keyboard = read_keyboard(&mut connection)?;
-        let layout_event = repeat_without_release(&mut connection)?;
+        // First, so that no change of the layout is missed.
+        let xkeyboard = repeat_without_release(&mut connection)?;
+        let keyboard = read_keyboard(&mut connection, xkeyboard)?;
         let pointer = Pointer::open(&mut connection)?;
 
         let ((width, height), least_pixels) = fit(&mut connection, size, least, scale, true)?;
@@ -284,7 +290,7 @@ impl Window {
             later: VecDeque::new(),
             waits_since: None,
             held: Vec::new(),
-            layout_event,
+            xkeyboard,
             is_hidden: false,
             used_at: 0,
             is_closed: false,
@@ -709,8 +715,9 @@ impl Window {
             }
             PROPERTY if event.long(4) == self.connection.setup.first_root && event.long(8) == RESOURCE_MANAGER => self.follow_desktop()?,
             PROPERTY if event.long(4) == self.id && [self.atoms.state, self.atoms.old_state].contains(&event.long(8)) => self.read_state()?,
-            MAPPING => self.keyboard = read_keyboard(&mut self.connection)?,
-            kind if Some(kind) == self.layout_event => self.keyboard = read_keyboard(&mut self.connection)?,
+            kind if kind == MAPPING || self.xkeyboard.is_some_and(|(_, event)| kind == event) => {
+                self.keyboard = read_keyboard(&mut self.connection, self.xkeyboard)?;
+            }
             _ => {
                 if let Some(text) = self.clipboard.hear(&mut self.connection, &event) {
                     runtime.paste_to(self.pastes_to, &text);
@@ -889,5 +896,25 @@ pub fn run<S>(app: App<S>) -> Result<(), String> {
             Some(window.until_due(drawn).max(window.until_due(ticked)).max(0.001))
         };
         wait = next_frame.into_iter().chain(patience).chain(timers.next()).chain(window_wait).reduce(f32::min);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn without_a_good_answer_of_xkeyboard_the_older_table_counts() {
+        // One key, `a`, with one symbol.
+        let mut older = longs(&[1 | 1 << 8 | 2 << 16, 1, 0, 0, 0, 0, 0, 0]);
+        older.extend_from_slice(&longs(&[0x61]));
+        // The display refuses the question, or answers that it has nothing.
+        for bad in [longs(&[1 << 8 | 1 << 16, 0, 0, 0, 0, 0, 0, 0]), longs(&[1 | 1 << 16, 0, 0, 0, 0, 0, 0, 0])] {
+            let (mut connection, _other) = Connection::with_answers(&[bad, older.clone()].concat());
+            let mut keyboard = read_keyboard(&mut connection, Some((135, 85))).unwrap();
+            assert_eq!(keyboard.next(8, 0).map(|press| press.key), Some(Key::Char('a')));
+        }
+        let (mut connection, _other) = Connection::with_answers(&older);
+        assert!(read_keyboard(&mut connection, None).unwrap().next(8, 0).is_some());
     }
 }

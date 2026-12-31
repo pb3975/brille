@@ -24,7 +24,7 @@ Screen readers get nothing. Elements have roles and labels, but only `--tree` sh
 - Each character is one glyph, with kerning. There are no ligatures, and no scripts that need shaping or run from right to left, such as Arabic. An accent that is a character of its own doesn't get onto its letter.
 - The fonts, Inter and JetBrains Mono, cover most languages of Europe: Latin letters, modern Greek, and the Cyrillic of Russian, Ukrainian and their neighbors. Vietnamese and Kazakh, for example, show boxes, and so do emoji. There is no italic. An app can bring fonts of its own, but a letter that one of them lacks isn't looked for in another.
 - Accents can be typed with dead keys. There is no input method and no Compose key, so Chinese, Japanese and Korean can't be typed.
-- Only the first two keyboard layouts that are set up work. With the third one on, the first one's letters come, and AltGr with the second one can give the first one's signs.
+- On a display without the extension XKEYBOARD, only the first two keyboard layouts that are set up work, and AltGr with the second one can give the first one's signs. The displays of today all have it.
 - A `text` has one font and one color, so a sentence can't have a bold word in it. Outside of fields, text can't be selected. A field has a single line.
 
 ## Layout and drawing
