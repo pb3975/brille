@@ -1,9 +1,11 @@
 -- What the contracts of this crate are stated with.
 
-from Rattle.brille_kernel.types use End, Middle, Start, span-Bounds as Bounds, span-Place as Place
+from Rattle.brille_kernel.types use End, Middle, Start, row-Item as Item, span-Bounds as Bounds, span-Place as Place
 from RattleGenerated.Prelude use
-    Bool, List, None, Option, Some, [], ℕ, ℤ, ◌*◌, ◌+◌, ◌-◌, ◌/◌, ◌<◌, ◌<ℤ◌, ◌∷◌, ◌≡◌, ◌≤◌, ◌≤ℤ◌, ⊤
+    Bool, List, None, Option, Some, [], ℕ, ℤ, ◌*◌, ◌+◌, ◌-◌, ◌/◌, ◌<◌, ◌<ℤ◌, ◌∷◌, ◌≡◌, ◌≤◌, ◌≤ℤ◌, ◌+ℤ◌, ◌-ℤ◌, ◌⊎◌,
+    cond, eqb, max, min, pos, ⊤
 from Prim.Native.Nat use suc, zero
+from RattleIntegers.Integer use ltb_ℤ
 from native.List use get_elem?
 
 -- One channel over another, rounded to the nearest value.
@@ -47,3 +49,152 @@ HitAt (_ ∷ rest) (suc i) x y = HitAt rest i x y
 
 abbrev pub pixel_at : List ℕ → ℕ → Option ℕ
 pixel_at row i = get_elem? row i
+
+-- ---- Rows. 536870911 is `LONGEST`.
+
+-- A place that is no further from 0 than a row can go.
+abbrev pub held : ℤ → ℤ
+held at =
+    cond (ltb_ℤ (pos 536870911) at) (pos 536870911)
+      (cond (ltb_ℤ at (pos 0 -ℤ pos 536870911)) (pos 0 -ℤ pos 536870911) at)
+
+-- These children, with a gap before each.
+abbrev pub after : ℤ → List ℕ → ℤ
+after _ [] = pos 0
+after gap (x ∷ rest) = gap +ℤ pos x +ℤ after gap rest
+
+-- These children, with a gap between each two.
+abbrev pub used : ℤ → List ℕ → ℤ
+used _ [] = pos 0
+used gap (x ∷ rest) = pos x +ℤ after gap rest
+
+-- Whether the next child, if there is one, starts here or later. The last place that there is counts as later.
+abbrev pub NextFrom : ℤ → List ℤ → Type 0
+NextFrom _ [] = ⊤
+NextFrom end (start ∷ _) = (end ≤ℤ start) ⊎ (start ≡ pos 536870911)
+
+-- Each child starts no earlier than the one before it ends and the gap is over.
+abbrev pub InOrder : ℤ → List ℕ → List ℤ → Type 0
+InOrder _ [] _ = ⊤
+InOrder _ (_ ∷ _) [] = ⊤
+InOrder gap (x ∷ rest) (start ∷ later) = NextFrom (start +ℤ pos x +ℤ gap) later × InOrder gap rest later
+
+-- Each of these starts here or later, or at the last place that there is.
+abbrev pub AllFrom : ℤ → List ℤ → Type 0
+AllFrom _ [] = ⊤
+AllFrom end (start ∷ later) = ((end ≤ℤ start) ⊎ (start ≡ pos 536870911)) × AllFrom end later
+
+-- No child starts before one that comes earlier ends, so no two of them overlap.
+abbrev pub Apart : List ℕ → List ℤ → Type 0
+Apart [] _ = ⊤
+Apart (_ ∷ _) [] = ⊤
+Apart (x ∷ rest) (start ∷ later) = AllFrom (start +ℤ pos x) later × Apart rest later
+
+-- Each child starts right where the one before it ends and the gap is over.
+abbrev pub Joined : ℤ → List ℕ → List ℤ → Type 0
+Joined gap (x ∷ y ∷ rest) (start ∷ next ∷ later) =
+    (next ≡ held (start +ℤ pos x +ℤ gap)) × Joined gap (y ∷ rest) (next ∷ later)
+Joined _ _ _ = ⊤
+
+-- Each child starts and ends within this space.
+abbrev pub AllInside : ℕ → List ℕ → List ℤ → Type 0
+AllInside _ [] _ = ⊤
+AllInside _ (_ ∷ _) [] = ⊤
+AllInside space (x ∷ rest) (start ∷ later) =
+    (pos 0 ≤ℤ start) × (start +ℤ pos x ≤ℤ pos space) × AllInside space rest later
+
+-- The last child ends where the space does.
+abbrev pub EndsAt : ℕ → List ℕ → List ℤ → Type 0
+EndsAt _ [] _ = ⊥
+EndsAt _ (_ ∷ _) [] = ⊥
+EndsAt space (x ∷ []) (start ∷ _) = start +ℤ pos x ≡ pos space
+EndsAt space (_ ∷ y ∷ rest) (_ ∷ later) = EndsAt space (y ∷ rest) later
+
+-- The first child starts at 0, and the last one ends where the space does.
+abbrev pub Spans : ℕ → List ℕ → List ℤ → Type 0
+Spans _ _ [] = ⊥
+Spans space lengths (start ∷ later) = (start ≡ pos 0) × EndsAt space lengths (start ∷ later)
+
+abbrev pub lengths : List Item → List ℕ
+lengths [] = []
+lengths (item ∷ rest) = item.length ∷ lengths rest
+
+abbrev pub weights : List Item → List ℕ
+weights [] = []
+weights (item ∷ rest) = item.weight ∷ weights rest
+
+-- How short each item can get.
+abbrev pub leasts : List Item → List ℕ
+leasts [] = []
+leasts (item ∷ rest) = min item.length item.least ∷ leasts rest
+
+-- No item is shorter than it was, or longer than it may get. One that doesn't grow is as it was.
+abbrev pub Grown : List Item → List ℕ → Type 0
+Grown [] _ = ⊤
+Grown (_ ∷ _) [] = ⊤
+Grown (item ∷ rest) (x ∷ xs) =
+    (item.length ≤ x) × (x ≤ max item.length item.most) × (item.weight ≡ 0 → x ≡ item.length) × Grown rest xs
+
+-- Each item that grows is as long as it may get.
+abbrev pub Full : List Item → List ℕ → Type 0
+Full [] _ = ⊤
+Full (_ ∷ _) [] = ⊤
+Full (item ∷ rest) (x ∷ xs) = ((item.weight ≡ 0) ⊎ (item.most ≤ x)) × Full rest xs
+
+-- No item is longer than it was, or shorter than it can get.
+abbrev pub Shrunk : List Item → List ℕ → Type 0
+Shrunk [] _ = ⊤
+Shrunk (_ ∷ _) [] = ⊤
+Shrunk (item ∷ rest) (x ∷ xs) = (min item.length item.least ≤ x) × (x ≤ item.length) × Shrunk rest xs
+
+-- The lengths of the items that don't grow, and 0 for the others.
+abbrev pub fixed : List Item → List ℕ
+fixed [] = []
+fixed (item ∷ rest) = cond (eqb item.weight 0) item.length 0 ∷ fixed rest
+
+-- Whether the part of this room that each item gets, by its weight out of all of them, is no shorter than the item.
+abbrev pub Enough : ℕ → ℕ → List Item → Type 0
+Enough _ _ [] = ⊤
+Enough room all (item ∷ rest) = ((item.weight ≡ 0) ⊎ (item.length * all ≤ room * item.weight)) × Enough room all rest
+
+-- ---- What only the proofs and private functions use
+
+-- A part of what is left, if it goes to this many gaps in equal parts, rounded down.
+abbrev pub part : ℕ → ℕ → ℕ
+part _ zero = 0
+part left (suc others) = left / suc others
+
+-- Where children start if the first one does so at `at`, and what is left goes to the next gaps.
+abbrev pub lined_up : ℤ → ℤ → ℕ → ℕ → List ℕ → List ℤ
+lined_up _ _ _ _ [] = []
+lined_up at gap left breaks (x ∷ rest) =
+    at ∷ lined_up (held (at +ℤ pos x +ℤ gap +ℤ pos (part left breaks))) gap (left - part left breaks) (breaks - 1) rest
+
+-- How much each item can give.
+abbrev pub spares : List Item → List ℕ
+spares [] = []
+spares (item ∷ rest) = (item.length - item.least) ∷ spares rest
+
+-- The first numbers less the second ones.
+abbrev pub less : List ℕ → List ℕ → List ℕ
+less [] _ = []
+less (x ∷ xs) [] = x ∷ xs
+less (x ∷ xs) (y ∷ ys) = (x - y) ∷ less xs ys
+
+-- How many weights are above 0.
+abbrev pub growing : List ℕ → ℕ
+growing [] = 0
+growing (zero ∷ rest) = growing rest
+growing (suc _ ∷ rest) = suc (growing rest)
+
+-- An item while room is handed out: either it has its weight still, or it is as long as it may get.
+abbrev pub Going : Item → ℕ → ℕ → Type 0
+Going item weight x =
+    (item.length ≤ x) × (x ≤ max item.length item.most)
+    × (((weight ≡ item.weight) × (weight ≡ 0 → x ≡ item.length)) ⊎ ((weight ≡ 0) × (item.most ≤ x) × (0 < item.weight)))
+
+abbrev pub AllGoing : List Item → List ℕ → List ℕ → Type 0
+AllGoing [] _ _ = ⊤
+AllGoing (_ ∷ _) [] _ = ⊤
+AllGoing (_ ∷ _) (_ ∷ _) [] = ⊤
+AllGoing (item ∷ items) (w ∷ ws) (x ∷ xs) = Going item w x × AllGoing items ws xs

@@ -1,12 +1,15 @@
 from RattleGenerated.Prelude use ThisTarget
 mod invariants ⦃this_target : ThisTarget⦄ where
 
-from Rattle.brille_kernel.crate.given use pixels-fill-given, share-share-given, share-total-given, span-topmost-given
-from Rattle.brille_kernel.specs use AllBelow, HitAt, shares, sum
+from Rattle.brille_kernel.crate.given use pixels-fill-given, row-exactly_used-given, row-fit-given, row-grow-given,
+    row-line_up-given, row-needed-given, row-shrink-given, share-share-given, share-total-given, span-topmost-given
+from Rattle.brille_kernel.specs use
+    AllBelow, AllGoing, Enough, HitAt, after, fixed, growing, less, lengths, lined_up, shares, spares, sum, weights
 from Prim.Native.Nat use suc, zero
 from RattleGenerated.Prelude use
     List, None, Option, Some, [], drop, inl, inr, length, max, min, refl, ℕ, ℤ, ⊤, ◌*◌, ◌++◌, ◌+◌, ◌-◌, ◌/◌, ◌<◌,
-    ◌^◌, ◌↔◌, ◌∷◌, ◌≡◌, ◌≢◌, ◌≤◌, ◌⊎◌
+    ◌^◌, ◌↔◌, ◌∷◌, ◌≡◌, ◌≢◌, ◌≤◌, ◌⊎◌,
+    pos, ◌+ℤ◌, ◌-ℤ◌, ◌≤ℤ◌
 from native.List use get_elem?
 
 -- Nothing from `i` on has the point.
@@ -44,4 +47,79 @@ share-share = record {
           → (now.space_left ≤ now.weight_left) × AllBelow now.parts now.weights.now)
       × (sum now.weights.now < 2 ^ 64
           → shares now.args.space now.weights.now ≡ now.parts ++ shares now.space_left now.weight-iterator);
+}
+
+-- The first gap is taken back before the loop, since `after` has one before each child.
+abbrev pub row-exactly_used {𝓁} : row-exactly_used-given {𝓁, _}
+row-exactly_used = record {
+  loop-length = λ now.
+      (now.used +ℤ after now.gap now.length-iterator ≡ after now.gap now.lengths.now -ℤ now.gap)
+      × (length now.length-iterator ≤ length now.lengths.now)
+      × (now.used ≤ℤ pos (2 ^ 33 * (1 + length now.lengths.now - length now.length-iterator)))
+      × (pos 0 ≤ℤ now.used +ℤ pos (2 ^ 33 * (1 + length now.lengths.now - length now.length-iterator)));
+}
+
+abbrev pub row-line_up {𝓁} : row-line_up-given {𝓁, _}
+row-line_up = record {
+  loop-length = λ now.
+      now.starts ++ lined_up now.at now.gap now.left now.breaks now.length-iterator
+        ≡ lined_up now.args.at now.gap now.args.left now.args.breaks now.lengths.now;
+}
+
+abbrev pub row-fit {𝓁} : row-fit-given {𝓁, _}
+row-fit = record { loop-item = λ now. now.lengths ++ lengths now.item-iterator ≡ lengths now.items.now }
+
+-- What was handed out and what is left add up. After each round, either nothing is left, or one item fewer grows.
+abbrev pub row-grow {𝓁} : row-grow-given {𝓁, _}
+row-grow = record {
+  loop-item = λ now. now.weights ++ weights now.item-iterator ≡ weights now.items.now;
+  loop-round = λ now.
+      (length now.lengths ≡ length now.items.now)
+      × (length now.weights ≡ length now.items.now)
+      × AllGoing now.items.now now.weights now.lengths
+      × (sum now.lengths + now.left ≡ sum now.args.lengths + now.args.free)
+      × (sum now.weights < 2 ^ 64)
+      × ((now.left ≡ 0) ⊎ (growing now.weights + now.round ≤ length now.items.now))
+      × (now.round ≤ length now.items.now);
+  loop-round-measure = λ now. length now.items - now.round;
+  loop-n = λ now.
+      (length now.lengths ≡ length now.items.now)
+      × (length now.weights ≡ length now.items.now)
+      × AllGoing now.items.now now.weights now.lengths
+      × (sum now.lengths + now.left ≡ sum now.args.lengths + now.args.free)
+      × (sum now.weights < 2 ^ 64)
+      × (now.n ≤ length now.items.now)
+      × (drop now.n now.weights ≡ drop now.n now.weights-initial)
+      × (growing now.weights ≤ growing now.weights-initial)
+      × (sum (drop now.n now.parts) ≤ now.left)
+      × (0 < sum now.weights-initial → (now.left ≡ sum (drop now.n now.parts)) ⊎
+          (growing now.weights < growing now.weights-initial));
+  loop-n-measure = λ now. length now.items - now.n;
+}
+
+abbrev pub row-shrink {𝓁} : row-shrink-given {𝓁, _}
+row-shrink = record {
+  loop-item = λ now. now.spare ++ spares now.item-iterator ≡ spares now.items.now;
+  loop-before = λ now.
+      (now.shorter ++ less now.before-iterator (drop now.n now.cuts) ≡ less now.lengths now.cuts)
+      × (now.n + length now.before-iterator ≡ length now.lengths)
+      × AllBelow (drop now.n now.cuts) now.before-iterator;
+}
+
+-- `room` is enough for the items that were seen, and any room that is enough for all is no less.
+abbrev pub row-needed {𝓁} : row-needed-given {𝓁, _}
+row-needed = record {
+  loop-item = λ now. sum (weights now.items.now) < 2 ^ 64 → now.all + sum (weights now.item-iterator) ≡ sum
+      (weights now.items.now);
+  loop-item-2 = λ now.
+      (now.used +ℤ after now.gap (fixed now.item-iterator) ≡ after now.gap (fixed now.items.now) -ℤ now.gap)
+      × (length now.item-iterator ≤ length now.items.now)
+      × (now.used ≤ℤ pos (2 ^ 33 * (1 + length now.items.now - length now.item-iterator)))
+      × (pos 0 ≤ℤ now.used +ℤ pos (2 ^ 33 * (1 + length now.items.now - length now.item-iterator)))
+      × (now.room ≤ 536870911)
+      × ((now.room ≡ 536870911) ⊎
+          ((other : ℕ) → now.room ≤ other → Enough other now.all now.item-iterator
+              → Enough other now.all now.items.now))
+      × ((other : ℕ) → Enough other now.all now.items.now →
+          (now.room ≤ other) × Enough other now.all now.item-iterator);
 }

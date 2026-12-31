@@ -6,7 +6,7 @@
 
 | Path | What it holds |
 |---|---|
-| `crates/kernel` | The arithmetic below all else: shares of a row, blending, hit tests, fills. Contracts are in `src/`, their terms in `specs/`, the proofs in `proofs/` |
+| `crates/kernel` | The arithmetic below all else: lengths and places in a row, blending, hit tests, fills. Contracts are in `src/`, their terms in `specs/`, the proofs in `proofs/` |
 | `crates/paint` | Shapes, fonts, text, pictures and PNG, drawn on the CPU |
 | `crates/brille` | Elements, layout, motion, input and the window. `x11/` speaks to the display, and `headless.rt` runs an app without one |
 | `crates/kit` | The components: buttons, menus, dialogs and the rest |

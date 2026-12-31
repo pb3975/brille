@@ -1,0 +1,205 @@
+-- Where the children of a row start, and what their lengths add up to.
+
+from Prim.Native.Nat use suc, zero
+from RattleGenerated.Prelude use
+    List, None, Option, Some, [], cond, drop, inl, inr, length, max, min, pos, refl, ℕ, ℤ, ⊤, ◌*◌, ◌++◌, ◌+◌, ◌+ℤ◌, ◌-◌,
+    ◌-ℤ◌, ◌/◌, ◌<◌, ◌<ℤ◌, ◌^◌, ◌↔◌, ◌∷◌, ◌≡◌, ◌≢◌, ◌≤◌, ◌≤ℤ◌, ◌⊎◌
+from Rattle.brille_kernel.specs use
+    AllFrom, AllInside, Apart, EndsAt, InOrder, Joined, NextFrom, Spans, after, held, lined_up, part, sum, used
+from std.Path use ap, subst, sym, ◌∙◌
+
+pub held_is : (at : ℤ)
+    → ((held at ≡ at) × (at ≤ℤ pos 536870911) × (pos 0 ≤ℤ at +ℤ pos 536870911))
+    ⊎ ((held at ≡ pos 536870911) × (pos 536870911 ≤ℤ at))
+    ⊎ ((held at +ℤ pos 536870911 ≡ pos 0) × (at +ℤ pos 536870911 ≤ℤ pos 0))
+held_is at = grind
+
+pub part_is : (left breaks : ℕ) → 0 < breaks → part left breaks ≡ left / breaks
+part_is _ zero some = absurd (omega only some)
+part_is _ (suc _) _ = refl
+
+pub part_fits : (left breaks : ℕ) → part left breaks ≤ left
+part_fits left zero = omega
+part_fits left (suc others) = grind
+
+pub used_is : (gap : ℤ) (lengths : List ℕ) → 0 < length lengths → used gap lengths ≡ after gap lengths -ℤ gap
+used_is _ [] some = absurd (omega only some)
+used_is gap (x ∷ rest) _ = grind
+
+after_grows : (gap : ℤ) (xs : List ℕ) → pos 0 ≤ℤ gap → pos 0 ≤ℤ after gap xs
+after_grows _ [] _ = grind
+after_grows gap (x ∷ rest) up = let more = after_grows gap rest up in grind only (more, up)
+
+pub used_up : (gap : ℤ) (xs : List ℕ) → pos 0 ≤ℤ gap → pos 0 ≤ℤ used gap xs
+used_up _ [] _ = grind
+used_up gap (x ∷ rest) up = let more = after_grows gap rest up in grind only more
+
+-- One child is placed, and those to come are placed from where it says.
+pub lined_pushed : (starts : List ℤ) (at gap next : ℤ) (left breaks here less fewer x : ℕ) (rest : List ℕ)
+    → here ≡ part left breaks → less ≡ left - here → fewer ≡ breaks - 1 → next ≡ held (at +ℤ pos x +ℤ gap +ℤ pos here)
+    → starts ++ lined_up at gap left breaks (x ∷ rest) ≡ (starts ++ [ at ]) ++ lined_up next gap less fewer rest
+lined_pushed [] _ _ _ _ _ _ _ _ _ _ here_is less_is fewer_is next_is = rw (next_is, less_is, fewer_is, here_is) refl
+lined_pushed (s ∷ starts) at gap next left breaks here less fewer x rest here_is less_is fewer_is next_is =
+    ap (λ list. s ∷ list)
+        (lined_pushed starts at gap next left breaks here less fewer x rest here_is less_is fewer_is next_is)
+
+pub lined_length : (at gap : ℤ) (left breaks : ℕ) (xs : List ℕ) → length (lined_up at gap left breaks xs) ≡ length xs
+lined_length _ _ _ _ [] = refl
+lined_length at gap left breaks (x ∷ rest) =
+    omega (lined_length (held (at +ℤ pos x +ℤ gap +ℤ pos (part left breaks))) gap (left - part left breaks)
+        (breaks - 1) rest)
+
+next_from : (end : ℤ) (more : ℕ) → (end ≤ℤ held (end +ℤ pos more)) ⊎ (held (end +ℤ pos more) ≡ pos 536870911)
+next_from end more = elim (held_is (end +ℤ pos more)) [
+  | inl exact ↦ inl (grind only exact)
+  | inr (inl far) ↦ inr far.0
+  | inr (inr before) ↦ inl (grind only before)
+]
+
+pub lined_in_order : (at gap : ℤ) (left breaks : ℕ) (xs : List ℕ) → InOrder gap xs (lined_up at gap left breaks xs)
+lined_in_order _ _ _ _ [] = tt
+lined_in_order _ _ _ _ (_ ∷ []) = (tt, tt)
+lined_in_order at gap left breaks (x ∷ y ∷ rest) =
+    ( next_from (at +ℤ pos x +ℤ gap) (part left breaks)
+    , lined_in_order (held (at +ℤ pos x +ℤ gap +ℤ pos (part left breaks))) gap (left - part left breaks) (breaks - 1)
+        (y ∷ rest)
+    )
+
+next_most : (at : ℤ) → pos 536870911 ≤ℤ at → held at ≡ pos 536870911
+next_most at far = elim (held_is at) [
+  | inl exact ↦ grind only (exact, far)
+  | inr (inl most) ↦ most.0
+  | inr (inr before) ↦ absurd (grind only (before, far))
+]
+
+-- What starts late enough is followed only by what does too.
+all_from : (end at gap : ℤ) (left breaks : ℕ) (xs : List ℕ) → pos 0 ≤ℤ gap → (end ≤ℤ at) ⊎ (at ≡ pos 536870911)
+    → AllFrom end (lined_up at gap left breaks xs)
+all_from _ _ _ _ _ [] _ _ = tt
+all_from end at gap left breaks (x ∷ rest) gap_up late =
+    let here : ℕ = part left breaks in
+    let next : ℤ = held (at +ℤ pos x +ℤ gap +ℤ pos here) in
+    let next_late : (end ≤ℤ next) ⊎ (next ≡ pos 536870911) = elim late [
+        | inl after ↦ elim (next_from (at +ℤ pos x +ℤ gap) here) [
+            | inl later ↦ inl (grind only (after, later, gap_up))
+            | inr most ↦ inr most
+          ]
+        | inr most ↦ inr (next_most (at +ℤ pos x +ℤ gap +ℤ pos here) (grind only (most, gap_up)))
+      ] in
+    (late, all_from end next gap (left - here) (breaks - 1) rest gap_up next_late)
+
+pub lined_apart : (at gap : ℤ) (left breaks : ℕ) (xs : List ℕ) → pos 0 ≤ℤ gap
+    → Apart xs (lined_up at gap left breaks xs)
+lined_apart _ _ _ _ [] _ = tt
+lined_apart at gap left breaks (x ∷ rest) gap_up =
+    let here : ℕ = part left breaks in
+    let next : ℤ = held (at +ℤ pos x +ℤ gap +ℤ pos here) in
+    let late : (at +ℤ pos x ≤ℤ next) ⊎ (next ≡ pos 536870911) = elim (next_from (at +ℤ pos x +ℤ gap) here) [
+        | inl later ↦ inl (grind only (later, gap_up))
+        | inr most ↦ inr most
+      ] in
+    ( all_from (at +ℤ pos x) next gap (left - here) (breaks - 1) rest gap_up late
+    , lined_apart next gap (left - here) (breaks - 1) rest gap_up
+    )
+
+pub lined_joined : (at gap : ℤ) (xs : List ℕ) → Joined gap xs (lined_up at gap 0 0 xs)
+lined_joined _ _ [] = tt
+lined_joined _ _ (_ ∷ []) = tt
+lined_joined at gap (x ∷ y ∷ rest) =
+    let none : at +ℤ pos x +ℤ gap +ℤ pos 0 ≡ at +ℤ pos x +ℤ gap = grind in
+    (ap held none, lined_joined (held (at +ℤ pos x +ℤ gap +ℤ pos 0)) gap (y ∷ rest))
+
+held_exactly : (at : ℤ) → pos 0 ≤ℤ at → at ≤ℤ pos 536870911 → held at ≡ at
+held_exactly at up low = elim (held_is at) [
+  | inl exact ↦ exact.0
+  | inr (inl far) ↦ grind only (far, low)
+  | inr (inr before) ↦ absurd (grind only (before, up))
+]
+
+-- Where the next one starts, if there is room for all.
+next_is : (at gap : ℤ) (left breaks space x y : ℕ) (rest : List ℕ)
+    → pos 0 ≤ℤ gap → pos 0 ≤ℤ at → space ≤ 536870911 → at +ℤ used gap (x ∷ y ∷ rest) +ℤ pos left ≤ℤ pos space
+    → held (at +ℤ pos x +ℤ gap +ℤ pos (part left breaks)) ≡ at +ℤ pos x +ℤ gap +ℤ pos (part left breaks)
+next_is at gap left breaks space x y rest gap_up up near fits =
+    let here : part left breaks ≤ left = part_fits left breaks in
+    let more : pos 0 ≤ℤ after gap rest = after_grows gap rest gap_up in
+    held_exactly (at +ℤ pos x +ℤ gap +ℤ pos (part left breaks))
+      (grind only (gap_up, up)) (grind only (here, more, near, fits, gap_up))
+
+pub lined_inside : (at gap : ℤ) (left breaks space : ℕ) (xs : List ℕ)
+    → pos 0 ≤ℤ gap → pos 0 ≤ℤ at → space ≤ 536870911 → at +ℤ used gap xs +ℤ pos left ≤ℤ pos space
+    → AllInside space xs (lined_up at gap left breaks xs)
+lined_inside _ _ _ _ _ [] _ _ _ _ = tt
+lined_inside at gap left breaks space (x ∷ []) gap_up up near fits = (up, grind only fits, tt)
+lined_inside at gap left breaks space (x ∷ y ∷ rest) gap_up up near fits =
+    let here : ℕ = part left breaks in
+    let next : ℤ = held (at +ℤ pos x +ℤ gap +ℤ pos here) in
+    let exact : next ≡ at +ℤ pos x +ℤ gap +ℤ pos here = next_is at gap left breaks space x y rest gap_up up near fits in
+    let cut : here ≤ left = part_fits left breaks in
+    let more : pos 0 ≤ℤ after gap rest = after_grows gap rest gap_up in
+    ( up
+    , grind only (fits, more, gap_up)
+    , lined_inside next gap (left - here) (breaks - 1) space (y ∷ rest) gap_up (grind only (exact, up, gap_up)) near
+        (grind only (exact, cut, fits))
+    )
+
+pub lined_ends : (at gap : ℤ) (left breaks space : ℕ) (xs : List ℕ)
+    → pos 0 ≤ℤ gap → pos 0 ≤ℤ at → space ≤ 536870911 → at +ℤ used gap xs +ℤ pos left ≡ pos space
+    → breaks < length xs → (breaks ≡ 0 → left ≡ 0) → EndsAt space xs (lined_up at gap left breaks xs)
+lined_ends _ _ _ _ _ [] _ _ _ _ some _ = absurd (omega only some)
+lined_ends at gap left breaks space (x ∷ []) gap_up up near fits last none =
+    let nothing : left ≡ 0 = none (omega only last) in grind only (fits, nothing)
+lined_ends at gap left breaks space (x ∷ y ∷ rest) gap_up up near fits last none =
+    let here : ℕ = part left breaks in
+    let next : ℤ = held (at +ℤ pos x +ℤ gap +ℤ pos here) in
+    let exact : next ≡ at +ℤ pos x +ℤ gap +ℤ pos here =
+        next_is at gap left breaks space x y rest gap_up up near (grind only fits) in
+    let cut : here ≤ left = part_fits left breaks in
+    lined_ends next gap (left - here) (breaks - 1) space (y ∷ rest) gap_up (grind only (exact, up, gap_up)) near
+      (grind only (exact, cut, fits)) (omega only last) (last_part left breaks none)
+  where
+    -- The last gap gets all that is left.
+    last_part : (left breaks : ℕ) → (breaks ≡ 0 → left ≡ 0) → breaks - 1 ≡ 0 → left - part left breaks ≡ 0
+    last_part left zero none _ = omega (none refl)
+    last_part left (suc zero) _ _ = omega
+    last_part left (suc (suc _)) _ over = absurd (omega only over)
+
+-- What `starts` says of its result, which one call of `line_up` gives.
+pub count_of : {at gap : ℤ} {left breaks : ℕ} {xs : List ℕ} {result : List ℤ}
+    → result ≡ lined_up at gap left breaks xs → length result ≡ length xs
+count_of {at} {gap} {left} {breaks} {xs} result_is = ap length result_is ∙ lined_length at gap left breaks xs
+
+pub order_of : {at gap : ℤ} {left breaks : ℕ} {xs : List ℕ} {result : List ℤ}
+    → result ≡ lined_up at gap left breaks xs → InOrder gap xs result
+order_of {at} {gap} {left} {breaks} {xs} result_is = rw result_is (lined_in_order at gap left breaks xs)
+
+pub apart_of : {at gap : ℤ} {left breaks : ℕ} {xs : List ℕ} {result : List ℤ}
+    → result ≡ lined_up at gap left breaks xs → pos 0 ≤ℤ gap → Apart xs result
+apart_of {at} {gap} {left} {breaks} {xs} result_is gap_up = rw result_is (lined_apart at gap left breaks xs gap_up)
+
+pub joined_of : {at gap : ℤ} {xs : List ℕ} {result : List ℤ} → result ≡ lined_up at gap 0 0 xs → Joined gap xs result
+joined_of {at} {gap} {xs} result_is = rw result_is (lined_joined at gap xs)
+
+pub inside_of : {at gap : ℤ} {left breaks space : ℕ} {xs : List ℕ} {result : List ℤ}
+    → result ≡ lined_up at gap left breaks xs → pos 0 ≤ℤ gap → pos 0 ≤ℤ at → space ≤ 536870911
+    → at +ℤ used gap xs +ℤ pos left ≤ℤ pos space → AllInside space xs result
+inside_of {at} {gap} {left} {breaks} {space} {xs} result_is gap_up up near fits =
+    rw result_is (lined_inside at gap left breaks space xs gap_up up near fits)
+
+pub ends_of : {at gap : ℤ} {left breaks space : ℕ} {xs : List ℕ} {result : List ℤ}
+    → result ≡ lined_up at gap left breaks xs → pos 0 ≤ℤ gap → pos 0 ≤ℤ at → space ≤ 536870911
+    → at +ℤ used gap xs +ℤ pos left ≡ pos space → breaks < length xs → (breaks ≡ 0 → left ≡ 0) → EndsAt space xs result
+ends_of {at} {gap} {left} {breaks} {space} {xs} result_is gap_up up near fits some none =
+    rw result_is (lined_ends at gap left breaks space xs gap_up up near fits some none)
+
+pub spans_of : {gap : ℤ} {left breaks space : ℕ} {xs : List ℕ} {result : List ℤ}
+    → result ≡ lined_up (pos 0) gap left breaks xs → EndsAt space xs result → Spans space xs result
+spans_of {xs = []} _ ends = absurd ends
+spans_of {gap} {left} {breaks} {space} {xs = x ∷ rest} result_is ends =
+    rw result_is (refl, subst (λ list. EndsAt space (x ∷ rest) list) result_is ends)
+
+-- Half of the room that is left, or all of it, is no further than a row can go.
+pub held_free : (free space least : ℕ) (gap : ℤ) (xs : List ℕ) → pos 0 ≤ℤ gap → space ≤ 536870911 → least ≤ free
+    → used gap xs +ℤ pos free ≡ pos space → held (pos least) ≡ pos least
+held_free free space least gap xs gap_up near small all =
+    let up = used_up gap xs gap_up in held_exactly (pos least) (grind) (grind only (up, near, small, all))

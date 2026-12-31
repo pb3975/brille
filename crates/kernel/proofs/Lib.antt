@@ -1,26 +1,54 @@
 from RattleGenerated.Prelude use ThisTarget
 mod proofs ⦃this_target : ThisTarget⦄ where
 
+pub mod Fitting
 pub mod Lists
 pub mod Products
+pub mod Rows
 
 from Prim.Native.Nat use suc, zero
 from Rattle.brille_kernel.crate.needs use
-    blend-blend-returns-clause-high-goal, blend-blend-returns-clause-low-goal, pixels-fill-loop-i-preserved-goal,
-    share-portion-returns-clause-rest-goal, share-share-loop-weight-preserved-goal,
-    span-impl-Bounds-cover-returns-clause-least-goal, span-topmost-loop-i-init-goal,
-    span-topmost-loop-i-preserved-goal, span-topmost-returns-then-contains-clause-hit-goal
+    blend-blend-returns-clause-high-goal, blend-blend-returns-clause-low-goal,
+    pixels-fill-loop-i-preserved-goal, row-fit-loop-item-preserved-goal, row-fit-prove-goal,
+    row-fit-returns-clause-all_least-goal, row-fit-returns-clause-count-goal,
+    row-fit-returns-clause-filled-goal, row-fit-returns-clause-grown-goal,
+    row-fit-returns-clause-just_fits-goal, row-fit-returns-clause-shrunk-goal,
+    row-fit-returns-clause-within-goal, row-grow-loop-item-preserved-goal, row-grow-loop-n-preserved-goal,
+    row-grow-loop-round-init-goal, row-grow-loop-round-preserved-goal, row-grow-overflow_sub-left-goal,
+    row-grow-prove-then-left-gt0-goal, row-grow-returns-clause-filled-goal, row-grow-returns-clause-grown-goal,
+    row-grow-returns-then-total-eq0-clause-count-goal, row-grow-returns-then-total-eq0-clause-filled-goal,
+    row-grow-returns-then-total-eq0-clause-grown-goal, row-line_up-loop-length-preserved-goal,
+    row-needed-loop-item-2-preserved-goal, row-needed-returns-goal, row-shrink-in_bounds-value-goal,
+    row-shrink-loop-before-init-goal, row-shrink-loop-before-preserved-goal,
+    row-shrink-loop-item-preserved-goal, row-shrink-overflow_sub-before-goal, row-shrink-prove-2-goal,
+    row-shrink-prove-3-goal, row-shrink-returns-clause-count-goal, row-shrink-returns-clause-given-goal,
+    row-shrink-returns-clause-shrunk-goal, row-shrink-returns-clause-taken-goal,
+    row-shrink-returns-then-all-eq0-clause-count-goal, row-shrink-returns-then-all-eq0-clause-given-goal,
+    row-shrink-returns-then-all-eq0-clause-shrunk-goal, row-shrink-returns-then-all-eq0-clause-taken-goal,
+    row-starts-prove-goal, row-starts-returns-clause-apart-goal, row-starts-returns-clause-at_end-goal,
+    row-starts-returns-clause-count-goal, row-starts-returns-clause-filled-goal,
+    row-starts-returns-clause-inside-goal, row-starts-returns-clause-joined-goal,
+    row-starts-returns-clause-order-goal, share-portion-returns-clause-rest-goal,
+    share-share-loop-weight-preserved-goal, span-impl-Bounds-cover-returns-clause-least-goal,
+    span-topmost-loop-i-init-goal, span-topmost-loop-i-preserved-goal,
+    span-topmost-returns-then-contains-clause-hit-goal
+from Rattle.brille_kernel.crate.proofs.Fitting use *
 from Rattle.brille_kernel.crate.proofs.Lists use below-pushed, drop-pushed, hit_is, none_past, shares-pushed, sum-pushed
 from Rattle.brille_kernel.crate.proofs.Products use Cut, mean_above, mean_below, rest_fits
-from Rattle.brille_kernel.specs use Inside, shares, sum
+from Rattle.brille_kernel.crate.proofs.Rows use *
+from Rattle.brille_kernel.specs use
+    AllBelow, AllGoing, Enough, Inside, after, fixed, growing, held, leasts, lengths, less, lined_up, part, shares,
+        spares,
+    sum, used, weights
+from Rattle.brille_kernel.types use row-Item as Item
 from Rattle.core.specs.Lemmas.Auto use auto
-from Rattle.core.specs.Lemmas.Unsafe.Elements use at_bound, at_set_other, at_set_same, same_or_not
+from Rattle.core.specs.Lemmas.Unsafe.Elements use at_bound, at_set_other, at_set_same, has_some, same_or_not
 from RattleGenerated.Prelude use
-    List, None, Option, Some, [], drop, false, inl, inr, length, refl, true, ℕ, ℤ, ⊤, ◌*◌, ◌++◌, ◌+◌, ◌-◌, ◌/◌, ◌<◌,
-    ◌^◌, ◌∷◌, ◌≡◌, ◌≢◌, ◌≤◌, ◌⊎◌
-from native.List use get_elem?, length-append
+    List, None, Option, Some, [], drop, false, inl, inr, length, pos, refl, true, ℕ, ℤ, ⊤, ◌*◌, ◌++◌, ◌+◌, ◌+ℤ◌, ◌-◌,
+    ◌-ℤ◌, ◌/◌, ◌<◌, ◌<ℤ◌, ◌^◌, ◌∷◌, ◌≡◌, ◌≢◌, ◌≤◌, ◌≤ℤ◌, ◌⊎◌, max, min
+from native.List use get_elem?, length-append, length-set, set
 from std.List use append-nil
-from std.Path use ap, sym, ◌∙◌
+from std.Path use ap, subst, sym, ◌∙◌
 
 pub ruleset default_tactic = (auto, append-nil, sum-pushed)
 
@@ -140,3 +168,708 @@ share-share-loop-weight-preserved known =
             ∙ shares-pushed parts space weight all part known.space_left.result to_come all_is (cut.5 (omega all_is))
                 known.space_left.is)
       )
+
+pub row-line_up-loop-length-preserved {𝓁} : row-line_up-loop-length-preserved-goal {𝓁}
+row-line_up-loop-length-preserved known =
+    let left : ℕ = known.loop-length.left in
+    let breaks : ℕ = known.loop-length.breaks in
+    let x : ℕ = known.in-Some.field-0.now in
+    let to_come : List ℕ = known.borrow-next.new in
+    let split : known.loop-length.length-iterator ≡ x ∷ to_come = grind in
+    let cut : (known.if-breaks-gt0.part ≡ part left breaks) ×
+        (known.if-breaks-gt0.left ≡ left - known.if-breaks-gt0.part)
+        × (known.if-breaks-gt0.breaks ≡ breaks - 1) =
+        elim known.if-breaks-gt0.branch [
+          | inl way ↦ (way.part-is ∙ sym (part_is left breaks way.if-breaks-gt0.is), grind, grind)
+          | inr way ↦
+              let none : breaks ≡ 0 = omega (way.if-breaks-gt0.is) in
+              (way.part-is ∙ sym (ap (λ n. part left n) none), grind, grind)
+        ] in
+    rw known.push.ensures.value
+      (sym (lined_pushed known.loop-length.starts known.loop-length.at known.args.gap known.hold-at.result left breaks
+          known.if-breaks-gt0.part known.if-breaks-gt0.left known.if-breaks-gt0.breaks x to_come cut.0 cut.1 cut.2
+          known.hold-at.ensures.value)
+        ∙ ap (λ list. known.loop-length.starts ++ lined_up known.loop-length.at known.args.gap left breaks list)
+            (sym split)
+        ∙ known.loop-length.invariant)
+
+pub row-starts-prove {𝓁} : row-starts-prove-goal {𝓁}
+row-starts-prove known gap_up fits =
+    let used_is = known.exactly_used-used.ensures.value in
+    let up = used_up known.args.gap known.args.lengths.now gap_up in
+    elim known.if-used-space.branch [
+      | inl way ↦
+          let whole =
+              way.length_of-free.ensures.value (grind only way.if-used-space.is)
+                  (grind only (used_is, up, known.ranges.space)) in
+          grind only (way.free-is, whole, used_is)
+      | inr way ↦ grind only (way.free-is, way.if-used-space.is, used_is, fits)
+    ]
+
+pub row-starts-returns-clause-count {𝓁} : row-starts-returns-clause-count-goal {𝓁}
+row-starts-returns-clause-count known = elim known.match-spread.branch [
+  | inl way ↦ count_of (way.value-is ∙ way.line_up.ensures.value)
+  | inr (inl way) ↦ count_of (way.value-is ∙ way.line_up-in-Middle.ensures.value)
+  | inr (inr (inl way)) ↦ count_of (way.value-is ∙ way.line_up-in-End.ensures.value)
+  | inr (inr (inr way)) ↦ count_of (way.value-is ∙ way.line_up-in-Between.ensures.value)
+]
+
+pub row-starts-returns-clause-order {𝓁} : row-starts-returns-clause-order-goal {𝓁}
+row-starts-returns-clause-order known = elim known.match-spread.branch [
+  | inl way ↦ order_of (way.value-is ∙ way.line_up.ensures.value)
+  | inr (inl way) ↦ order_of (way.value-is ∙ way.line_up-in-Middle.ensures.value)
+  | inr (inr (inl way)) ↦ order_of (way.value-is ∙ way.line_up-in-End.ensures.value)
+  | inr (inr (inr way)) ↦ order_of (way.value-is ∙ way.line_up-in-Between.ensures.value)
+]
+
+pub row-starts-returns-clause-apart {𝓁} : row-starts-returns-clause-apart-goal {𝓁}
+row-starts-returns-clause-apart known gap_up = elim known.match-spread.branch [
+  | inl way ↦ apart_of (way.value-is ∙ way.line_up.ensures.value) gap_up
+  | inr (inl way) ↦ apart_of (way.value-is ∙ way.line_up-in-Middle.ensures.value) gap_up
+  | inr (inr (inl way)) ↦ apart_of (way.value-is ∙ way.line_up-in-End.ensures.value) gap_up
+  | inr (inr (inr way)) ↦ apart_of (way.value-is ∙ way.line_up-in-Between.ensures.value) gap_up
+]
+
+pub row-starts-returns-clause-joined {𝓁} : row-starts-returns-clause-joined-goal {𝓁}
+row-starts-returns-clause-joined known other = elim known.match-spread.branch [
+  | inl way ↦ joined_of (way.value-is ∙ way.line_up.ensures.value)
+  | inr (inl way) ↦ joined_of (way.value-is ∙ way.line_up-in-Middle.ensures.value)
+  | inr (inr (inl way)) ↦ joined_of (way.value-is ∙ way.line_up-in-End.ensures.value)
+  | inr (inr (inr way)) ↦ absurd (other way.in-Between.is)
+]
+
+pub row-starts-returns-clause-inside {𝓁} : row-starts-returns-clause-inside-goal {𝓁}
+row-starts-returns-clause-inside known gap_up fits near =
+    let free : ℕ = known.if-used-space.free in
+    let all = known.prove gap_up fits in
+    let exact : (least : ℕ) → least ≤ free → held (pos least) ≡ pos least =
+        λ least small. held_free free known.args.space least known.args.gap known.args.lengths.now gap_up near small all in
+    elim known.match-spread.branch [
+      | inl way ↦ inside_of (way.value-is ∙ way.line_up.ensures.value) gap_up (grind) near (grind only fits)
+      | inr (inl way) ↦
+          let half : way.hold.result ≡ pos (free / 2) = way.hold.ensures.value ∙ exact (free / 2) omega in
+          inside_of (way.value-is ∙ way.line_up-in-Middle.ensures.value) gap_up (grind only half) near
+              (grind only (half, all))
+      | inr (inr (inl way)) ↦
+          let whole : way.hold-in-End.result ≡ pos free = way.hold-in-End.ensures.value ∙ exact free omega in
+          inside_of (way.value-is ∙ way.line_up-in-End.ensures.value) gap_up (grind only whole) near
+              (grind only (whole, all))
+      | inr (inr (inr way)) ↦
+          let small : way.if-breaks-gt0.value ≤ free =
+              elim way.if-breaks-gt0.branch [ inl some ↦ omega (some.value-is) | inr none ↦ omega (none.value-is) ] in
+          inside_of (way.value-is ∙ way.line_up-in-Between.ensures.value) gap_up (grind) near (grind only (small, all))
+    ]
+
+pub row-starts-returns-clause-filled {𝓁} : row-starts-returns-clause-filled-goal {𝓁}
+row-starts-returns-clause-filled known between gap_up fits near two =
+    let free : ℕ = known.if-used-space.free in
+    let all = known.prove gap_up fits in
+    elim known.match-spread.branch [
+      | inl way ↦ absurd (grind only (between, way.in-Start.is))
+      | inr (inl way) ↦ absurd (grind only (between, way.in-Middle.is))
+      | inr (inr (inl way)) ↦ absurd (grind only (between, way.in-End.is))
+      | inr (inr (inr way)) ↦
+          let breaks : way.saturating_sub-breaks.result + 1 ≡ length known.args.lengths.now = grind in
+          let whole : way.if-breaks-gt0.value ≡ free =
+              elim way.if-breaks-gt0.branch [ inl some ↦ some.value-is | inr none ↦ absurd
+                  (omega (none.if-breaks-gt0.is, breaks, two)) ] in
+          let result_is = (way.value-is ∙ way.line_up-in-Between.ensures.value) in
+          spans_of result_is
+            (ends_of result_is gap_up (grind) near (grind only (whole, all)) (omega only breaks)
+              (λ none. absurd (omega (none, breaks, two))))
+    ]
+
+pub row-starts-returns-clause-at_end {𝓁} : row-starts-returns-clause-at_end-goal {𝓁}
+row-starts-returns-clause-at_end known end gap_up fits near one =
+    let free : ℕ = known.if-used-space.free in
+    let all = known.prove gap_up fits in
+    elim known.match-spread.branch [
+      | inl way ↦ absurd (grind only (end, way.in-Start.is))
+      | inr (inl way) ↦ absurd (grind only (end, way.in-Middle.is))
+      | inr (inr (inl way)) ↦
+          let whole : way.hold-in-End.result ≡ pos free =
+              way.hold-in-End.ensures.value
+                ∙ held_free free known.args.space free known.args.gap known.args.lengths.now gap_up near omega all in
+          ends_of (way.value-is ∙ way.line_up-in-End.ensures.value) gap_up (grind only whole) near
+              (grind only (whole, all)) one (λ _. refl)
+      | inr (inr (inr way)) ↦ absurd (grind only (end, way.in-Between.is))
+    ]
+
+pub row-shrink-loop-item-preserved {𝓁} : row-shrink-loop-item-preserved-goal {𝓁}
+row-shrink-loop-item-preserved known =
+    let item : Item = known.in-Some.field-0.now in
+    let split : known.loop-item.item-iterator ≡ item ∷ known.borrow-next.new = grind in
+    rw (known.push.ensures.value, known.saturating_sub.ensures.value)
+      (one_more known.loop-item.spare (item.length - item.least) (spares known.borrow-next.new)
+        ∙ ap (λ list. known.loop-item.spare ++ spares list) (sym split)
+        ∙ known.loop-item.invariant)
+
+pub row-shrink-prove-2 {𝓁} : row-shrink-prove-2-goal {𝓁}
+row-shrink-prove-2 known =
+    let spare : List ℕ = known.loop-item.spare in
+    let all : ℕ = known.total-all.result in
+    let some : 0 < all = grind in
+    let given : known.deref.result.now ≡ spare = grind in
+    let fits : sum spare < 2 ^ 64 =
+        elim (le_or_lt (2 ^ 64) (sum spare)) [
+          | inl much ↦ absurd (omega (known.total-all.ensures.too_much (omega (much, ap sum given)), some))
+          | inr less ↦ less
+        ] in
+    let all_is : all ≡ sum spare = known.total-all.ensures.value (omega (fits, ap sum given)) ∙ ap sum given in
+    let cut : known.if-missing-all.value ≡ min known.args.missing (sum spare) =
+        elim known.if-missing-all.branch [
+          | inl way ↦ omega (way.value-is, way.if-missing-all.is, all_is)
+          | inr way ↦ omega (way.value-is, way.if-missing-all.is, all_is)
+        ] in
+    let again : known.deref-2.result.now ≡ spare = grind in
+    let ensures = known.share-cuts.ensures in
+    let few : sum known.deref-2.result.now < 2 ^ 64 = omega (fits, ap sum again) in
+    ( subst (λ list. AllBelow known.share-cuts.result list) again (ensures.bounded (omega (cut, ap sum again)) few)
+    , ensures.count ∙ ap length again ∙ ap length known.prove ∙ spares_length known.args.items.now
+    , ensures.whole (omega (some, all_is, ap sum again)) few ∙ cut
+    , fits
+    )
+
+pub row-shrink-returns-then-all-eq0-clause-count {𝓁} : row-shrink-returns-then-all-eq0-clause-count-goal {𝓁}
+row-shrink-returns-then-all-eq0-clause-count known = rw known.requires (lengths_length known.args.items.now)
+
+pub row-shrink-returns-then-all-eq0-clause-shrunk {𝓁} : row-shrink-returns-then-all-eq0-clause-shrunk-goal {𝓁}
+row-shrink-returns-then-all-eq0-clause-shrunk known = rw known.requires (shrunk_same known.args.items.now)
+
+pub row-shrink-returns-then-all-eq0-clause-given {𝓁} : row-shrink-returns-then-all-eq0-clause-given-goal {𝓁}
+row-shrink-returns-then-all-eq0-clause-given known fits enough =
+    let items : List Item = known.args.items.now in
+    let sums : sum (spares items) + sum (leasts items) ≡ sum known.args.lengths =
+        spares_sum items ∙ sym (ap sum known.requires) in
+    let given : known.deref.result.now ≡ spares items = (grind) ∙ known.prove in
+    let none : sum (spares items) ≡ 0 =
+        omega (ap sum given, known.total-all.ensures.value (omega (ap sum given, fits, sums)), known.if-all-eq0.is) in
+    known.requires ∙ least_is items none
+
+pub row-shrink-returns-then-all-eq0-clause-taken {𝓁} : row-shrink-returns-then-all-eq0-clause-taken-goal {𝓁}
+row-shrink-returns-then-all-eq0-clause-taken known fits enough =
+    let items : List Item = known.args.items.now in
+    let sums : sum (spares items) + sum (leasts items) ≡ sum known.args.lengths =
+        spares_sum items ∙ sym (ap sum known.requires) in
+    let given : known.deref.result.now ≡ spares items = (grind) ∙ known.prove in
+    let none : sum (spares items) ≡ 0 =
+        omega (ap sum given, known.total-all.ensures.value (omega (ap sum given, fits, sums)), known.if-all-eq0.is) in
+    omega (none, sums, enough)
+
+pub row-shrink-loop-before-init {𝓁} : row-shrink-loop-before-init-goal {𝓁}
+row-shrink-loop-before-init known =
+    let all : known.into_iter-2.result ≡ known.args.lengths = grind in
+    ( rw (known.with_capacity-shorter.ensures.value, all) refl
+    , omega (ap length all)
+    , rw (all, known.requires) (below_lengths known.args.items.now known.share-cuts.result
+        (subst (λ list. AllBelow known.share-cuts.result list) known.prove known.prove-2.0))
+    )
+
+pub row-shrink-in_bounds-value {𝓁} : row-shrink-in_bounds-value-goal {𝓁}
+row-shrink-in_bounds-value known =
+    let left : known.loop-before.before-iterator ≡ known.in-Some-next.field-0.now ∷ known.borrow-next-2.new = grind in
+    let cuts : length known.deref-3.result.now ≡ length known.share-cuts.result = grind in
+    omega (known.loop-before.invariant.1, ap length left, cuts, known.prove-2.1, ap length known.requires,
+      lengths_length known.args.items.now)
+
+pub row-shrink-overflow_sub-before {𝓁} : row-shrink-overflow_sub-before-goal {𝓁}
+row-shrink-overflow_sub-before known =
+    let left : known.loop-before.before-iterator ≡ known.in-Some-next.field-0.now ∷ known.borrow-next-2.new = grind in
+    (less_next known.share-cuts.result known.loop-before.n known.element-value.value known.in-Some-next.field-0.now
+      known.borrow-next-2.new (grind)
+      (subst (λ list. AllBelow
+          (drop known.loop-before.n known.share-cuts.result) list) left known.loop-before.invariant.2)).0
+
+pub row-shrink-loop-before-preserved {𝓁} : row-shrink-loop-before-preserved-goal {𝓁}
+row-shrink-loop-before-preserved known =
+    let n : ℕ = known.loop-before.n in
+    let cuts : List ℕ = known.share-cuts.result in
+    let x : ℕ = known.in-Some-next.field-0.now in
+    let to_come : List ℕ = known.borrow-next-2.new in
+    let left : known.loop-before.before-iterator ≡ x ∷ to_come = grind in
+    let step = less_next cuts n known.element-value.value x to_come (grind)
+        (subst (λ list. AllBelow (drop n cuts) list) left known.loop-before.invariant.2) in
+    let next : known.n.result ≡ suc n = omega (known.n.is) in
+    rw (known.push-2.ensures.value, next)
+      ( one_more known.loop-before.shorter (x - known.element-value.value) (less to_come (drop (suc n) cuts))
+          ∙ ap (λ list. known.loop-before.shorter ++ list) (sym step.1)
+          ∙ ap (λ list. known.loop-before.shorter ++ less list (drop n cuts)) (sym left)
+          ∙ known.loop-before.invariant.0
+      , omega (known.loop-before.invariant.1, ap length left)
+      , step.2
+      )
+
+pub row-shrink-returns-clause-count {𝓁} : row-shrink-returns-clause-count-goal {𝓁}
+row-shrink-returns-clause-count known = rw known.prove-3
+    (less_length known.args.lengths known.share-cuts.result ∙ ap length known.requires
+        ∙ lengths_length known.args.items.now)
+
+pub row-shrink-returns-clause-shrunk {𝓁} : row-shrink-returns-clause-shrunk-goal {𝓁}
+row-shrink-returns-clause-shrunk known = rw (known.prove-3, known.requires)
+    (less_shrunk known.args.items.now known.share-cuts.result
+      (subst (λ list. AllBelow known.share-cuts.result list) known.prove known.prove-2.0))
+
+pub row-shrink-returns-clause-given {𝓁} : row-shrink-returns-clause-given-goal {𝓁}
+row-shrink-returns-clause-given known fits enough =
+    let items : List Item = known.args.items.now in
+    let sums : sum (spares items) + sum (leasts items) ≡ sum known.args.lengths =
+        spares_sum items ∙ sym (ap sum known.requires) in
+    rw (known.prove-3, known.requires)
+      (less_least items known.share-cuts.result known.prove-2.1
+        (subst (λ list. AllBelow known.share-cuts.result list) known.prove known.prove-2.0)
+        (omega (known.prove-2.2, ap sum known.prove, sums, enough)))
+
+pub row-shrink-returns-clause-taken {𝓁} : row-shrink-returns-clause-taken-goal {𝓁}
+row-shrink-returns-clause-taken known fits enough =
+    let items : List Item = known.args.items.now in
+    let sums : sum (spares items) + sum (leasts items) ≡ sum known.args.lengths =
+        spares_sum items ∙ sym (ap sum known.requires) in
+    let below : AllBelow known.share-cuts.result known.args.lengths =
+        rw known.requires (below_lengths items known.share-cuts.result
+          (subst (λ list. AllBelow known.share-cuts.result list) known.prove known.prove-2.0)) in
+    let all = less_sum known.args.lengths known.share-cuts.result
+        (known.prove-2.1 ∙ sym (lengths_length items) ∙ sym (ap length known.requires)) below in
+    omega (ap sum known.prove-3, all, known.prove-2.2, ap sum known.prove, sums, enough)
+
+pub row-shrink-prove-3 {𝓁} : row-shrink-prove-3-goal {𝓁}
+row-shrink-prove-3 known =
+    let shorter : List ℕ = known.loop-before.shorter in
+    let over : known.loop-before.before-iterator ≡ [] = grind in
+    sym (append-nil shorter)
+      ∙ ap (λ list. shorter ++ less list (drop known.loop-before.n known.share-cuts.result)) (sym over)
+      ∙ known.loop-before.invariant.0
+
+pub row-grow-loop-item-preserved {𝓁} : row-grow-loop-item-preserved-goal {𝓁}
+row-grow-loop-item-preserved known =
+    let item : Item = known.in-Some.field-0.now in
+    let split : known.loop-item.item-iterator ≡ item ∷ known.borrow-next.new = grind in
+    rw known.push.ensures.value
+      (one_more known.loop-item.weights item.weight (weights known.borrow-next.new)
+        ∙ ap (λ list. known.loop-item.weights ++ weights list) (sym split)
+        ∙ known.loop-item.invariant)
+
+pub row-grow-returns-then-total-eq0-clause-count {𝓁} : row-grow-returns-then-total-eq0-clause-count-goal {𝓁}
+row-grow-returns-then-total-eq0-clause-count known = rw known.requires (lengths_length known.args.items.now)
+
+pub row-grow-returns-then-total-eq0-clause-grown {𝓁} : row-grow-returns-then-total-eq0-clause-grown-goal {𝓁}
+row-grow-returns-then-total-eq0-clause-grown known = rw known.requires (grown_same known.args.items.now)
+
+pub row-grow-returns-then-total-eq0-clause-filled {𝓁} : row-grow-returns-then-total-eq0-clause-filled-goal {𝓁}
+row-grow-returns-then-total-eq0-clause-filled known fits =
+    let given : known.deref.result.now ≡ weights known.args.items.now = (grind) ∙ known.prove in
+    inr (full_none known.args.items.now known.args.lengths
+      (omega (ap sum given, known.total.ensures.value (omega (ap sum given, fits)), known.if-total-eq0.is)))
+
+pub row-grow-loop-round-init {𝓁} : row-grow-loop-round-init-goal {𝓁}
+row-grow-loop-round-init known =
+    let items : List Item = known.args.items.now in
+    let given : known.deref.result.now ≡ weights items = (grind) ∙ known.prove in
+    let some : 0 < known.total.result = grind in
+    let few : sum (weights items) < 2 ^ 64 =
+        elim (le_or_lt (2 ^ 64) (sum (weights items))) [
+          | inl much ↦ absurd (omega (known.total.ensures.too_much (omega (much, ap sum given)), some))
+          | inr less ↦ less
+        ] in
+    rw (known.prove, known.requires)
+      ( lengths_length items
+      , weights_length items
+      , going_start items
+      , refl
+      , few
+      , inr (omega (growing_most (weights items), weights_length items))
+      , omega
+      )
+
+pub row-grow-prove-then-left-gt0 {𝓁} : row-grow-prove-then-left-gt0-goal {𝓁}
+row-grow-prove-then-left-gt0 known =
+    let ws : List ℕ = known.loop-round.weights in
+    let left : ℕ = known.loop-round.left in
+    let again : known.deref-then-left-gt0.result.now ≡ ws = grind in
+    let few : sum known.deref-then-left-gt0.result.now < 2 ^ 64 = omega (ap sum again, known.loop-round.invariant.4) in
+    let ensures = known.share-parts.ensures in
+    let value : known.share-parts.result ≡ shares left ws = ensures.parts few ∙ ap (λ list. shares left list) again in
+    let whole : 0 < sum ws → sum known.share-parts.result ≡ left =
+        λ some. ensures.whole (omega (some, ap sum again)) few in
+    let cases : (sum ws ≡ 0) ⊎ (0 < sum ws) = omega in
+    ( value
+    , ensures.count ∙ ap length again
+    , elim cases [
+        | inl none ↦ omega (ap sum value, shares_none ws left none)
+        | inr some ↦ omega (whole some)
+      ]
+    , whole
+    )
+
+pub row-grow-overflow_sub-left {𝓁} : row-grow-overflow_sub-left-goal {𝓁}
+row-grow-overflow_sub-left known =
+    let part_at : get_elem? known.share-parts.result known.loop-n.n ≡ Some known.element-value-2.value = grind in
+    omega (sum_drop known.share-parts.result known.loop-n.n known.element-value-2.value part_at,
+        known.loop-n.invariant.8,
+      known.min-given.ensures.value)
+
+pub row-grow-loop-n-preserved {𝓁} : row-grow-loop-n-preserved-goal {𝓁}
+row-grow-loop-n-preserved known =
+    let items : List Item = known.args.items.now in
+    let n : ℕ = known.loop-n.n in
+    let ws : List ℕ = known.loop-n.weights in
+    let xs : List ℕ = known.loop-n.lengths in
+    let parts : List ℕ = known.share-parts.result in
+    let first : List ℕ = known.loop-round.weights in
+    let item : Item = known.element-items.value in
+    let x : ℕ = known.element-value.value in
+    let part : ℕ = known.element-value-2.value in
+    let given : ℕ = known.min-given.result in
+    let was = known.loop-n.invariant in
+    let below : n < length items = grind in
+    let weight = has_some ws n (omega (below, was.1)) in
+    let w : ℕ = weight.0 in
+    let x_at : get_elem? xs n ≡ Some x = grind in
+    let part_at : get_elem? parts n ≡ Some part = grind in
+    let given_is : given ≡ min part (item.most - x) = grind in
+    let longer : known.borrow-deref_mut-then-left-gt0.new ≡ set xs n (x + given) = grind in
+    let next : known.n.result ≡ suc n = omega (known.n.is) in
+    let left_is : known.left.result ≡ known.loop-n.left - given = known.left.is in
+    let to_come : sum (drop n parts) ≡ part + sum (drop (suc n) parts) = sum_drop parts n part part_at in
+    let same = drop_same ws first n w was.6 weight.1 in
+    let idle : w ≡ 0 → part ≡ 0 = λ none.
+        shares_idle first known.loop-round.left n part (same.1 ∙ ap Some none)
+          (subst (λ list. get_elem? list n ≡ Some part) known.prove-then-left-gt0.0 part_at) in
+    let handed : sum (set xs n (x + given)) + (known.loop-n.left - given) ≡ sum known.args.lengths + known.args.free =
+        omega (sum_set xs n x (x + given) x_at, was.3, was.8, to_come, given_is) in
+    let size : length (set xs n (x + given)) ≡ length items = length-set xs n (x + given) ∙ was.0 in
+    elim known.if-given-part.branch [
+      | inl way ↦
+          let some : 0 < w = grind only (idle, way.if-given-part.is) in
+          let all_it_may : given ≡ item.most - x = omega (given_is, way.if-given-part.is) in
+          let lighter : known.if-given-part.weights ≡ set ws n 0 = grind in
+          let fewer : growing (set ws n 0) + 1 ≡ growing ws = growing_set ws n w weight.1 some in
+          rw (longer, lighter, next, left_is)
+            ( size
+            , length-set ws n 0 ∙ was.1
+            , going_set items ws xs n item w x 0 (x + given) known.element-items.is weight.1 x_at was.2
+                (λ going. rw all_it_may (going_fills item w x some going))
+            , handed
+            , omega (sum_set ws n w 0 weight.1, was.4)
+            , omega (below)
+            , drop_set ws n 0 ∙ same.0
+            , omega (fewer, was.7)
+            , omega (to_come, was.8, given_is)
+            , λ _. inr (omega (fewer, was.7))
+            )
+      | inr way ↦
+          let all_of_it : given ≡ part = omega (given_is, way.if-given-part.is) in
+          rw (longer, way.weights-is, next, left_is)
+            ( size
+            , was.1
+            , subst (λ list. AllGoing items list (set xs n (x + given))) (set_same ws n w weight.1)
+                (going_set items ws xs n item w x w (x + given) known.element-items.is weight.1 x_at was.2
+                  (λ going. rw all_of_it (going_takes item w x part idle (omega (all_of_it, given_is)) going)))
+            , handed
+            , was.4
+            , omega (below)
+            , same.0
+            , was.7
+            , omega (to_come, was.8, all_of_it)
+            , (λ some. elim (was.9 some) [
+                | inl exact ↦ inl (omega (exact, to_come, all_of_it))
+                | inr fewer ↦ inr fewer
+              ])
+            )
+    ]
+
+pub row-grow-loop-round-preserved {𝓁} : row-grow-loop-round-preserved-goal {𝓁}
+row-grow-loop-round-preserved known =
+    let was = known.loop-n.invariant in
+    let first : List ℕ = known.loop-round.weights in
+    let all : ℕ = length known.args.items.now in
+    let round : known.round.result ≡ known.loop-round.round + 1 = known.round.is in
+    let more : known.loop-round.round < all = grind in
+    let some_left : 0 < known.loop-round.left = known.if-left-gt0.is in
+    let over : all ≤ known.loop-n.n = grind in
+    let none_to_come : sum (drop known.loop-n.n known.share-parts.result) ≡ 0 =
+        sum_drop_all known.share-parts.result known.loop-n.n
+          (omega (known.prove-then-left-gt0.1, known.loop-round.invariant.1, over)) in
+    let cases : (sum first ≡ 0) ⊎ (0 < sum first) = omega in
+    let done : (known.loop-n.left ≡ 0) ⊎ (growing known.loop-n.weights + known.round.result ≤ all) =
+        elim cases [
+          | inl none ↦ inr (omega (growing_none first none, was.7, more, round))
+          | inr some ↦ elim (was.9 some) [
+              | inl exact ↦ inl (exact ∙ none_to_come)
+              | inr fewer ↦ elim known.loop-round.invariant.5 [
+                  | inl nothing ↦ absurd (omega (nothing, some_left))
+                  | inr before ↦ inr (omega (before, fewer, round))
+                ]
+            ]
+        ] in
+    (was.0, was.1, was.2, was.3, was.4, done, omega (more, round))
+
+pub row-grow-returns-clause-grown {𝓁} : row-grow-returns-clause-grown-goal {𝓁}
+row-grow-returns-clause-grown known =
+    let was = known.loop-round.invariant in
+    going_grown known.args.items.now known.loop-round.weights known.loop-round.lengths was.1 was.2
+
+pub row-grow-returns-clause-filled {𝓁} : row-grow-returns-clause-filled-goal {𝓁}
+row-grow-returns-clause-filled known _ =
+    let was = known.loop-round.invariant in
+    let over : (known.loop-round.left ≡ 0) ⊎ (length known.args.items.now ≤ known.loop-round.round) = grind in
+    let all_out : known.loop-round.left ≡ 0 → sum known.loop-round.lengths ≡ sum known.args.lengths + known.args.free =
+        λ none. omega (none, was.3) in
+    elim over [
+      | inl none ↦ inl (all_out none)
+      | inr last ↦ elim was.5 [
+          | inl none ↦ inl (all_out none)
+          | inr few ↦ inr (going_full known.args.items.now known.loop-round.weights known.loop-round.lengths was.1 was.2
+              (omega (few, last)))
+        ]
+    ]
+
+pub row-fit-loop-item-preserved {𝓁} : row-fit-loop-item-preserved-goal {𝓁}
+row-fit-loop-item-preserved known =
+    let item : Item = known.in-Some.field-0.now in
+    let split : known.loop-item.item-iterator ≡ item ∷ known.borrow-next.new = grind in
+    rw known.push.ensures.value
+      (one_more known.loop-item.lengths item.length (lengths known.borrow-next.new)
+        ∙ ap (λ list. known.loop-item.lengths ++ lengths list) (sym split)
+        ∙ known.loop-item.invariant)
+
+pub row-fit-prove {𝓁} : row-fit-prove-goal {𝓁}
+row-fit-prove known =
+    let over : known.loop-item.item-iterator ≡ [] = grind in
+    let all : known.loop-item.lengths ≡ lengths known.args.items.now =
+        sym (append-nil known.loop-item.lengths) ∙ ap (λ list. known.loop-item.lengths ++ lengths list) (sym over)
+          ∙ known.loop-item.invariant in
+    let given : known.deref.result.now ≡ known.loop-item.lengths = grind in
+    (all, known.exactly_used-used.ensures.value ∙ ap (λ list. used known.args.gap list) (given ∙ all))
+
+pub row-fit-returns-clause-count {𝓁} : row-fit-returns-clause-count-goal {𝓁}
+row-fit-returns-clause-count known =
+    elim known.if-used-space.branch [
+      | inl way ↦ ap length way.value-is ∙ way.grow.ensures.count
+      | inr rest ↦ elim rest.if-space-used.branch [
+          | inl way ↦ ap length (rest.value-is ∙ way.value-is) ∙ way.shrink.ensures.count
+          | inr way ↦ ap length ((rest.value-is ∙ way.value-is) ∙ known.prove.0) ∙ lengths_length known.args.items.now
+        ]
+    ]
+
+pub row-fit-returns-clause-grown {𝓁} : row-fit-returns-clause-grown-goal {𝓁}
+row-fit-returns-clause-grown known fits =
+    elim known.if-used-space.branch [
+      | inl way ↦ rw way.value-is way.grow.ensures.grown
+      | inr rest ↦ elim rest.if-space-used.branch [
+          | inl way ↦ absurd (grind only (known.prove.1, known.space.is, way.if-space-used.is, fits))
+          | inr way ↦ rw ((rest.value-is ∙ way.value-is) ∙ known.prove.0) (grown_same known.args.items.now)
+        ]
+    ]
+
+pub row-fit-returns-clause-within {𝓁} : row-fit-returns-clause-within-goal {𝓁}
+row-fit-returns-clause-within known fits =
+    let items : List Item = known.args.items.now in
+    let gap : ℤ = known.args.gap in
+    let result : List ℕ = known.if-used-space.value in
+    let size : length result ≡ length (lengths items) =
+        row-fit-returns-clause-count known ∙ sym (lengths_length items) in
+    let moves = used_moves gap result (lengths items) size in
+    let had : sum known.loop-item.lengths ≡ sum (lengths items) = ap sum known.prove.0 in
+    elim known.if-used-space.branch [
+      | inl way ↦ 
+          let small = way.length_of.ensures.small (grind only way.if-used-space.is) in
+          let within = way.grow.ensures.within in
+          grind only (moves, small, within, had, way.value-is, known.prove.1, known.space.is)
+      | inr rest ↦ elim rest.if-space-used.branch [
+          | inl way ↦ absurd (grind only (known.prove.1, known.space.is, way.if-space-used.is, fits))
+          | inr way ↦ 
+              let same : result ≡ lengths items = (rest.value-is ∙ way.value-is) ∙ known.prove.0 in rw same fits
+        ]
+    ]
+
+pub row-fit-returns-clause-filled {𝓁} : row-fit-returns-clause-filled-goal {𝓁}
+row-fit-returns-clause-filled known gap_up fits few =
+    let items : List Item = known.args.items.now in
+    let gap : ℤ = known.args.gap in
+    let result : List ℕ = known.if-used-space.value in
+    let size : length result ≡ length (lengths items) =
+        row-fit-returns-clause-count known ∙ sym (lengths_length items) in
+    let moves = used_moves gap result (lengths items) size in
+    let had : sum known.loop-item.lengths ≡ sum (lengths items) = ap sum known.prove.0 in
+    elim known.if-used-space.branch [
+      | inl way ↦ 
+          let up = used_up gap (lengths items) gap_up in
+          let free = way.length_of.ensures.value (grind only way.if-used-space.is)
+              (grind only (up, known.prove.1, known.space.is, known.ranges.space)) in
+          elim (way.grow.ensures.filled few) [
+            | inl all ↦ inl (grind only (moves, free, all, had, way.value-is, known.prove.1, known.space.is))
+            | inr full ↦ inr (rw way.value-is full)
+          ]
+      | inr rest ↦ elim rest.if-space-used.branch [
+          | inl way ↦ absurd (grind only (known.prove.1, known.space.is, way.if-space-used.is, fits))
+          | inr way ↦ 
+              let same : result ≡ lengths items = (rest.value-is ∙ way.value-is) ∙ known.prove.0 in
+              inl (rw same (grind only (known.prove.1, known.space.is, way.if-space-used.is, rest.if-used-space.is)))
+        ]
+    ]
+
+pub row-fit-returns-clause-shrunk {𝓁} : row-fit-returns-clause-shrunk-goal {𝓁}
+row-fit-returns-clause-shrunk known long =
+    elim known.if-used-space.branch [
+      | inl way ↦ absurd (grind only (known.prove.1, known.space.is, way.if-used-space.is, long))
+      | inr rest ↦ elim rest.if-space-used.branch [
+          | inl way ↦ rw (rest.value-is ∙ way.value-is) way.shrink.ensures.shrunk
+          | inr way ↦ rw ((rest.value-is ∙ way.value-is) ∙ known.prove.0) (shrunk_same known.args.items.now)
+        ]
+    ]
+
+pub row-fit-returns-clause-just_fits {𝓁} : row-fit-returns-clause-just_fits-goal {𝓁}
+row-fit-returns-clause-just_fits known gap_up long short enough =
+    let items : List Item = known.args.items.now in
+    let gap : ℤ = known.args.gap in
+    let result : List ℕ = known.if-used-space.value in
+    let size : length result ≡ length (lengths items) =
+        row-fit-returns-clause-count known ∙ sym (lengths_length items) in
+    let moves = used_moves gap result (lengths items) size in
+    let had : sum known.loop-item.lengths ≡ sum (lengths items) = ap sum known.prove.0 in
+    let leasts_move =
+        used_moves gap (leasts items) (lengths items) (leasts_length items ∙ sym (lengths_length items)) in
+    let sums = spares_sum items in
+    let few : sum (lengths items) < 2 ^ 32 =
+        let below = sum_used gap (lengths items) gap_up in grind only (below, short) in
+    elim known.if-used-space.branch [
+      | inl way ↦ absurd (grind only (known.prove.1, known.space.is, way.if-used-space.is, long))
+      | inr rest ↦ elim rest.if-space-used.branch [
+          | inl way ↦ 
+              let missing = way.length_of-then-space-used.ensures.value (grind only way.if-space-used.is)
+                  (grind only (known.prove.1, known.space.is, short)) in
+              let taken = way.shrink.ensures.taken (omega (few, had))
+                  (grind only (missing, leasts_move, enough, had, known.prove.1, known.space.is)) in
+              grind only (moves, missing, taken, had, rest.value-is, way.value-is, known.prove.1, known.space.is)
+          | inr way ↦ 
+              let same : result ≡ lengths items = (rest.value-is ∙ way.value-is) ∙ known.prove.0 in
+              rw same (grind only (known.prove.1, known.space.is, way.if-space-used.is, long))
+        ]
+    ]
+
+pub row-fit-returns-clause-all_least {𝓁} : row-fit-returns-clause-all_least-goal {𝓁}
+row-fit-returns-clause-all_least known gap_up long short =
+    let items : List Item = known.args.items.now in
+    let gap : ℤ = known.args.gap in
+    let result : List ℕ = known.if-used-space.value in
+    let size : length result ≡ length (lengths items) =
+        row-fit-returns-clause-count known ∙ sym (lengths_length items) in
+    let moves = used_moves gap result (lengths items) size in
+    let had : sum known.loop-item.lengths ≡ sum (lengths items) = ap sum known.prove.0 in
+    let leasts_move =
+        used_moves gap (leasts items) (lengths items) (leasts_length items ∙ sym (lengths_length items)) in
+    let sums = spares_sum items in
+    let few : sum (lengths items) < 2 ^ 32 =
+        let below = sum_used gap (lengths items) gap_up in grind only (below, short) in
+    elim known.if-used-space.branch [
+      | inl way ↦ absurd (grind only (known.prove.1, known.space.is, way.if-used-space.is, long, leasts_move, sums))
+      | inr rest ↦ elim rest.if-space-used.branch [
+          | inl way ↦ 
+              let missing = way.length_of-then-space-used.ensures.value (grind only way.if-space-used.is)
+                  (grind only (known.prove.1, known.space.is, short)) in
+              (rest.value-is ∙ way.value-is)
+                ∙ way.shrink.ensures.given (omega (few, had))
+                    (grind only (missing, leasts_move, long, had, known.prove.1, known.space.is))
+          | inr way ↦ 
+              let none : sum (spares items) ≡ 0 =
+                  grind only (known.prove.1, known.space.is, way.if-space-used.is, long, leasts_move, sums) in
+              (rest.value-is ∙ way.value-is) ∙ known.prove.0 ∙ least_is items none
+        ]
+    ]
+
+pub row-needed-loop-item-2-preserved {𝓁} : row-needed-loop-item-2-preserved-goal {𝓁}
+row-needed-loop-item-2-preserved known =
+    let items : List Item = known.args.items.now in
+    let gap : ℤ = known.args.gap in
+    let all : ℕ = known.loop-item.all in
+    let item : Item = known.in-Some-next.field-0.now in
+    let to_come : List Item = known.borrow-next-2.new in
+    let before : ℕ = known.loop-item-2.room in
+    let room : ℕ = known.if-weight-eq0.room in
+    let was = known.loop-item-2.invariant in
+    let split : known.loop-item-2.item-iterator ≡ item ∷ to_come = grind in
+    let first = fixed_first item to_come in
+    let sum_is : known.loop-item-2.used +ℤ after gap (fixed (item ∷ to_come)) ≡ after gap (fixed items) -ℤ gap =
+        subst (λ list. known.loop-item-2.used +ℤ after gap (fixed list) ≡ after gap (fixed items) -ℤ gap) split was.0 in
+    let one_less : length known.loop-item-2.item-iterator ≡ suc (length to_come) = ap length split in
+    let least : (other : ℕ) → Enough other all items → (before ≤ other) × Enough other all (item ∷ to_come) =
+        λ other enough.
+          let both = was.6 other enough in (both.0, subst (λ list. Enough other all list) split both.1) in
+    let enough : (before ≡ 536870911)
+        ⊎ ((other : ℕ) → before ≤ other → Enough other all (item ∷ to_come) → Enough other all items) =
+        subst (λ list. (before ≡ 536870911) ⊎
+            ((other : ℕ) → before ≤ other → Enough other all list → Enough other all items))
+          split was.5 in
+    let small : item.length < 2 ^ 32 = grind in
+    elim known.if-weight-eq0.branch [
+      | inl way ↦
+          let none : item.weight ≡ 0 = way.if-weight-eq0.is in
+          let used_is : known.if-weight-eq0.used ≡ known.loop-item-2.used +ℤ gap +ℤ pos item.length =
+              grind only (way.used-is, way.used-3.is, known.used-2.is) in
+          ( let sums = ap (λ list. after gap list) (first.0 none) in grind only (sums, sum_is, used_is)
+          , omega (one_less, was.1)
+          , grind only (used_is, was.2, one_less, was.1, small, known.ranges.gap)
+          , grind only (used_is, was.3, one_less, was.1, small, known.ranges.gap)
+          , rw way.room-is was.4
+          , rw way.room-is (elim enough [
+              | inl most ↦ inl most
+              | inr so_far ↦ inr (λ other more rest. so_far other more (inl none, rest))
+            ])
+          , rw way.room-is (λ other all_have. let both = least other all_have in (both.0, both.1.1))
+          )
+      | inr way ↦
+          let some : item.weight ≢ 0 = way.if-weight-eq0.is in
+          let used_is : known.if-weight-eq0.used ≡ known.loop-item-2.used +ℤ gap = way.used-is ∙ known.used-2.is in
+          let own : ℕ = way.room_for.result in
+          let room_is : room ≡ max before own = way.room-is ∙ way.max-room.ensures.value in
+          ( let sums = ap (λ list. after gap list) (first.1 some) in grind only (sums, sum_is, used_is)
+          , omega (one_less, was.1)
+          , grind only (used_is, was.2, one_less, was.1, known.ranges.gap)
+          , grind only (used_is, was.3, one_less, was.1, known.ranges.gap)
+          , omega (room_is, was.4, way.room_for.ensures.small)
+          , elim enough [
+              | inl most ↦ inl (omega (room_is, most, way.room_for.ensures.small))
+              | inr so_far ↦ elim way.room_for.ensures.enough [
+                  | inl most ↦ inl (omega (room_is, most, was.4))
+                  | inr has ↦ inr (λ other more rest.
+                      so_far other (omega (room_is, more))
+                        (inr (enough_more item.length item.weight all own other has (omega (room_is, more))), rest))
+                ]
+            ]
+          , (λ other all_have.
+              let both = least other all_have in
+              let own_least : own ≤ other = elim both.1.0 [
+                  | inl none ↦ absurd (some none)
+                  | inr has ↦ way.room_for.ensures.least other has
+                ] in
+              (omega (room_is, both.0, own_least), both.1.1))
+          )
+    ]
+
+pub row-needed-returns {𝓁} : row-needed-returns-goal {𝓁}
+row-needed-returns known fits =
+    let items : List Item = known.args.items.now in
+    let gap : ℤ = known.args.gap in
+    let room : ℕ = known.loop-item-2.room in
+    let was = known.loop-item-2.invariant in
+    let some : 0 < length (fixed items) =
+        let more : 0 < length items = grind in omega (more, fixed_length items) in
+    let over : known.loop-item.item-iterator ≡ [] = grind in
+    let over_too : known.loop-item-2.item-iterator ≡ [] = grind in
+    let all_is : known.loop-item.all ≡ sum (weights items) =
+        omega (known.loop-item.invariant fits, ap (λ list. sum (weights list)) over) in
+    let sum_is : known.loop-item-2.used ≡ used gap (fixed items) =
+        let whole =
+            subst (λ list. known.loop-item-2.used +ℤ after gap (fixed list) ≡ after gap
+                (fixed items) -ℤ gap) over_too was.0 in
+        let used_so = used_is gap (fixed items) some in
+        grind only (whole, used_so) in
+    ( room
+    , known.hold.ensures.value ∙ ap (λ sum. held (sum +ℤ pos room)) sum_is
+    , elim was.5 [
+        | inl most ↦ inl most
+        | inr so_far ↦ inr (subst (λ all. Enough room all items) all_is
+            (so_far room omega (subst (λ list. Enough room known.loop-item.all list) (sym over_too) tt)))
+      ]
+    , (λ other all_have. (was.6 other (subst (λ all. Enough other all items) (sym all_is) all_have)).0)
+    )

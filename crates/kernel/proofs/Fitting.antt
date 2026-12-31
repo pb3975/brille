@@ -1,0 +1,304 @@
+-- What handing out room, and taking it back, does to the lengths of items.
+
+from Prim.Native.Nat use suc, zero
+from RattleGenerated.Prelude use
+    List, None, Option, Some, [], cond, drop, eqb, inl, inr, length, max, min, pos, refl, ℕ, ℤ, ⊤, ◌*◌, ◌++◌, ◌+◌,
+    ◌+ℤ◌, ◌-◌,
+    ◌-ℤ◌, ◌/◌, ◌<◌, ◌<ℤ◌, ◌^◌, ◌↔◌, ◌∷◌, ◌≡◌, ◌≢◌, ◌≤◌, ◌≤ℤ◌, ◌⊎◌
+from Rattle.brille_kernel.specs use
+    AllBelow, AllGoing, Full, Going, Grown, Shrunk, after, fixed, growing, leasts, lengths, less, shares, spares,
+        sum, used,
+    weights
+from Rattle.brille_kernel.types use row-Item as Item
+from native.List use get_elem?, set
+from native.Nat use mul-le-mul_right
+from std.Path use ap, subst, sym, ◌∙◌
+
+pub le_or_lt : (a b : ℕ) → (a ≤ b) ⊎ (b < a)
+le_or_lt a b = omega
+
+-- ---- Sums and gaps
+
+after_moves : (gap : ℤ) (xs ys : List ℕ) → length xs ≡ length ys
+    → after gap xs +ℤ pos (sum ys) ≡ after gap ys +ℤ pos (sum xs)
+after_moves _ [] [] _ = refl
+after_moves _ [] (_ ∷ _) same = absurd (omega only same)
+after_moves _ (_ ∷ _) [] same = absurd (omega only same)
+after_moves gap (x ∷ xs) (y ∷ ys) same = let rest = after_moves gap xs ys (omega only same) in grind only rest
+
+-- With as many children, only the sum of their lengths makes a row longer.
+pub used_moves : (gap : ℤ) (xs ys : List ℕ) → length xs ≡ length ys
+    → used gap xs +ℤ pos (sum ys) ≡ used gap ys +ℤ pos (sum xs)
+used_moves _ [] [] _ = refl
+used_moves _ [] (_ ∷ _) same = absurd (omega only same)
+used_moves _ (_ ∷ _) [] same = absurd (omega only same)
+used_moves gap (x ∷ xs) (y ∷ ys) same = let rest = after_moves gap xs ys (omega only same) in grind only rest
+
+sum_after : (gap : ℤ) (xs : List ℕ) → pos 0 ≤ℤ gap → pos (sum xs) ≤ℤ after gap xs
+sum_after _ [] _ = grind
+sum_after gap (x ∷ rest) up = let more = sum_after gap rest up in grind only (more, up)
+
+pub sum_used : (gap : ℤ) (xs : List ℕ) → pos 0 ≤ℤ gap → pos (sum xs) ≤ℤ used gap xs
+sum_used _ [] _ = grind
+sum_used gap (x ∷ rest) up = let more = sum_after gap rest up in grind only more
+
+-- ---- Items
+
+pub one_more : (front : List ℕ) (x : ℕ) (rest : List ℕ) → (front ++ [ x ]) ++ rest ≡ front ++ (x ∷ rest)
+one_more [] _ _ = refl
+one_more (y ∷ front) x rest = ap (λ list. y ∷ list) (one_more front x rest)
+
+pub lengths_length : (items : List Item) → length (lengths items) ≡ length items
+lengths_length [] = refl
+lengths_length (_ ∷ rest) = omega (lengths_length rest)
+
+pub weights_length : (items : List Item) → length (weights items) ≡ length items
+weights_length [] = refl
+weights_length (_ ∷ rest) = omega (weights_length rest)
+
+pub leasts_length : (items : List Item) → length (leasts items) ≡ length items
+leasts_length [] = refl
+leasts_length (_ ∷ rest) = omega (leasts_length rest)
+
+pub spares_length : (items : List Item) → length (spares items) ≡ length items
+spares_length [] = refl
+spares_length (_ ∷ rest) = omega (spares_length rest)
+
+pub grown_same : (items : List Item) → Grown items (lengths items)
+grown_same [] = tt
+grown_same (_ ∷ rest) = (omega, omega, λ _. refl, grown_same rest)
+
+pub shrunk_same : (items : List Item) → Shrunk items (lengths items)
+shrunk_same [] = tt
+shrunk_same (_ ∷ rest) = (omega, omega, shrunk_same rest)
+
+pub full_none : (items : List Item) (xs : List ℕ) → sum (weights items) ≡ 0 → Full items xs
+full_none [] _ _ = tt
+full_none (_ ∷ _) [] _ = tt
+full_none (item ∷ rest) (_ ∷ xs) none = (inl (omega only none), full_none rest xs (omega only none))
+
+pub spares_sum : (items : List Item) → sum (spares items) + sum (leasts items) ≡ sum (lengths items)
+spares_sum [] = refl
+spares_sum (_ ∷ rest) = omega (spares_sum rest)
+
+pub least_is : (items : List Item) → sum (spares items) ≡ 0 → lengths items ≡ leasts items
+least_is [] _ = refl
+least_is (item ∷ rest) none =
+    let here : item.length ≡ min item.length item.least = omega only none in
+    ap (λ x. x ∷ lengths rest) here ∙ ap (λ list. min item.length item.least ∷ list) (least_is rest (omega only none))
+
+-- ---- Growing
+
+pub going_start : (items : List Item) → AllGoing items (weights items) (lengths items)
+going_start [] = tt
+going_start (_ ∷ rest) = ((omega, omega, inl (refl, λ _. refl)), going_start rest)
+
+pub growing_most : (ws : List ℕ) → growing ws ≤ length ws
+growing_most [] = omega
+growing_most (zero ∷ rest) = omega (growing_most rest)
+growing_most (suc _ ∷ rest) = omega (growing_most rest)
+
+pub growing_none : (ws : List ℕ) → sum ws ≡ 0 → growing ws ≡ 0
+growing_none [] _ = refl
+growing_none (zero ∷ rest) none = growing_none rest (omega only none)
+growing_none (suc _ ∷ _) none = absurd (omega only none)
+
+pub going_grown : (items : List Item) (ws xs : List ℕ) → length ws ≡ length items → AllGoing items ws xs
+    → Grown items xs
+going_grown [] _ _ _ _ = tt
+going_grown (_ ∷ _) [] _ same _ = absurd (omega only same)
+going_grown (_ ∷ _) (_ ∷ _) [] _ _ = tt
+going_grown (item ∷ items) (w ∷ ws) (x ∷ xs) same all =
+    ( all.0.0
+    , all.0.1
+    , (λ idle. elim all.0.2 [
+        | inl still ↦ still.1 (still.0 ∙ idle)
+        | inr full ↦ absurd (omega (idle, full.2))
+      ])
+    , going_grown items ws xs (omega only same) all.1
+    )
+
+pub going_full : (items : List Item) (ws xs : List ℕ) → length ws ≡ length items → AllGoing items ws xs → growing ws ≡ 0
+    → Full items xs
+going_full [] _ _ _ _ _ = tt
+going_full (_ ∷ _) [] _ same _ _ = absurd (omega only same)
+going_full (_ ∷ _) (_ ∷ _) [] _ _ _ = tt
+going_full (_ ∷ _) (suc _ ∷ _) (_ ∷ _) _ _ none = absurd (omega only none)
+going_full (item ∷ items) (zero ∷ ws) (x ∷ xs) same all none =
+    ( elim all.0.2 [ inl still ↦ inl (sym still.0) | inr full ↦ inr full.1 ]
+    , going_full items ws xs (omega only same) all.1 none
+    )
+
+pub sum_set : (xs : List ℕ) (n x y : ℕ) → get_elem? xs n ≡ Some x → sum (set xs n y) + x ≡ sum xs + y
+sum_set [] _ _ _ found = absurd (grind only found)
+sum_set (z ∷ rest) zero x y found = let here : z ≡ x = grind only found in omega (here)
+sum_set (_ ∷ rest) (suc n) x y found = omega (sum_set rest n x y found)
+
+pub growing_set : (ws : List ℕ) (n w : ℕ) → get_elem? ws n ≡ Some w → 0 < w → growing (set ws n 0) + 1 ≡ growing ws
+growing_set [] _ _ found _ = absurd (grind only found)
+growing_set (zero ∷ _) zero w found some = absurd (let here : 0 ≡ w = grind only found in omega (here, some))
+growing_set (suc _ ∷ _) zero _ _ _ = omega
+growing_set (zero ∷ rest) (suc n) w found some = growing_set rest n w found some
+growing_set (suc _ ∷ rest) (suc n) w found some = omega (growing_set rest n w found some)
+
+pub drop_set : (ws : List ℕ) (n v : ℕ) → drop (suc n) (set ws n v) ≡ drop (suc n) ws
+drop_set [] _ _ = refl
+drop_set (_ ∷ _) zero _ = refl
+drop_set (_ ∷ rest) (suc n) v = drop_set rest n v
+
+-- What two lists have in common from `n` on, they have after that too, and at `n`.
+pub drop_same : (xs ys : List ℕ) (n x : ℕ) → drop n xs ≡ drop n ys → get_elem? xs n ≡ Some x
+    → (drop (suc n) xs ≡ drop (suc n) ys) × (get_elem? ys n ≡ Some x)
+drop_same [] _ _ _ _ found = absurd (grind only found)
+drop_same (_ ∷ _) [] zero _ same _ = absurd (grind only same)
+drop_same (_ ∷ xs) (_ ∷ ys) zero x same found = (grind only same, grind only (same, found))
+drop_same (_ ∷ xs) [] (suc n) x same found = drop_same xs [] n x (same ∙ drop_none n) found
+  where
+    drop_none : (n : ℕ) → ◌≡◌ {A = List ℕ} [] (drop n [])
+    drop_none zero = refl
+    drop_none (suc _) = refl
+drop_same (_ ∷ xs) (_ ∷ ys) (suc n) x same found = drop_same xs ys n x same found
+
+pub sum_drop : (xs : List ℕ) (n x : ℕ) → get_elem? xs n ≡ Some x → sum (drop n xs) ≡ x + sum (drop (suc n) xs)
+sum_drop [] _ _ found = absurd (grind only found)
+sum_drop (z ∷ rest) zero x found = let here : z ≡ x = grind only found in omega (here)
+sum_drop (_ ∷ rest) (suc n) x found = sum_drop rest n x found
+
+pub sum_drop_all : (xs : List ℕ) (n : ℕ) → length xs ≤ n → sum (drop n xs) ≡ 0
+sum_drop_all [] zero _ = refl
+sum_drop_all [] (suc _) _ = refl
+sum_drop_all (_ ∷ _) zero over = absurd (omega only over)
+sum_drop_all (_ ∷ rest) (suc n) over = sum_drop_all rest n (omega only over)
+
+pub going_set : (items : List Item) (ws xs : List ℕ) (n : ℕ) (item : Item) (w x more y : ℕ)
+    → get_elem? items n ≡ Some item → get_elem? ws n ≡ Some w → get_elem? xs n ≡ Some x
+    → AllGoing items ws xs → (Going item w x → Going item more y) → AllGoing items (set ws n more) (set xs n y)
+going_set [] _ _ _ _ _ _ _ _ _ _ _ _ _ = tt
+going_set (_ ∷ _) [] _ _ _ _ _ _ _ _ found _ _ _ = absurd (grind only found)
+going_set (_ ∷ _) (_ ∷ _) [] _ _ _ _ _ _ _ _ found _ _ = absurd (grind only found)
+going_set (it ∷ _) (v ∷ _) (z ∷ _) zero item w x more y item_is w_is x_is all step =
+    let one : it ≡ item = grind only item_is in
+    let two : v ≡ w = grind only w_is in
+    let three : z ≡ x = grind only x_is in
+    ( subst (λ it. Going it more y) (sym one)
+        (step (subst (λ it. Going it w x) one (subst (λ v. Going it v x) two (subst (λ z. Going it v z) three all.0))))
+    , all.1
+    )
+going_set (_ ∷ items) (_ ∷ ws) (_ ∷ xs) (suc n) item w x more y item_is w_is x_is all step =
+    (all.0, going_set items ws xs n item w x more y item_is w_is x_is all.1 step)
+
+pub set_same : (xs : List ℕ) (n x : ℕ) → get_elem? xs n ≡ Some x → set xs n x ≡ xs
+set_same [] _ _ _ = refl
+set_same (z ∷ rest) zero x found = let here : x ≡ z = grind only found in ap (λ x. x ∷ rest) here
+set_same (z ∷ rest) (suc n) x found = ap (λ list. z ∷ list) (set_same rest n x found)
+
+-- An item takes all of its part, or as much as it may, and then it grows no more.
+pub going_takes : (item : Item) (w x part : ℕ) → (w ≡ 0 → part ≡ 0) → part ≤ item.most - x
+    → Going item w x → Going item w (x + part)
+going_takes item w x part idle small going =
+    ( omega (going.0)
+    , omega (going.1, small)
+    , elim going.2 [
+        | inl still ↦ inl (still.0, λ none. omega (still.1 none, idle none))
+        | inr full ↦ inr (full.0, omega (full.1), full.2)
+      ]
+    )
+
+pub going_fills : (item : Item) (w x : ℕ) → 0 < w → Going item w x → Going item 0 (x + (item.most - x))
+going_fills item w x some going =
+    ( omega (going.0)
+    , omega (going.1)
+    , inr (refl, omega, elim going.2 [ inl still ↦ omega (still.0, some) | inr full ↦ full.2 ])
+    )
+
+-- A weight of 0 gets nothing.
+pub shares_idle : (ws : List ℕ) (space n part : ℕ) → get_elem? ws n ≡ Some 0 → get_elem? (shares space ws) n ≡ Some part
+    → part ≡ 0
+shares_idle [] _ _ _ found _ = absurd (grind only found)
+shares_idle (w ∷ rest) space zero part found part_is =
+    let none : w ≡ 0 = grind only found in
+    let value : space * w / (w + sum rest) ≡ part = grind only part_is in
+    sym value ∙ ap (λ w. space * w / (w + sum rest)) none ∙ nothing (sum rest)
+  where
+    nothing : (n : ℕ) → space * 0 / (0 + n) ≡ 0
+    nothing zero = omega
+    nothing (suc _) = grind
+shares_idle (w ∷ rest) space (suc n) part found part_is =
+    shares_idle rest (space - space * w / (w + sum rest)) n part found part_is
+
+pub shares_none : (ws : List ℕ) (space : ℕ) → sum ws ≡ 0 → sum (shares space ws) ≡ 0
+shares_none [] _ _ = refl
+shares_none (w ∷ rest) space none =
+    let here : space * w / (w + sum rest) ≡ 0 =
+        shares_idle (w ∷ rest) space 0 (space * w / (w + sum rest))
+            (let is : w ≡ 0 = omega only none in ap Some is) refl in
+    omega (here, shares_none rest (space - space * w / (w + sum rest)) (omega only none))
+
+-- ---- Shrinking
+
+pub less_length : (xs ys : List ℕ) → length (less xs ys) ≡ length xs
+less_length [] _ = refl
+less_length (_ ∷ _) [] = refl
+less_length (_ ∷ xs) (_ ∷ ys) = omega (less_length xs ys)
+
+pub below_lengths : (items : List Item) (cuts : List ℕ) → AllBelow cuts (spares items) → AllBelow cuts (lengths items)
+below_lengths [] [] _ = tt
+below_lengths [] (_ ∷ _) _ = tt
+below_lengths (_ ∷ _) [] _ = tt
+below_lengths (_ ∷ rest) (_ ∷ cuts) all = (omega (all.0), below_lengths rest cuts all.1)
+
+pub less_shrunk : (items : List Item) (cuts : List ℕ) → AllBelow cuts (spares items)
+    → Shrunk items (less (lengths items) cuts)
+less_shrunk [] _ _ = tt
+less_shrunk (item ∷ rest) [] _ = (omega, omega, shrunk_same rest)
+less_shrunk (_ ∷ rest) (_ ∷ cuts) all = (omega (all.0), omega, less_shrunk rest cuts all.1)
+
+pub less_sum : (xs ys : List ℕ) → length ys ≡ length xs → AllBelow ys xs → sum (less xs ys) + sum ys ≡ sum xs
+less_sum [] [] _ _ = refl
+less_sum [] (_ ∷ _) same _ = absurd (omega only same)
+less_sum (_ ∷ _) [] same _ = absurd (omega only same)
+less_sum (_ ∷ xs) (_ ∷ ys) same all = omega (less_sum xs ys (omega only same) all.1, all.0)
+
+below_sum : (xs ys : List ℕ) → length xs ≡ length ys → AllBelow xs ys → sum xs ≤ sum ys
+below_sum [] _ _ _ = omega
+below_sum (_ ∷ _) [] same _ = absurd (omega only same)
+below_sum (_ ∷ xs) (_ ∷ ys) same all = omega (below_sum xs ys (omega only same) all.1, all.0)
+
+-- If all that can be given is taken, each item is as short as it can get.
+pub less_least : (items : List Item) (cuts : List ℕ) → length cuts ≡ length items → AllBelow cuts (spares items)
+    → sum (spares items) ≤ sum cuts → less (lengths items) cuts ≡ leasts items
+less_least [] _ _ _ _ = refl
+less_least (_ ∷ _) [] same _ _ = absurd (omega only same)
+less_least (item ∷ rest) (cut ∷ cuts) same all enough =
+    let others : sum cuts ≤ sum (spares rest) =
+        below_sum cuts (spares rest) (omega (same, spares_length rest)) all.1 in
+    let here : item.length - cut ≡ min item.length item.least = omega (all.0, others, enough) in
+    ap (λ x. x ∷ less (lengths rest) cuts) here
+      ∙ ap (λ list. min item.length item.least ∷ list)
+          (less_least rest cuts (omega only same) all.1 (omega (all.0, enough)))
+
+-- One item is cut, and its cut is no more than it.
+pub less_next : (ys : List ℕ) (n y x : ℕ) (rest : List ℕ) → get_elem? ys n ≡ Some y → AllBelow (drop n ys) (x ∷ rest)
+    → (y ≤ x) × (less (x ∷ rest) (drop n ys) ≡ (x - y) ∷ less rest (drop (suc n) ys)) × AllBelow (drop (suc n) ys) rest
+less_next [] _ _ _ _ found _ = absurd (grind only found)
+less_next (z ∷ ys) zero y x rest found all =
+    let here : z ≡ y = grind only found in
+    (omega (here, all.0), ap (λ z. (x - z) ∷ less rest ys) here, all.1)
+less_next (_ ∷ ys) (suc n) y x rest found all = less_next ys n y x rest found all
+
+-- ---- How much room is enough
+
+pub fixed_length : (items : List Item) → length (fixed items) ≡ length items
+fixed_length [] = refl
+fixed_length (_ ∷ rest) = omega (fixed_length rest)
+
+pub fixed_first : (item : Item) (rest : List Item)
+    → (item.weight ≡ 0 → fixed (item ∷ rest) ≡ item.length ∷ fixed rest)
+    × (item.weight ≢ 0 → fixed (item ∷ rest) ≡ 0 ∷ fixed rest)
+fixed_first item rest = (λ none. grind, λ some. grind)
+
+-- What is enough for one item stays so with more room.
+pub enough_more : (long weight all room other : ℕ) → long * all ≤ room * weight → room ≤ other
+    → long * all ≤ other * weight
+enough_more long weight all room other enough more =
+    let grown : room * weight ≤ other * weight = mul-le-mul_right weight more in omega (enough, grown)

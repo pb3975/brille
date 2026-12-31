@@ -2,6 +2,7 @@
 
 use super::blend::blend;
 use super::pixels::fill;
+use super::row::{Item, LONGEST, Spread, fit, needed, starts, used};
 use super::share::share;
 use super::span::{Bounds, Place, Span, offset, topmost};
 
@@ -44,4 +45,53 @@ fn a_fill_stays_in_its_row() {
     assert!(row == [0, 0, 7, 7]);
     fill(&mut row, 3, 1, 9);
     assert!(row == [0, 0, 7, 7]);
+}
+
+const FIXED: Item = Item { length: 20, least: 20, most: 20, weight: 0 };
+
+#[test]
+fn children_follow_each_other() {
+    let lengths = [20, 30, 10];
+    assert!(used(&lengths, 5) == 70 && used(&[], 5) == 0);
+    assert!(starts(&lengths, 5, 81, Spread::Start)[..] == [0, 25, 60]);
+    assert!(starts(&lengths, 5, 81, Spread::Middle)[..] == [5, 30, 65]);
+    assert!(starts(&lengths, 5, 81, Spread::End)[..] == [11, 36, 71]);
+    assert!(starts(&lengths, 5, 81, Spread::Between)[..] == [0, 30, 71]);
+    assert!(starts(&lengths, -5, 10, Spread::End)[..] == [0, 15, 40]);
+}
+
+#[test]
+fn what_one_cannot_take_goes_to_the_others() {
+    let grows = Item { length: 0, least: 0, most: u32::MAX, weight: 1 };
+    assert!(fit(&[FIXED, grows, grows], 5, 101)[..] == [20, 35, 36]);
+    assert!(fit(&[FIXED, Item { most: 10, ..grows }, grows], 5, 101)[..] == [20, 10, 61]);
+    assert!(fit(&[FIXED, Item { most: 10, ..grows }], 5, 101)[..] == [20, 10]);
+}
+
+#[test]
+fn what_is_missing_comes_from_those_that_can_give() {
+    let shrinks = Item { length: 40, least: 10, ..FIXED };
+    assert!(fit(&[FIXED, shrinks, shrinks], 5, 90)[..] == [20, 30, 30]);
+    assert!(fit(&[FIXED, shrinks, shrinks], 5, 9)[..] == [20, 10, 10]);
+}
+
+#[test]
+fn equal_parts_need_as_much_as_the_longest() {
+    let (short, long) = (Item { length: 10, weight: 1, ..FIXED }, Item { length: 31, weight: 1, ..FIXED });
+    assert!(needed(&[FIXED, short, long], 5) == 92 && needed(&[], 5) == 0);
+    assert!(needed(&[Item { weight: 3, ..short }, Item { weight: 1, ..short }], 0) == 40);
+}
+
+#[test]
+fn a_sum_stops_at_the_longest() {
+    let all = [Item { length: u32::MAX, least: 0, most: u32::MAX, weight: u32::MAX }; 9];
+    let lengths = [u32::MAX; 9];
+    for gap in [i32::MIN, 0, i32::MAX] {
+        for spread in [Spread::Start, Spread::Middle, Spread::End, Spread::Between] {
+            assert!(starts(&lengths, gap, u32::MAX, spread).len() == 9);
+        }
+        assert!(fit(&all, gap, 0).len() == 9 && fit(&all, gap, u32::MAX).len() == 9);
+    }
+    assert!(used(&lengths, 0) == LONGEST && used(&lengths, i32::MIN) == LONGEST && used(&[0; 9], i32::MIN) == -LONGEST);
+    assert!(needed(&all, 0) == LONGEST);
 }

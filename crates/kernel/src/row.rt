@@ -1,0 +1,336 @@
+//! The children of a row, along it: how long each one is, and where it starts. A column is the same, downward.
+//!
+//! Lengths are in any unit, as long as it is the same one. What would be further than `LONGEST` stops there, so nothing
+//! overflows, however many children there are and however long they are.
+
+use super::share::{share, total};
+
+/// The furthest that a row goes, and the longest that it says it is.
+pub const LONGEST: i32 = 536_870_911;
+
+/// A child, before the room that is left goes to those that grow, or what is missing comes from those that shrink.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub struct Item {
+    pub length: u32,
+    /// How short it can get, if there is too little room. One that is shorter already stays as it is.
+    pub least: u32,
+    /// How long it can get, if there is room left. One that is longer already stays as it is.
+    pub most: u32,
+    /// Its part of the room that is left. If it is 0, the child doesn't grow.
+    pub weight: u32,
+}
+
+/// What happens to room that is left when each child has its length.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Spread {
+    Start,
+    Middle,
+    End,
+    /// It goes between the children, in equal parts. The later ones get what rounding leaves.
+    Between,
+}
+
+/// The nearest whole number that is no further from 0 than `LONGEST`.
+#[total]
+fn hold(at: i128) -> i32
+    ensures { result ≡ specs.held at }
+{
+    if at > LONGEST as i128 {
+        LONGEST
+    } else if at < -(LONGEST as i128) {
+        -LONGEST
+    } else {
+        at as i32
+    }
+}
+
+/// The nearest length.
+#[total]
+fn length_of(room: i128) -> u32
+    ensures value { pos 0 ≤ℤ room → room <ℤ pos (2 ^ 32) → pos result ≡ room }
+    ensures small { pos 0 ≤ℤ room → pos result ≤ℤ room }
+{
+    if room < 0 {
+        0
+    } else if room > u32::MAX as i128 {
+        u32::MAX
+    } else {
+        room as u32
+    }
+}
+
+/// The lengths and the gaps between them.
+#[total]
+fn exactly_used(lengths: &[u32], gap: i32) -> i128
+    ensures value { result ≡ specs.used gap lengths.now }
+    ensures small { (result ≤ℤ pos (2 ^ 100)) × (pos 0 ≤ℤ result +ℤ pos (2 ^ 100)) }
+{
+    let count = lengths.len();
+    if count == 0 {
+        return 0;
+    }
+    let mut used: i128 = -(gap as i128);
+    for &length in lengths {
+        used += gap as i128 + length as i128;
+    }
+    used
+}
+
+/// How long a row is with children of these lengths and a gap between each two.
+#[total]
+pub fn used(lengths: &[u32], gap: i32) -> i32
+    ensures { result ≡ specs.held (specs.used gap lengths.now) }
+{
+    hold(exactly_used(lengths, gap))
+}
+
+/// Where each child starts: after the one before it, the gap, and its part of the room if that goes between them.
+///
+/// No two overlap unless the gap is negative. If the lengths and the gaps fit into the space, then all are inside, and
+/// `Between` and `End` have the last one end where the space does. What would start further than `LONGEST` starts there.
+#[total]
+pub fn starts(lengths: &[u32], gap: i32, space: u32, spread: Spread) -> Vec<i32>
+    ensures count { length result ≡ length lengths.now }
+    ensures order { specs.InOrder gap lengths.now result }
+    ensures apart { pos 0 ≤ℤ gap → specs.Apart lengths.now result }
+    ensures joined { spread ≢ types.row-Spread.Between → specs.Joined gap lengths.now result }
+    ensures inside {
+        pos 0 ≤ℤ gap → specs.used gap lengths.now ≤ℤ pos space → space ≤ 536870911 →
+            specs.AllInside space lengths.now result
+    }
+    ensures filled {
+        spread ≡ types.row-Spread.Between → pos 0 ≤ℤ gap → specs.used gap lengths.now ≤ℤ pos space →
+            space ≤ 536870911 → 2 ≤ length lengths.now →
+            specs.Spans space lengths.now result
+    }
+    ensures at_end {
+        spread ≡ types.row-Spread.End → pos 0 ≤ℤ gap → specs.used gap lengths.now ≤ℤ pos space →
+            space ≤ 536870911 → 1 ≤ length lengths.now →
+            specs.EndsAt space lengths.now result
+    }
+{
+    let used = exactly_used(lengths, gap);
+    let mut free = 0;
+    if used < space as i128 {
+        free = length_of(space as i128 - used);
+    }
+    prove! {
+        pos 0 ≤ℤ gap → specs.used gap lengths.now ≤ℤ pos space → specs.used gap lengths.now +ℤ pos free ≡ pos space
+    };
+    match spread {
+        Spread::Start => line_up(lengths, gap, 0, 0, 0),
+        Spread::Middle => line_up(lengths, gap, hold((free / 2) as i128), 0, 0),
+        Spread::End => line_up(lengths, gap, hold(free as i128), 0, 0),
+        Spread::Between => {
+            let breaks = lengths.len().saturating_sub(1);
+            line_up(lengths, gap, 0, if breaks > 0 { free } else { 0 }, breaks)
+        }
+    }
+}
+
+/// Puts one child after the other, the first one at `at`. `left` goes to the first `breaks` gaps, in equal parts.
+#[total]
+fn line_up(lengths: &[u32], gap: i32, at: i32, left: u32, breaks: usize) -> Vec<i32>
+    ensures { result ≡ specs.lined_up at gap left breaks lengths.now }
+{
+    let (mut at, mut left, mut breaks) = (at, left, breaks);
+    let mut starts = Vec::with_capacity(lengths.len());
+    for &length in lengths {
+        starts.push(at);
+        let mut part = 0;
+        if breaks > 0 {
+            part = (left as u64 / breaks as u64) as u32;
+            left -= part;
+            breaks -= 1;
+        }
+        at = hold(at as i128 + length as i128 + gap as i128 + part as i128);
+    }
+    starts
+}
+
+/// How long each child is in a row that has this much space.
+///
+/// If there is room left, the lengths and the gaps then fill the space, unless all that grow are as long as they may
+/// get. If some is missing, they fill it too, unless all that can be shorter are as short as they can get.
+#[total]
+pub fn fit(items: &[Item], gap: i32, space: u32) -> Vec<u32>
+    ensures count { length result ≡ length items.now }
+    ensures grown { specs.used gap (specs.lengths items.now) ≤ℤ pos space → specs.Grown items.now result }
+    ensures within {
+        specs.used gap (specs.lengths items.now) ≤ℤ pos space → specs.used gap result ≤ℤ pos space
+    }
+    ensures filled {
+        pos 0 ≤ℤ gap → specs.used gap (specs.lengths items.now) ≤ℤ pos space →
+            specs.sum (specs.weights items.now) < 2 ^ 64 →
+            (specs.used gap result ≡ pos space) ⊎ specs.Full items.now result
+    }
+    ensures shrunk { pos space ≤ℤ specs.used gap (specs.lengths items.now) → specs.Shrunk items.now result }
+    ensures just_fits {
+        pos 0 ≤ℤ gap → pos space ≤ℤ specs.used gap (specs.lengths items.now) →
+            specs.used gap (specs.lengths items.now) <ℤ pos (2 ^ 32) →
+            specs.used gap (specs.leasts items.now) ≤ℤ pos space → specs.used gap result ≡ pos space
+    }
+    ensures all_least {
+        pos 0 ≤ℤ gap → pos space ≤ℤ specs.used gap (specs.leasts items.now) →
+            specs.used gap (specs.lengths items.now) <ℤ pos (2 ^ 32) → result ≡ specs.leasts items.now
+    }
+{
+    let mut lengths = Vec::with_capacity(items.len());
+    for item in items {
+        lengths.push(item.length);
+    }
+    let used = exactly_used(&lengths, gap);
+    prove! { (lengths ≡ specs.lengths items.now) × (used ≡ specs.used gap (specs.lengths items.now)) };
+    let space = space as i128;
+    if used < space {
+        grow(items, lengths, length_of(space - used))
+    } else if space < used {
+        shrink(items, lengths, length_of(used - space))
+    } else {
+        lengths
+    }
+}
+
+/// Hands out room to the items that grow. What one can't take, since it reaches its limit, goes to the others.
+#[total]
+fn grow(items: &[Item], lengths: Vec<u32>, free: u32) -> Vec<u32>
+    requires { lengths ≡ specs.lengths items.now }
+    ensures count { length result ≡ length items.now }
+    ensures grown { specs.Grown items.now result }
+    ensures within { specs.sum result ≤ specs.sum lengths + free }
+    ensures filled {
+        specs.sum (specs.weights items.now) < 2 ^ 64 →
+            (specs.sum result ≡ specs.sum lengths + free) ⊎ specs.Full items.now result
+    }
+{
+    let mut lengths = lengths;
+    let mut weights = Vec::with_capacity(items.len());
+    for item in items {
+        weights.push(item.weight);
+    }
+    prove! { weights ≡ specs.weights items.now };
+    if total(&weights) == 0 {
+        return lengths;
+    }
+    let mut left = free;
+    // Each round either hands out everything, or an item reaches its limit in it.
+    let mut round = 0;
+    while round < items.len() && left > 0 {
+        let parts = share(left, &weights);
+        prove! {
+            (parts ≡ specs.shares left weights) × (length parts ≡ length weights) × (specs.sum parts ≤ left)
+                × (0 < specs.sum weights → specs.sum parts ≡ left)
+        };
+        let mut n = 0;
+        while n < items.len() {
+            let room = items[n].most.saturating_sub(lengths[n]);
+            let part = parts[n];
+            let given = part.min(room);
+            if given < part {
+                weights[n] = 0;
+            }
+            lengths[n] += given;
+            left -= given;
+            n += 1;
+        }
+        round += 1;
+    }
+    lengths
+}
+
+/// Takes what is missing from the items that can be shorter, each in proportion to how much it can give.
+#[total]
+fn shrink(items: &[Item], lengths: Vec<u32>, missing: u32) -> Vec<u32>
+    requires { lengths ≡ specs.lengths items.now }
+    ensures count { length result ≡ length items.now }
+    ensures shrunk { specs.Shrunk items.now result }
+    ensures given {
+        specs.sum lengths < 2 ^ 64 → specs.sum lengths ≤ specs.sum (specs.leasts items.now) + missing →
+            result ≡ specs.leasts items.now
+    }
+    ensures taken {
+        specs.sum lengths < 2 ^ 64 → specs.sum (specs.leasts items.now) + missing ≤ specs.sum lengths →
+            specs.sum result + missing ≡ specs.sum lengths
+    }
+{
+    let mut spare = Vec::with_capacity(items.len());
+    for item in items {
+        spare.push(item.length.saturating_sub(item.least));
+    }
+    prove! { spare ≡ specs.spares items.now };
+    let all = total(&spare);
+    if all == 0 {
+        return lengths;
+    }
+    let cuts = share(if (missing as u64) < all { missing } else { all as u32 }, &spare);
+    prove! {
+        specs.AllBelow cuts spare × (length cuts ≡ length items.now) × (specs.sum cuts ≡ min missing (specs.sum spare))
+            × (specs.sum spare < 2 ^ 64)
+    };
+    let mut shorter = Vec::with_capacity(items.len());
+    let mut n = 0;
+    for &before in &lengths {
+        shorter.push(before - cuts[n]);
+        n += 1;
+    }
+    prove! { shorter ≡ specs.less lengths cuts };
+    shorter
+}
+
+/// How long a row has to be so that each child has its length, once those that grow have taken their parts of the room
+/// that the others leave. Three equal parts need three times the longest one.
+///
+/// It is no longer than it has to be, and never longer than `LONGEST`.
+#[total]
+pub fn needed(items: &[Item], gap: i32) -> i32
+    ensures {
+        specs.sum (specs.weights items.now) < 2 ^ 64 →
+            (room : ℕ) × (result ≡ specs.held (specs.used gap (specs.fixed items.now) +ℤ pos room))
+                × ((room ≡ 536870911) ⊎ specs.Enough room (specs.sum (specs.weights items.now)) items.now)
+                × ((other : ℕ) → specs.Enough other (specs.sum (specs.weights items.now)) items.now → room ≤ other)
+    }
+{
+    if items.len() == 0 {
+        return 0;
+    }
+    let mut all: u64 = 0;
+    for item in items {
+        all = all.saturating_add(item.weight as u64);
+    }
+    let mut used: i128 = -(gap as i128);
+    let mut room: u32 = 0;
+    for item in items {
+        used += gap as i128;
+        if item.weight == 0 {
+            used += item.length as i128;
+        } else {
+            room = room.max(room_for(item.length, item.weight, all));
+        }
+    }
+    hold(used + room as i128)
+}
+
+/// The least room of which an item with this weight, out of all of them, gets this length. It is `LONGEST` if that is
+/// less.
+#[total]
+fn room_for(length: u32, weight: u32, all: u64) -> u32
+    requires { 0 < weight }
+    ensures enough { (result ≡ 536870911) ⊎ (length * all ≤ result * weight) }
+    ensures small { result ≤ 536870911 }
+    ensures least { (other : ℕ) → length * all ≤ other * weight → result ≤ other }
+{
+    let longest = LONGEST as u64;
+    match (length as u64).checked_mul(all) {
+        Some(product) => {
+            let room = product / weight as u64;
+            if room >= longest {
+                longest as u32
+            } else if room * (weight as u64) < product {
+                room as u32 + 1
+            } else {
+                room as u32
+            }
+        }
+        None => longest as u32,
+    }
+}

@@ -1,6 +1,6 @@
 //! Dividing a length among several items.
 //!
-//! Layout uses this both ways: to hand out the room that is left to the items that grow, and to take back the room
+//! `row` uses this both ways: to hand out the room that is left to the items that grow, and to take back the room
 //! that is missing from the items that shrink.
 
 /// Divides `space` in proportion to `weights`, which have to add up to less than 2^64. Otherwise every part is 0, and no
@@ -34,8 +34,9 @@ pub fn share(space: u32, weights: &[u32]) -> Vec<u32>
 
 /// The sum of the weights, or 0 if that needs more than 64 bits.
 #[total]
-fn total(weights: &[u32]) -> u64
-    ensures { specs.sum weights.now < 2 ^ 64 → result ≡ specs.sum weights.now }
+pub(crate) fn total(weights: &[u32]) -> u64
+    ensures value { specs.sum weights.now < 2 ^ 64 → result ≡ specs.sum weights.now }
+    ensures too_much { 2 ^ 64 ≤ specs.sum weights.now → result ≡ 0 }
 {
     let mut sum: u64 = 0;
     for &weight in weights {

@@ -2,12 +2,13 @@
 //!
 //! Layout, clipping, hit testing and plain fills use the functions here. They work on integers, so that their contracts
 //! are exact. What is around them is in the Rust dialect, and proved only to be memory safe. That includes the code
-//! that makes a list of weights from a row, or a list of rectangles from the elements of a window.
+//! that makes a list of items from a row, or a list of rectangles from the elements of a window.
 
 #![targets("x86_64-linux")]
 
 pub mod blend;
 pub mod pixels;
+pub mod row;
 pub mod share;
 pub mod span;
 
