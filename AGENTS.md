@@ -13,7 +13,7 @@
 | `examples` | `counter`, whose code is in the README, `hello`, `gallery` with the components, and `monitor` |
 | `bench` | How fast Brille is: a scene to measure, a script and its results |
 | `fonts` | The fonts' licenses, and the script that makes the embedded versions |
-| `tools` | Everything below. `harness` is the program that runs a crate's tests, and `probe` an app for `window_test.py` |
+| `tools` | Everything below. `harness` is the program that runs a crate's tests, and `probe` an app for `window_test.py` and `touchpad_test.py` |
 
 The six larger apps and the film are in [brille-apps](https://github.com/pb3975/brille-apps), which has this repository as a submodule. Its scripts use those in `tools`, so try them there too if you change one.
 
@@ -26,6 +26,7 @@ Only `crates/kernel` has contracts. The rest is in the Rust dialect, for which t
 | Command | What it does |
 |---|---|
 | `tools/window_test.py` | Uses `build/dev/gallery` in a real X11 window, and compares every pixel with a headless run. Build that first. It also builds a small app of its own, `tools/probe`. Needs Python, Xvfb and xdotool |
+| `tools/touchpad_test.py` | Scrolls in real windows with a virtual touchpad, in a Sway that has no screen, since Xvfb has none. CI doesn't run it, so do so when you change how the pointer is read. Build the gallery first. Needs Python, Sway, XWayland, grim and xdotool |
 | `tools/outside_test.sh` | Makes an app in an empty folder as [the guide](docs/guide.md#your-own-app) says, word for word and with the last commit, and builds and tests it. It also checks that `tools/new.sh` makes the same. With `--proofs`, Bazel proves it too |
 | `tools/new.sh` | Makes a repository for a new app, with the counter for a start |
 | `tools/get-rattle.sh` | Gets the compiler and its library, for all but proving. With `--proofs`, for proving too |
