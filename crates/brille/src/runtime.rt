@@ -1,7 +1,7 @@
 //! Runs an app without a window: events go in, and pixels come out. A window, a script and a test all drive this.
 
 use super::canvas::{self, Paint};
-use super::core::{Core, Pulse, visible};
+use super::core::{Core, Notice, Pulse, visible};
 use super::dump;
 use super::edit::{Step, TextEdit};
 use super::el::{El, Handlers};
@@ -125,6 +125,9 @@ const MOST_VIEWS: u32 = 4;
 
 /// The bytes up to which pastes fill a field. It is a single line, and measured anew for each key.
 const LONGEST_LINE: usize = 1 << 16;
+
+/// The bytes of another app's text that a paste takes.
+pub(crate) const LONGEST_PASTE: usize = 64 << 20;
 
 /// Seconds that pass at most between two calls of `App::on_frame`, as after the computer slept.
 const LONGEST_TICK: f32 = 0.1;
@@ -543,13 +546,15 @@ impl<S> Runtime<S> {
                 _ => {}
             }
         }
-        in_field
+        let notice = self.core.notice().filter(|notice| notice.0 == wanted);
+        notice.map(|(_, place)| (place.center().x, place.center().y)).or(in_field)
     }
 
     /// Whether anything shows this text, or has it in its label, be it only a part of that.
     pub fn shows(&mut self, part: &str) -> bool {
         self.settle();
-        (0..self.core.nodes.len()).any(|i| {
+        let is_told = self.core.notice().is_some_and(|notice| notice.0.contains(part));
+        is_told || (0..self.core.nodes.len()).any(|i| {
             let node = &self.core.nodes[i];
             let on_canvas = |mark: &canvas::Mark| matches!(&mark.paint, Paint::Text { text, .. } if text.contains(part));
             self.core.shown[i].is_some()
@@ -697,6 +702,7 @@ impl<S> Runtime<S> {
     }
 
     pub fn button_down(&mut self, button: Button, x: f32, y: f32) {
+        self.drop_notice();
         self.pointer_move(x, y);
         self.settle();
         // While one button is down, the others do nothing.
@@ -1063,7 +1069,7 @@ impl<S> Runtime<S> {
     /// Puts text from the clipboard in the field that has the focus, or gives it to the nearest `on_paste`.
     pub fn paste(&mut self, text: &str) {
         let place = self.pastes_to();
-        self.paste_to(place, text);
+        self.paste_to(place, text, false);
     }
 
     /// What has the focus, for a text that comes later. A menu that asked for the text may only close now, and gives the
@@ -1073,8 +1079,10 @@ impl<S> Runtime<S> {
         self.core.focus
     }
 
-    /// Pastes for what had the focus when the text was asked for. If that is gone by now, nobody gets the text.
-    pub(crate) fn paste_to(&mut self, id: Option<u64>, text: &str) {
+    /// Pastes for what had the focus when the text was asked for. If that is gone by now, nobody gets the text. A notice
+    /// says if there was more of it: if the clipboard has cut it already, which `is_cut` says, or if it is too long for a
+    /// field.
+    pub(crate) fn paste_to(&mut self, id: Option<u64>, text: &str, is_cut: bool) {
         self.settle();
         let place = match id {
             Some(id) => find(&self.core.nodes, id),
@@ -1083,20 +1091,32 @@ impl<S> Runtime<S> {
         let Some(place) = place else {
             return;
         };
+        let mut notice = None;
         if self.core.nodes[place].is_field() {
+            let mut is_too_long = false;
             self.edit(place, |edit| {
                 let kept = edit.text().len() - edit.selected().len();
                 let mut end = text.len().min(LONGEST_LINE.saturating_sub(kept));
                 while !text.is_char_boundary(end) {
                     end -= 1;
                 }
+                is_too_long = end < text.len();
                 edit.insert(&text[..end]);
             });
+            if is_too_long {
+                let text = format!("Only {} KB fit here. The rest was left out.", LONGEST_LINE >> 10);
+                notice = Some(Notice { id: self.core.nodes[place].id, text });
+            }
         } else {
             let mut at = Some(place);
             while let Some(i) = at {
                 if let Some(run) = self.handlers[i].paste.clone() {
+                    if is_cut {
+                        let text = format!("Only the first {} MB were pasted. The rest was left out.", LONGEST_PASTE >> 20);
+                        notice = Some(Notice { id: self.core.nodes[i].id, text });
+                    }
                     let mut tx = Tx::new();
+                    tx.is_partial = is_cut;
                     run(&mut self.state, text, &mut tx);
                     self.absorb(tx);
                     break;
@@ -1104,8 +1124,16 @@ impl<S> Runtime<S> {
                 at = if self.core.nodes[i].style.modal { None } else { self.core.nodes[i].parent };
             }
         }
+        self.core.notice = notice;
         self.settle();
         self.show();
+    }
+
+    /// Whoever goes on has seen the notice.
+    fn drop_notice(&mut self) {
+        if self.core.notice.take().is_some() {
+            self.is_stale = true;
+        }
     }
 
     /// The keys that a field uses itself.
@@ -1172,6 +1200,7 @@ impl<S> Runtime<S> {
     /// does what it usually does: Tab moves the focus, Space and Enter press, Escape dismisses, the Menu key and Shift+F10
     /// open a menu, and Ctrl+Shift+V and Shift+Insert paste.
     pub fn key(&mut self, press: KeyPress) {
+        self.drop_notice();
         self.settle();
         self.hold(press.key);
         if !self.take_key(press) {

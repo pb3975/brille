@@ -8,6 +8,7 @@ use super::style::{Align, Field, Kind, Mark, Position, Side};
 use super::tok::{Theme, motion, theme, type_};
 use super::tree::{Node, find, is_within, key_id, points};
 use brille_kernel::span::{Bounds, topmost};
+use brille_paint::text::Line;
 use brille_paint::{Clip, Color, Fill, Font, Fonts, Item, Pixmap, Point, Rect, Scene};
 use std::collections::HashMap;
 use std::rc::Rc;
@@ -64,6 +65,13 @@ pub struct Pulse {
     pub wake_in: Option<f32>,
 }
 
+/// What the library itself tells the person about an element. It stays until the next key, click or paste, however long
+/// that takes, since time alone doesn't say that someone has read it.
+pub struct Notice {
+    pub id: u64,
+    pub text: String,
+}
+
 /// How long the pointer rests on an element before its `help` shows.
 const HELP_DELAY: f32 = 0.55;
 const BLINK: f32 = 0.53;
@@ -89,6 +97,7 @@ pub struct Core {
     /// The element whose `help` the pointer rests on, and since when.
     helped: Option<u64>,
     rested: f64,
+    pub notice: Option<Notice>,
     pub pressed: Option<u64>,
     pub focus: Option<u64>,
     /// Whether the window itself has the keyboard. If not, no caret shows.
@@ -178,6 +187,7 @@ impl Core {
             hot: None,
             helped: None,
             rested: 0.0,
+            notice: None,
             pressed: None,
             focus: None,
             is_active: true,
@@ -425,8 +435,9 @@ impl Core {
             && ((self.time - self.touched) % ((BLINK * 2.0) as f64)) < (BLINK as f64)
     }
 
+    /// Not beside a notice, which it would cover: both go below what they are about.
     fn shows_help(&self) -> bool {
-        self.pressed.is_none() && since(self.rested, self.time) >= HELP_DELAY && self.help().is_some()
+        self.notice.is_none() && self.pressed.is_none() && since(self.rested, self.time) >= HELP_DELAY && self.help().is_some()
     }
 
     /// When something next changes by itself: the caret blinks, or help appears.
@@ -655,6 +666,9 @@ impl Core {
             n += 1;
         }
         self.show_help(&mut out);
+        if let Some((text, place)) = self.notice_among(&out.shown) {
+            self.show_bubble(text, place, &mut out);
+        }
         self.had = (self.is_lit(), self.shows_help());
         self.scene = Rc::new(out.scene);
         self.shown = out.shown;
@@ -922,11 +936,39 @@ impl Core {
         let (Some(help), Some(shown)) = (&self.nodes[i].style.help, out.shown[i]) else {
             return;
         };
+        self.show_bubble(help, self.bubble(help, shown.rect), out);
+    }
+
+    /// The notice and its place, if there is one. What it is about can be gone, and then it is at the window's bottom.
+    pub fn notice(&self) -> Option<(&str, Rect)> {
+        self.notice_among(&self.shown)
+    }
+
+    fn notice_among(&self, shown: &[Option<Shown>]) -> Option<(&str, Rect)> {
+        let notice = self.notice.as_ref()?;
+        let anchor = find(&self.nodes, notice.id).and_then(|i| shown[i]).map(|shown| shown.rect);
+        let place = self.bubble(&notice.text, anchor.unwrap_or(Rect::new(0.0, 0.0, self.width, self.height)));
+        Some((&notice.text, place))
+    }
+
+    /// The lines of a bubble's text. There is more than one only if the window is narrower than that.
+    fn bubble_lines(&self, text: &str) -> Rc<Vec<Line>> {
+        self.fonts.lines(type_::CAPTION, text, self.width - 2.0 * (MARGIN + 8.0))
+    }
+
+    /// Where a bubble with this text goes, to be next to `anchor`.
+    fn bubble(&self, text: &str, anchor: Rect) -> Rect {
+        let lines = self.bubble_lines(text);
+        let widest = lines.iter().map(|line| line.width).fold(0.0, f32::max);
+        let (w, h) = (widest.ceil() + 16.0, type_::CAPTION.line * lines.len() as f32 + 8.0);
+        let (x, y) = self.beside(anchor, w, h, Side::Below, Align::Center, 7.0);
+        Rect::new(x, y, w, h)
+    }
+
+    fn show_bubble(&self, text: &str, at: Rect, out: &mut Output) {
         let font = type_::CAPTION;
-        let (w, h) = (self.fonts.line(font, help).0.ceil() + 16.0, font.line + 8.0);
-        let (x, y) = self.beside(shown.rect, w, h, Side::Below, Align::Center, 7.0);
         let clip = Clip { bounds: enlarge(Rect::new(0.0, 0.0, self.width, self.height), self.scale).bounds(), round: None };
-        let place = snap(enlarge(Rect::new(x, y, w, h), self.scale));
+        let place = snap(enlarge(at, self.scale));
         let radius = 6.0 * self.scale;
         // It has the other theme's colors, so that it stands out.
         let (fill, color) = (self.theme.text, self.theme.bg);
@@ -939,7 +981,11 @@ impl Core {
         };
         out.scene.push(shadow, clip);
         out.scene.push(Item::Box { rect: place, radius, fill: Fill::Solid(fill) }, clip);
-        self.push_glyphs(font, help, x + 8.0, y + 4.0, color, clip, out);
+        let mut top = at.y + 4.0;
+        for line in self.bubble_lines(text).iter() {
+            self.push_glyphs(font, &text[line.start..line.end], at.x + 8.0, top, color, clip, out);
+            top += font.line;
+        }
     }
 
     // ---- Pixels

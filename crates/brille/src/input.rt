@@ -199,6 +199,7 @@ pub struct Tx {
     pub(crate) pastes: bool,
     pub(crate) title: Option<String>,
     pub(crate) reveal: Option<String>,
+    pub(crate) is_partial: bool,
 }
 
 impl Tx {
@@ -235,6 +236,12 @@ impl Tx {
     /// Does what Ctrl+V does, for a button or a menu.
     pub fn paste(&mut self) {
         self.pastes = true;
+    }
+
+    /// Whether an `on_paste` got only the start of a text, since that was too long. The window tells the person so by
+    /// itself.
+    pub fn is_partial(&self) -> bool {
+        self.is_partial
     }
 
     /// Changes the window's title.

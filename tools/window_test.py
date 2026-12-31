@@ -72,6 +72,10 @@ STEPS = [
         lambda other: other.offer({"UTF8_STRING": b"later"}, wait=0.5), *FIELD, ["key", "ctrl+v"], ["mousemove", "54", "229"], ["click", "1"],
         ["type", "x"], ["key", "Tab"]],
      [*FIELD_HEADLESS, "paste later", "move 54 229", "down 54 229", "up 54 229", "type x", "key Tab"]),
+    # The notice about the rest stays without the key after it, and goes with the next step.
+    ("a notice that a paste was too long", [
+        lambda other: other.offer({"UTF8_STRING": LONG.encode()}), *FIELD, ["key", "ctrl+v"]],
+     [*FIELD_HEADLESS, "paste " + LONG, "includes The rest was left out."]),
     ("the clipboard with Insert and Delete", [
         *FIELD, ["type", "ab"], ["key", "ctrl+a", "ctrl+Insert", "End", "shift+Insert"], ["key", "ctrl+a", "shift+Delete"],
         ["key", "shift+Insert", "shift+Insert"], ["key", "Tab"]],

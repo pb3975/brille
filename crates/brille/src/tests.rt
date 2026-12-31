@@ -381,6 +381,114 @@ fn a_field_takes_the_start_of_a_very_long_paste() {
     assert_eq!(r.state.name.text(), "short");
 }
 
+/// The lines of the tree about notices.
+fn alerts<S>(r: &mut Runtime<S>) -> Vec<String> {
+    r.tree().lines().map(|line| line.trim()).filter(|line| line.starts_with("alert ")).map(|line| line.to_string()).collect()
+}
+
+#[test]
+fn a_notice_says_that_a_field_took_only_the_start() {
+    const NOTICE: &str = "Only 64 KB fit here. The rest was left out.";
+    let mut r = new_form();
+    r.click("name");
+    r.type_text("ab");
+    r.paste(&"c".repeat(65_534));
+    // All of it is there.
+    assert_eq!((r.state.name.text().len(), alerts(&mut r)), (65_536, vec![]));
+
+    r.render();
+    let before = r.pixels().clone();
+    r.paste("d");
+    assert_eq!((r.state.name.text().len(), alerts(&mut r).len()), (65_536, 1));
+    assert!(r.shows("The rest was left out") && r.find_text(NOTICE).is_some());
+    r.render();
+    assert!(!same_pixels(&before, r.pixels()));
+    // Time and the pointer leave it there.
+    r.pointer_move(150.0, 90.0);
+    r.frame(100.0);
+    assert_eq!(alerts(&mut r).len(), 1);
+
+    // What was there comes back, and the notice goes with the key.
+    ctrl(&mut r, 'a');
+    assert!(alerts(&mut r).is_empty() && !r.shows("left out"));
+    r.paste(&"e".repeat(65_537));
+    assert_eq!((r.state.name.text().len(), alerts(&mut r).len()), (65_536, 1));
+    ctrl(&mut r, 'z');
+    assert!(r.state.name.text().starts_with("abc") && alerts(&mut r).is_empty());
+
+    // So it does with a click anywhere, and with a paste that has nothing to tell.
+    r.paste(&"f".repeat(65_537));
+    assert_eq!(alerts(&mut r).len(), 1);
+    r.pointer_down(150.0, 90.0);
+    assert!(alerts(&mut r).is_empty());
+    r.pointer_up(150.0, 90.0);
+    r.click("name");
+    r.paste("g");
+    assert_eq!(alerts(&mut r).len(), 1);
+    r.paste("");
+    assert!(alerts(&mut r).is_empty());
+}
+
+#[test]
+fn a_notice_is_inside_of_the_window() {
+    let view: fn(&TextEdit, &Cx) -> El<TextEdit> = |s, _| {
+        col().full().child(spacer()).child(text_input(s).key("name").h(30.0).autofocus().on_edit(|s: &mut TextEdit| s))
+    };
+    let place = |width: f32, height: f32| {
+        let mut r = Runtime::new(TextEdit::new(""), view, (width, height), ENV);
+        r.paste(&"a".repeat(65_537));
+        let line = alerts(&mut r).concat();
+        let numbers: Vec<f32> = line.rsplit('"').next().unwrap().split([' ', ',', 'x']).filter_map(|n| n.parse().ok()).collect();
+        assert!(numbers[0] >= 6.0 && numbers[1] >= 6.0, "{line}");
+        assert!(numbers[0] + numbers[2] <= width - 5.0 && numbers[1] + numbers[3] <= height - 5.0, "{line}");
+        numbers
+    };
+    // Above a field that is at the bottom, and in more lines if one has no room.
+    let wide = place(400.0, 200.0);
+    assert!(wide[1] + wide[3] < 170.0);
+    let narrow = place(140.0, 120.0);
+    assert!(narrow[3] >= wide[3] * 2.0 - 8.0 && narrow[1] + narrow[3] < 90.0);
+}
+
+#[test]
+fn a_canvas_and_its_app_hear_that_the_clipboard_cut_a_paste() {
+    #[derive(Default)]
+    struct Sheet {
+        pasted: Vec<(String, bool)>,
+        closes: bool,
+    }
+    let view: fn(&Sheet, &Cx) -> El<Sheet> = |s, _| {
+        let sheet = col().key("sheet").h(40.0).help("Paste here").focusable(true).autofocus();
+        let sheet = sheet.on_paste(|s: &mut Sheet, text: &str, tx: &mut Tx| s.pasted.push((text.to_string(), tx.is_partial())));
+        col().full().maybe((!s.closes || s.pasted.is_empty()).then(|| sheet))
+    };
+    for closes in [false, true] {
+        let mut r = Runtime::new(Sheet { closes, ..Sheet::default() }, view, (400.0, 200.0), ENV);
+        let place = r.pastes_to();
+        r.paste_to(place, "start", true);
+        assert_eq!(r.state.pasted, vec![("start".to_string(), true)]);
+        // It is told though what took the text has gone.
+        assert!(r.shows("Only the first 64 MB were pasted. The rest was left out."));
+        assert_eq!(alerts(&mut r).len(), 1);
+        if !closes {
+            // Nothing covers it, not even the help of what the pointer rests on.
+            r.pointer_move(200.0, 20.0);
+            r.render();
+            let before = r.pixels().clone();
+            r.frame(1.0);
+            r.render();
+            assert!(same_pixels(&before, r.pixels()));
+            r.paste_to(place, "all", false);
+            assert_eq!(r.state.pasted[1], ("all".to_string(), false));
+            assert!(alerts(&mut r).is_empty());
+        }
+    }
+    // Nobody took it, so there is nothing to tell.
+    let mut r = show((), |_, _| el().full());
+    r.paste_to(None, "start", true);
+    assert!(alerts(&mut r).is_empty());
+}
+
 #[test]
 fn a_secret_stays_one() {
     let mut r = new_form();
@@ -1540,7 +1648,7 @@ fn a_menu_pastes_into_what_had_the_focus() {
     assert!(r.take_pastes());
     // The text is another app's, and comes later.
     let place = r.pastes_to();
-    r.paste_to(place, "text");
+    r.paste_to(place, "text", false);
     assert_eq!(r.state.0.text(), "text");
 }
 

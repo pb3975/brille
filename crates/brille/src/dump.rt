@@ -10,6 +10,9 @@ use super::tree::{Node, find};
 pub fn tree(core: &Core) -> String {
     let mut out = String::new();
     let _ = node(core, 0, 0, &mut out);
+    if let Some((text, r)) = core.notice() {
+        out.push_str(&format!("  alert {text:?} {},{} {}x{}\n", r.x.round(), r.y.round(), r.w.round(), r.h.round()));
+    }
     out
 }
 

@@ -613,6 +613,14 @@ impl Connection {
         (connection, other)
     }
 
+    /// Gives it these answers before it asks, and the other end, without which it couldn't ask.
+    pub fn answer(&mut self, answers: &[u8]) -> UnixStream {
+        let (own, other) = UnixStream::pair().unwrap();
+        self.stream = Stream::Local(own);
+        self.incoming.extend_from_slice(answers);
+        other
+    }
+
     /// The requests that would be sent now.
     pub fn take_requests(&mut self) -> Vec<Packet> {
         let mut requests = Vec::new();

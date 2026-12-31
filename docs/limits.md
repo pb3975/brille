@@ -12,7 +12,7 @@ Screen readers get nothing. Elements have roles and labels, but only `--tree` sh
 - An app has one window. Its icon is the first letter of its name, or what `App::icon` draws. GNOME shows neither, since it takes icons from installed apps only.
 - What two fingers scroll on a touchpad stops when they do, and doesn't glide on. Pinches do nothing. On a display without XInput 2.1, a touchpad scrolls in the steps of a wheel. So far only a virtual touchpad has been tried, in Sway.
 - Files can't be dropped on a window, the middle button doesn't paste what is selected, and dark or light is the app's choice and not the desktop's.
-- The clipboard takes text only. A paste is cut after 64 MB, and in a field after 64 KB, and nobody is told. What an app copied is gone when it closes, unless the desktop keeps it.
+- The clipboard takes text only. A paste is cut after 64 MB, and in a field after 64 KB. A notice then says that the rest was left out, but only until the next key or click, so who types on at once can miss it. What an app copied is gone when it closes, unless the desktop keeps it.
 - On Hyprland a window follows another scale only after it has moved or got another size, a quarter of a second later. That was tested with a stand-in for Hyprland, and not yet with two monitors.
 - Frames are in step with the screen if the display has the Present extension, as Xorg and XWayland do. On one without it, a clock limits them to 120 a second, and a frame can show in two parts. So can the first one after a pause, on Xorg without a compositor, since it doesn't wait for the screen.
 - If something moves by less than a pixel for each frame of a screen with more than 120 a second, it can come a frame late.

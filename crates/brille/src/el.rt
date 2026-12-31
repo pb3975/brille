@@ -676,7 +676,8 @@ impl<S> El<S> {
     }
 
     /// Runs with the clipboard's text on Ctrl+V, while it or something in it has the focus, but no field has. For
-    /// the root it also runs if nothing has the focus.
+    /// the root it also runs if nothing has the focus. Of a text of another app that is longer than 64 MB it gets the
+    /// start, and `Tx::is_partial` says so.
     pub fn on_paste<F: Fn(&mut S, &str, &mut Tx) + 'static>(mut self, run: F) -> Self {
         self.on.paste = Some(Rc::new(run));
         self
