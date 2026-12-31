@@ -30,8 +30,10 @@ These are [the gallery](../examples/gallery/src/main.rt) in a window of that siz
 |---|---|---|
 | Drawing all 6,400,000 pixels, by page of the gallery | 1.6 to 2.6 ms | 3.0 to 4.2 ms |
 | The same with a dialog over the dimmed page | 3.9 ms | 12.5 ms |
-| The monitor, live, where rows glide to new places each second | 6% of a core | 9% of a core |
-| The same at 2x | 8% of a core | 14% of a core |
+| The monitor, live, where rows glide to new places each second | 4% of a core | 7% of a core |
+| The same at 2x | 6% of a core | 10% of a core |
+
+The two rows of the monitor are from December 31, 2026, with [a sample of their own](samples/monitor.txt). It took 6 to 14% before frames followed the display, since Xvfb shows 60 a second and Brille drew up to 120. On a screen with more of them it takes more.
 
 On Xvfb, the gallery shows its first frame 4 ms after it starts, and takes 6 MB of memory. In a window of 2560x2600 pixels it takes 53 MB. An app where nothing moves waits for events, and uses no CPU.
 

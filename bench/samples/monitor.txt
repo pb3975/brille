@@ -1,0 +1,11 @@
+From bench/window.py on December 31, 2026, while other programs were running too.
+
+$ build/o3/monitor --scale 1
+4% of a core
+$ build/o3/monitor --scale 2
+6% of a core
+$ build/dev/monitor --scale 1
+7% of a core
+$ build/dev/monitor --scale 2
+10% of a core
+load average: 2.61 6.24 5.72
