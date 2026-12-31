@@ -126,6 +126,11 @@ STEPS = [
         lambda other: other.press(1, A, E), lambda other: other.press(1, E, held=ALT_GR), lambda other: other.press(1, A, held=CONTROL),
         lambda other: other.press(2, A, E, Q), lambda other: other.press(0), lambda other: run("setxkbmap", "us"), ["key", "Tab"]],
      [*FIELD_HEADLESS, "type \u0444\u0443\u0439", "key Tab"]),
+    # What was typed waits for the paste, and is still in the layout that it was typed in.
+    ("another layout while keys wait for a paste", [
+        lambda other: other.offer({"UTF8_STRING": b"later"}, wait=0.4), *FIELD, ["key", "ctrl+v"], lambda other: other.press(0, A, Q),
+        lambda other: run("setxkbmap", "fr"), lambda other: time.sleep(1.2), lambda other: run("setxkbmap", "us"), ["key", "Tab"]],
+     [*FIELD_HEADLESS, "paste later", "type aq", "key Tab"]),
     ("keys while the window is on another workspace", [
         *FIELD, lambda other: other.iconify(True), ["type", "elsewhere"], ["key", "Tab"], lambda other: other.iconify(False)],
      [*FIELD_HEADLESS, "type elsewhere", "key Tab"]),

@@ -29,7 +29,6 @@ struct Kept {
     /// How far its content is scrolled.
     scroll: Track,
     scroll_rest: f32,
-    /// How far it can be.
     /// Whether it is scrolled to its end, and stays there if more comes.
     is_at_end: bool,
     /// How far a field's text is moved left, to show the caret.

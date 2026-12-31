@@ -1053,6 +1053,51 @@ fn a_click_in_a_long_list_that_glides_is_no_miss() {
     }
 }
 
+/// The row whose button was pressed.
+type Slots = Option<usize>;
+
+/// A list that an app made itself, with rows that have no key, or that of their place in the window.
+fn slots(has_keys: bool, cx: &Cx) -> El<Slots> {
+    let top = cx.scrolled("list", 20.0);
+    let rows = (top..top + 14).map(|i| {
+        let all = row().full().label("Delete").on_press(move |s: &mut Slots| *s = Some(i));
+        let one = row().h(20.0).inset(Some(0.0), Some(i as f32 * 20.0), Some(0.0), None).child(all);
+        if has_keys { one.key(&format!("slot/{}", i - top)) } else { one }
+    });
+    col().full().child(col().key("list").grow(1.0).scroll().child(row().h(4000.0).children(rows)))
+}
+
+#[test]
+fn a_click_while_a_list_glides_never_presses_another_row() {
+    for view in [|_: &Slots, cx: &Cx| slots(false, cx), |_: &Slots, cx: &Cx| slots(true, cx)] {
+        for (by, before) in [60.0, 120.0, 300.0, 600.0].iter().flat_map(|by| (0..8).map(move |before| (*by, before))) {
+            let mut r = Runtime::new(None, view, (240.0, 205.0), Env { is_dark: false, scale: 1.0 });
+            r.pointer_move(20.0, 50.0);
+            r.wheel(by);
+            (0..before).for_each(|_| { r.frame(1.0 / 60.0); });
+            r.pointer_down(20.0, 50.0);
+            (0..4).for_each(|_| { r.frame(1.0 / 60.0); });
+            r.pointer_up(20.0, 50.0);
+            // The same press with no time in between tells which row that was.
+            let mut same = Runtime::new(None, view, (240.0, 205.0), Env { is_dark: false, scale: 1.0 });
+            same.pointer_move(20.0, 50.0);
+            same.wheel(by);
+            (0..before).for_each(|_| { same.frame(1.0 / 60.0); });
+            same.pointer_down(20.0, 50.0);
+            same.pointer_up(20.0, 50.0);
+            assert!(same.state.is_some() && (r.state.is_none() || r.state == same.state), "{by} {before}: {:?} and not {:?}", r.state, same.state);
+        }
+    }
+    // Once it is still, a click is as any other.
+    let mut r = Runtime::new(None, |_: &Slots, cx: &Cx| slots(false, cx), (240.0, 205.0), Env { is_dark: false, scale: 1.0 });
+    r.pointer_move(20.0, 50.0);
+    r.wheel(60.0);
+    r.finish_motion();
+    r.pointer_down(20.0, 50.0);
+    r.pointer_up(20.0, 50.0);
+    assert_eq!(r.state, Some(5));
+}
+
 #[test]
 fn a_long_list_ends_where_a_layout_does() {
     let mut r = start_many(60_000);

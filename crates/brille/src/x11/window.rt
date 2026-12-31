@@ -589,8 +589,10 @@ impl Window {
         let is_about_window = event.kind() == CLIENT_MESSAGE && event.long(8) == self.atoms.protocols;
         let is_close = is_about_window && event.long(12) == self.atoms.delete;
         let is_pointers = self.pointer.as_ref().is_some_and(|pointer| pointer.is_its(&event));
+        // What was typed before the layout changed is still in the old one.
+        let is_layout = event.kind() == MAPPING || self.xkeyboard.is_some_and(|(_, own)| event.kind() == own);
         // Closing waits too, or else the app would find nothing unsaved while what was typed is still here.
-        if self.is_paused && (is_close || is_pointers || (KEY_PRESS..=FOCUS_OUT).contains(&event.kind())) {
+        if self.is_paused && (is_close || is_pointers || is_layout || (KEY_PRESS..=FOCUS_OUT).contains(&event.kind())) {
             self.later.push_back(event);
             return Ok(());
         }

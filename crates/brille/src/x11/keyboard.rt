@@ -9,6 +9,8 @@ pub struct Keyboard {
     first: u8,
     keys: Vec<Symbols>,
     types: Vec<Type>,
+    /// Whether the types say what Shift does while Caps Lock is on, as those of XKEYBOARD do. Otherwise it takes that back.
+    is_exact: bool,
     /// The accent that waits for its letter.
     accent: Option<u32>,
 }
@@ -96,7 +98,7 @@ impl Keyboard {
             }
             keys.push(Symbols { types: own, width, symbols: numbers(take(&mut rest, count * 4)?), others: about[4] });
         }
-        Some(Keyboard { first: head[17], keys, types, accent: None })
+        Some(Keyboard { first: head[17], keys, types, is_exact: true, accent: None })
     }
 
     /// Reads the older table, which each display has: so many symbols for each key, two of them for each layout and then
@@ -141,7 +143,7 @@ impl Keyboard {
             }
             keys.push(key);
         }
-        Keyboard { first, keys, types, accent: None }
+        Keyboard { first, keys, types, is_exact: false, accent: None }
     }
 
     fn key(&self, code: u8) -> Option<&Symbols> {
@@ -226,9 +228,9 @@ impl Keyboard {
         self.symbol(code, layout, 0).map(|found| found.0).filter(|symbol| (0x61..0x7b).contains(symbol))
     }
 
-    /// Whether a layout has Latin letters.
+    /// Whether a layout has Latin letters. A single one doesn't count: the Bengali layout and two more of India have a `z`.
     fn is_latin(&self, layout: usize) -> bool {
-        (0..=u8::MAX).any(|code| self.letter(code, layout).is_some())
+        (0..=u8::MAX).filter(|code| self.letter(*code, layout).is_some()).count() > 1
     }
 
     /// The Latin letter of a key, for shortcuts. If no layout has such letters, it is that of an American keyboard.
@@ -248,11 +250,14 @@ impl Keyboard {
         let mut key = to_key(symbol)?;
         if kept & CAPS_LOCK != 0 {
             if let Key::Char(c) = key {
-                // The key's own other letter comes first, since it is İ for `i` on a Turkish keyboard.
-                key = match to_key(self.meant(code, state ^ SHIFT).0) {
-                    Some(Key::Char(other)) if c.is_lowercase() && other.is_uppercase() || c.is_uppercase() && other.is_lowercase() => Key::Char(other),
-                    _ => Key::Char(if shift { lower(c) } else { upper(c) }),
-                };
+                // On a Turkish keyboard the capital of `i` is İ, and `ı` is the small letter of I.
+                let other = to_key(self.meant(code, state ^ SHIFT).0);
+                key = Key::Char(match (c, other) {
+                    ('i', Some(Key::Char('İ'))) => 'İ',
+                    ('I', Some(Key::Char('ı'))) if !self.is_exact => 'ı',
+                    _ if shift && !self.is_exact => lower(c),
+                    _ => upper(c),
+                });
             }
         }
         let mods = Mods { shift: shift || symbol == LEFT_TAB, ctrl: has(CONTROL), alt: has(ALT) };
@@ -547,9 +552,27 @@ mod tests {
     }
 
     #[test]
+    fn caps_lock_gives_the_capital_of_the_same_letter() {
+        // `ö` with `é`, as on a Swiss keyboard, and the Georgian `ა` with a Latin A.
+        let exact = Keyboard::from_extension(&answer(&[([3, 0, 0, 0], 1, &[0xf6, 0xe9, 0, 0]), ([3, 0, 0, 0], 1, &[0x10010d0, 0x41, 0, 0])])).unwrap();
+        let types = |held: u16| [24, 25].map(|code| key_of(&exact, code, held));
+        assert_eq!(types(CAPS_LOCK), [Key::Char('Ö'), Key::Char('Ა')].map(Some));
+        assert_eq!(types(CAPS_LOCK | SHIFT), [Key::Char('É'), Key::Char('A')].map(Some));
+        let older = Keyboard::from_core(24, 2, &[0xf6, 0xe9, 0x10010d0, 0x41]);
+        assert_eq!([24, 25].map(|code| key_of(&older, code, CAPS_LOCK)), [Key::Char('Ö'), Key::Char('Ა')].map(Some));
+    }
+
+    #[test]
+    fn a_layout_with_a_single_latin_letter_has_the_shortcuts_of_an_american_one() {
+        // The keys of `a` and `z` on a Bengali keyboard.
+        let k = Keyboard::from_core(38, 2, &[vec![0x10009cb, 0x1000993], vec![0; 26], vec![0x7a, 0x10009af]].concat());
+        assert_eq!([38, 52].map(|code| key_of(&k, code, CONTROL)), [Key::Char('a'), Key::Char('z')].map(Some));
+    }
+
+    #[test]
     fn modifiers_are_those_of_the_type() {
-        // The key of `u` in Neo, which is Home on its fifth level.
-        let k = Keyboard::from_extension(&answer(&[([5, 0, 0, 0], 1, &[0x75, 0x55, 0x5c, 0, 0xff50, 0xff50, 0x8da, 0])])).unwrap();
+        // The key of `u` in Neo, which is Home on its fifth level, and that of `i`.
+        let k = Keyboard::from_extension(&answer(&[([5, 0, 0, 0], 1, &[0x75, 0x55, 0x5c, 0, 0xff50, 0xff50, 0x8da, 0]), ([1, 0, 0, 0], 1, &[0x69, 0x49])])).unwrap();
         let types = [0, SHIFT, ALT_GR, 0x20, 0x20 | SHIFT, 0x20 | ALT_GR].map(|held| key_of(&k, 24, held));
         assert_eq!(types, [Key::Char('u'), Key::Char('U'), Key::Char('\\'), Key::Home, Key::Home, Key::Char('⊂')].map(Some));
         assert_eq!(k.read(24, 0x20 | CONTROL), Some(KeyPress { key: Key::Char('u'), mods: Mods::CTRL }));
@@ -644,8 +667,11 @@ mod tests {
         let us = [[0x71, 0x51], [0x77, 0x57], [0x2f, 0x3f]];
         let greek = [[0x3b, 0x3a], [0x7f3, 0x7d2], [0x2f, 0x3f]];
         let hebrew = [[0x2f, 0x51], [0x27, 0x57], [0x2e, 0x3f]];
+        // One with letters has a `p` too, since a single one doesn't count.
+        let more = |layout: [[u32; 2]; 3]| if layout.iter().any(|key| (0x61..0x7b).contains(&key[0])) { 0x70 } else { 0 };
         let types = |first: [[u32; 2]; 3], second: [[u32; 2]; 3], state: u16| {
             let mut symbols = vec![0; 38 * 4];
+            (symbols[4 * 4], symbols[4 * 4 + 2]) = (more(first), more(second));
             for (at, code) in [24, 25, 61].iter().enumerate() {
                 symbols[(code - 24) * 4..][..4].copy_from_slice(&[first[at][0], first[at][1], second[at][0], second[at][1]]);
             }

@@ -151,6 +151,24 @@ struct Press {
     /// Whether it counts though the element went away from under the pointer. Not if a person scrolled it away, or if
     /// another element can have its id by now.
     counts_away: bool,
+    /// Where the element is in what scrolls around it, if anything does.
+    place: Option<(i64, i64)>,
+    /// Whether another element has its id for sure.
+    is_void: bool,
+}
+
+/// Where a node is within the content of the outermost element around it that scrolls, however far that is scrolled.
+fn place_in_list(nodes: &[Node], i: usize) -> Option<(i64, i64)> {
+    let (mut at, mut x, mut y, mut place) = (i, 0, 0, None);
+    while let Some(parent) = nodes[at].parent {
+        x += nodes[at].frame.x as i64;
+        y += nodes[at].frame.y as i64;
+        at = parent;
+        if nodes[at].style.scroll {
+            place = Some((x, y));
+        }
+    }
+    place
 }
 
 /// What tells an element without a key from another that comes to its place.
@@ -273,16 +291,10 @@ impl<S> Runtime<S> {
         // The state may need its frames again.
         self.ticks = self.on_frame.is_some();
         // Without a key an element is known by its place, which is another's once something comes or goes above it. If the view
-        // runs only because a list glides, that is so for the rows of the list, but not for what is in a row with a key.
+        // runs only because a list glides, the place in the list tells below.
         if let Some(press) = &mut self.press {
-            let nodes = &self.core.nodes;
-            press.counts_away &= find(nodes, press.id).is_some_and(|mut i| loop {
-                match nodes[i].parent {
-                    _ if nodes[i].style.key.is_some() => break true,
-                    Some(parent) if !has_changed && !nodes[i].style.scroll => i = parent,
-                    _ => break false,
-                }
-            });
+            let has_key = find(&self.core.nodes, press.id).is_some_and(|i| self.core.nodes[i].style.key.is_some());
+            press.counts_away &= has_key || (!has_changed && press.place.is_some());
         }
         for _ in 0..MOST_VIEWS {
             let cx = Cx {
@@ -304,6 +316,12 @@ impl<S> Runtime<S> {
             if !self.sizes_changed() && !self.has_focus_moved() && !self.has_scrolled() {
                 break;
             }
+        }
+        if let Some(press) = &mut self.press {
+            let place = find(&self.core.nodes, press.id).and_then(|i| place_in_list(&self.core.nodes, i));
+            // A glide moves nothing within the list. So this is another row now, which has the id of the one that was pressed.
+            press.is_void |= !has_changed && place != press.place;
+            press.place = place;
         }
         self.show();
         true
@@ -644,7 +662,7 @@ impl<S> Runtime<S> {
     /// Runs the `on_pointer` of what the pointer is on, and of what it left.
     fn tell_pointed(&mut self, x: f32, y: f32) {
         let now = self.core.above(self.core.hot, |n| n.takes_pointer).map(|i| self.core.nodes[i].id);
-        let none = Press { id: 0, x, y, button: Button::Left, clicks: 0, counts_away: false };
+        let none = Press { id: 0, x, y, button: Button::Left, clicks: 0, counts_away: false, place: None, is_void: false };
         if self.pointed != now {
             let left = self.pointed.and_then(|id| find(&self.core.nodes, id));
             self.pointed = now;
@@ -748,7 +766,8 @@ impl<S> Runtime<S> {
         if let Some(i) = taker.and_then(|id| self.find_pressed(id)) {
             self.signs = self.signs_of(i);
             let id = self.core.nodes[i].id;
-            let press = Press { id, x, y, button, clicks, counts_away: true };
+            let place = place_in_list(&self.core.nodes, i);
+            let press = Press { id, x, y, button, clicks, counts_away: true, place, is_void: false };
             self.press = Some(press);
             if is_left {
                 self.core.pressed = Some(id);
@@ -840,7 +859,7 @@ impl<S> Runtime<S> {
                 && (y - press.y).abs() < 4.0
                 && is_within(&self.core.nodes, self.core.ground(), i);
             self.let_go(i, press, x, y);
-            if (is_over || is_left_behind) && button == Button::Left {
+            if (is_over || is_left_behind) && !press.is_void && button == Button::Left {
                 // The handler may have changed the view, so it can be elsewhere among the nodes now.
                 if let Some(i) = self.find_pressed(press.id) {
                     self.activate(i);
