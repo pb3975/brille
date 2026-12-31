@@ -10,6 +10,7 @@ use super::desktop::{LARGEST, RESOURCE_MANAGER, fit, read_scale};
 use super::icon::{draw_icon, draw_letter};
 use super::keyboard::Keyboard;
 use super::pointer::{Pointer, Turn};
+use super::present::Present;
 use brille_kernel::span::Bounds;
 use brille_paint::Fonts;
 use std::collections::VecDeque;
@@ -51,7 +52,7 @@ const WM_NORMAL_HINTS: u32 = 40;
 const WM_SIZE_HINTS: u32 = 41;
 const WM_CLASS: u32 = 67;
 
-/// The time between frames while something moves, in seconds.
+/// The time between frames while something moves, in seconds, if the display doesn't say when it has shown one.
 const FRAME: f32 = 1.0 / 120.0;
 /// Changes of the window's size that follow each other within this many seconds are taken as one.
 const TOGETHER: f32 = 1.0;
@@ -236,6 +237,7 @@ impl Window {
         connection.send(Request::new(CHANGE_WINDOW, 0).long(connection.setup.first_root).long(0x800).long(0x400000));
         // No events about copies, since the pixmap has all that is copied.
         connection.send(Request::new(CREATE_CONTEXT, 0).long(context).long(id).long(0x10000).long(0));
+        connection.present = Present::open(&mut connection, id)?;
         let cursors = Cursors::new(&mut connection, scale);
         let clipboard = Clipboard::new(&mut connection, id)?;
 
@@ -410,11 +412,12 @@ impl Window {
         self.connection.set_property(self.id, name, kind, format, data);
     }
 
-    /// Shows a frame, of which these areas are new, and those that lost their pixels.
-    fn show<S>(&mut self, runtime: &Runtime<S>, mut areas: Vec<Bounds>, exposed: Vec<Bounds>) -> Result<(), String> {
+    /// Shows a frame that began at `now`, of which these areas are new, and those that lost their pixels.
+    fn show<S>(&mut self, runtime: &Runtime<S>, mut areas: Vec<Bounds>, exposed: Vec<Bounds>, now: Instant) -> Result<(), String> {
         let pixels = runtime.pixels();
         let size = pixels.bounds();
-        if self.pixmap_size != size {
+        let is_resized = self.pixmap_size != size;
+        if is_resized {
             if self.pixmap != 0 {
                 self.connection.send(Request::new(FREE_PIXMAP, 0).long(self.pixmap));
             }
@@ -430,13 +433,28 @@ impl Window {
             let (left, right) = (area.x.from as usize, area.x.to as usize);
             self.connection.put_pixels(self.pixmap, self.context, 24, *area, |y| &pixels.row(y)[left..right])?;
         }
-        for area in areas.into_iter().chain(inside(exposed)) {
+        let shown: Vec<Bounds> = areas.into_iter().chain(inside(exposed)).collect();
+        if self.connection.patience().is_some() {
+            // The last frame never came to the screen, so this one doesn't count on that.
+            self.connection.present = self.connection.present.take().and_then(|p| p.forget());
+        } else if let Some(present) = &mut self.connection.present {
+            for request in present.show(self.pixmap, &shown, is_resized, now) {
+                self.connection.send(request);
+            }
+            return Ok(());
+        }
+        for area in shown {
             let (x, y) = (area.x.from as u16, area.y.from as u16);
             let (width, height) = (area.x.to as u16 - x, area.y.to as u16 - y);
             let copy = Request::new(COPY_AREA, 0).long(self.pixmap).long(self.id).long(self.context);
             self.connection.send(copy.short(x).short(y).short(x).short(y).short(width).short(height));
         }
         Ok(())
+    }
+
+    /// Seconds until the next frame may begin, after one that began at `last`.
+    fn until_due(&self, last: Option<Instant>) -> f32 {
+        until_due(last, self.connection.present.as_ref().and_then(|p| p.shown()))
     }
 
     fn set_cursor(&mut self, cursor: Cursor) {
@@ -662,9 +680,14 @@ fn scroll<S>(runtime: &mut Runtime<S>, turn: Turn, mods: Mods) {
     if turn.is_smooth { runtime.slide_by(dx, dy) } else { runtime.wheel_by(dx, dy) }
 }
 
-/// Seconds until the next frame may be drawn.
-fn until_due(drawn: Option<Instant>) -> f32 {
-    let rest = drawn.map_or(0.0, |at| FRAME - at.elapsed().as_secs_f32());
+/// Seconds until the next frame may begin, after one that began at `last`. The screen says so once it has shown that, and
+/// otherwise a clock does.
+fn until_due(last: Option<Instant>, shown: Option<Instant>) -> f32 {
+    let rest = match (last, shown) {
+        (Some(last), Some(shown)) if shown >= last => 0.0,
+        (Some(last), _) => FRAME - last.elapsed().as_secs_f32(),
+        (None, _) => 0.0,
+    };
     if rest < 0.001 { 0.0 } else { rest }
 }
 
@@ -710,7 +733,7 @@ pub fn run<S>(app: App<S>) -> Result<(), String> {
         let now = Instant::now();
         let dt = now.duration_since(last).as_secs_f32();
         last = now;
-        let tick = if is_shown && until_due(ticked) == 0.0 {
+        let tick = if is_shown && !window.connection.is_busy() && window.until_due(ticked) == 0.0 {
             let tick = ticked.map_or(dt, |at| now.duration_since(at).as_secs_f32());
             ticked = Some(now);
             Some(tick)
@@ -765,16 +788,17 @@ pub fn run<S>(app: App<S>) -> Result<(), String> {
         window.set_cursor(runtime.cursor());
         let was_shown = is_shown;
         is_shown = window.connection.is_seen && !window.is_hidden;
-        if is_shown && !was_shown {
+        if is_shown && (!was_shown || window.connection.patience() == Some(0.0)) {
+            // Nothing is on the screen, or the last frame isn't and won't be.
             runtime.invalidate();
         }
-        // While the server is still drawing the last frame, another would only wait behind it. And a server that is
-        // quick doesn't get more frames than a screen shows.
-        let is_due = window.connection.fences == 0 && until_due(drawn) == 0.0;
+        // While the server is still drawing the last frame or the screen hasn't shown it, another would only wait behind it.
+        // And a server that is quick doesn't get more frames than a screen shows.
+        let is_due = !window.connection.is_busy() && window.until_due(drawn) == 0.0;
         if is_shown && is_due {
             let areas = runtime.render();
             if !areas.is_empty() || !exposed.is_empty() {
-                window.show(&runtime, areas, exposed)?;
+                window.show(&runtime, areas, exposed, now)?;
                 window.connection.fence(window.id);
                 drawn = Some(now);
             }
@@ -783,13 +807,19 @@ pub fn run<S>(app: App<S>) -> Result<(), String> {
             runtime.invalidate();
         }
 
-        wait = if !is_shown {
-            timers.next().into_iter().chain(window_wait).reduce(f32::min)
-        } else if pulse.is_moving || !is_due {
-            // If the server is what this waits for, its answer ends the wait sooner.
-            Some(if window.connection.fences > 0 { FRAME } else { until_due(drawn).max(until_due(ticked)).max(0.001) })
+        // What the server or the screen is still at ends the wait sooner.
+        let patience = window.connection.patience().filter(|left| is_shown && *left > 0.0);
+        let next_frame = if !is_shown {
+            None
+        } else if !pulse.is_moving && is_due {
+            pulse.wake_in
+        } else if patience.is_some() {
+            None
+        } else if window.connection.is_busy() {
+            Some(FRAME)
         } else {
-            pulse.wake_in.into_iter().chain(timers.next()).chain(window_wait).reduce(f32::min)
+            Some(window.until_due(drawn).max(window.until_due(ticked)).max(0.001))
         };
+        wait = next_frame.into_iter().chain(patience).chain(timers.next()).chain(window_wait).reduce(f32::min);
     }
 }

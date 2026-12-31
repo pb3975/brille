@@ -14,8 +14,9 @@ Screen readers get nothing. Elements have roles and labels, but only `--tree` sh
 - Files can't be dropped on a window, the middle button doesn't paste what is selected, and dark or light is the app's choice and not the desktop's.
 - The clipboard takes text only. A paste is cut after 64 MB, and in a field after 64 KB, and nobody is told. What an app copied is gone when it closes, unless the desktop keeps it.
 - On Hyprland a window doesn't follow a change of the monitor's scale, or a move to a monitor with another one, until it is opened again.
-- A clock limits frames to 120 a second. They aren't in step with the screen's refresh.
-- A window that is minimized draws nothing. One that is covered or on another workspace goes on drawing if the desktop doesn't say so. KDE, COSMIC, Sway and Hyprland don't for another workspace, and only window managers without a compositor do for a covered one.
+- Frames are in step with the screen if the display has the Present extension, as Xorg and XWayland do. On one without it, a clock limits them to 120 a second, and a frame can show in two parts. So can the first one after a pause, on Xorg without a compositor, since it doesn't wait for the screen.
+- If something moves by less than a pixel for each frame of a screen with more than 120 a second, it can come a frame late.
+- A window that is minimized draws nothing. If the desktop doesn't say that one can't be seen, but asks for no frames of it either, XWayland makes it draw once a second. Sway does so for another workspace and for a window that is fully covered: there it was measured, with XWayland 26.1. KDE, COSMIC and Hyprland don't say so for another workspace either, and nobody has measured yet how often a window draws there. On Xorg, a covered window goes on drawing under a compositor.
 - There is no sound.
 
 ## Text and typing

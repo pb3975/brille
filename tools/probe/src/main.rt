@@ -1,6 +1,6 @@
 //! The app that `tools/window_test.py` and `tools/touchpad_test.py` use for what the gallery doesn't do. It has its own use
 //! for Ctrl+Shift+V, prints what it hears, and copies each line that comes in, from a thread. The line `work` keeps it busy
-//! for a while.
+//! for a while. After `move` something moves in it for ever, and `frames` prints how many frames that took so far.
 
 #![dialect(Rust)]
 
@@ -10,10 +10,15 @@ use std::time::Duration;
 
 struct State {
     lines: Receiver<String>,
+    is_moving: bool,
+    frames: u32,
+    /// From 0 to 1, again and again.
+    place: f32,
 }
 
-fn view(_: &State, _: &Cx) -> El<State> {
+fn view(s: &State, cx: &Cx) -> El<State> {
     el().full()
+        .child(el().w(20.0 + 200.0 * s.place).h(20.0).fill(cx.theme.accent))
         .on_key(|_: &mut State, press: KeyPress, _: &mut Tx| {
             let is_ours = press.key == Key::Char('v') && press.mods.ctrl && press.mods.shift;
             if is_ours {
@@ -44,13 +49,23 @@ fn main() -> u8 {
             own.wake();
         }
     });
-    App::new("Probe", (320.0, 200.0), State { lines }, view)
+    App::new("Probe", (320.0, 200.0), State { lines, is_moving: false, frames: 0, place: 0.0 }, view)
         .on_wake(&waker, |s: &mut State, tx: &mut Tx| {
             match s.lines.try_recv().as_deref() {
                 Ok("work") => std::thread::sleep(Duration::from_millis(300)),
+                Ok("move") => s.is_moving = true,
+                Ok("frames") => println!("{}", s.frames),
                 Ok(line) => tx.copy(line),
                 Err(_) => {}
             }
+        })
+        .on_frame(|s: &mut State, dt: f32| {
+            if s.is_moving {
+                s.frames += 1;
+                // So fast that each frame differs from the last, even on a quick screen.
+                s.place = (s.place + 5.0 * dt) % 1.0;
+            }
+            s.is_moving
         })
         .run()
 }

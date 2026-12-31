@@ -1,0 +1,191 @@
+//! Frames in step with the screen, by the server's Present extension.
+//!
+//! A frame is copied to the window at the screen's next refresh, and the server tells when that was. Then the pixmap is
+//! free again and the next frame can begin, so that frames come as often as the screen shows them. A window that can't be
+//! seen gets its answer late: from XWayland a second later, if the desktop asks for no frames of it.
+
+use super::connection::{Connection, Packet, Request};
+use brille_kernel::span::Bounds;
+use std::time::{Duration, Instant};
+
+/// The kind of all events that belong to an extension, whose opcode follows.
+const OF_EXTENSION: u8 = 35;
+const COMPLETE: u16 = 1;
+
+const ASYNC: u32 = 1;
+const COPY: u32 = 2;
+
+/// How long the server has to show a frame, before the window goes on without it. XWayland takes a second for one that
+/// can't be seen.
+const PATIENCE: Duration = Duration::from_millis(2000);
+/// A frame that begins later than this after the last one was shown doesn't wait for a refresh, since it follows none. It
+/// is one refresh of most screens.
+const LATE: Duration = Duration::from_millis(17);
+
+pub struct Present {
+    opcode: u8,
+    /// The opcode of XFIXES, which has the regions.
+    fixes: u8,
+    window: u32,
+    /// Names the events that this asked for.
+    events: u32,
+    /// The areas that changed.
+    region: u32,
+    /// The number of the last frame.
+    serial: u32,
+    /// When that was sent, until the server has shown it.
+    sent: Option<Instant>,
+    /// When the server last showed one.
+    shown: Option<Instant>,
+    is_refused: bool,
+}
+
+impl Present {
+    /// Gives nothing if the display lacks it.
+    pub fn open(connection: &mut Connection, window: u32) -> Result<Option<Present>, String> {
+        let (Some((opcode, _)), Some((fixes, _))) = (connection.extension("Present")?, connection.extension("XFIXES")?) else {
+            return Ok(None);
+        };
+        // Both want to hear the version first, and regions came with the second one of XFIXES.
+        connection.ask(Request::new(opcode, 0).long(1).long(0))?;
+        if connection.ask(Request::new(fixes, 0).long(2).long(0))?.long(8) < 2 {
+            return Ok(None);
+        }
+        let (events, region) = (connection.new_id(), connection.new_id());
+        connection.send(Request::new(opcode, 3).long(events).long(window).long(1 << COMPLETE));
+        connection.send(Request::new(fixes, 5).long(region));
+        Ok(Some(Present { opcode, fixes, window, events, region, serial: 0, sent: None, shown: None, is_refused: false }))
+    }
+
+    /// The requests that show these areas of a pixmap. It may not change before the server has done that. `at_once` is for
+    /// what can't wait for the next refresh.
+    pub fn show(&mut self, pixmap: u32, areas: &[Bounds], at_once: bool, now: Instant) -> [Request; 2] {
+        let mut region = Request::new(self.fixes, 11).long(self.region);
+        for area in areas {
+            let (width, height) = (area.x.to - area.x.from, area.y.to - area.y.from);
+            region = region.short(area.x.from as u16).short(area.y.from as u16).short(width as u16).short(height as u16);
+        }
+        let is_late = self.shown.is_none_or(|at| now.duration_since(at) > LATE);
+        let options = if at_once || is_late { COPY | ASYNC } else { COPY };
+        self.serial = self.serial.wrapping_add(1);
+        self.sent = Some(now);
+        let mut frame = Request::new(self.opcode, 1).long(self.window).long(pixmap).long(self.serial).long(0).long(self.region);
+        // Neither an offset, nor a screen of its choice, nor fences. And after the options no time, which is the next one.
+        for value in [0, 0, 0, 0, options, 0, 0, 0, 0, 0, 0, 0] {
+            frame = frame.long(value);
+        }
+        [region, frame]
+    }
+
+    /// Takes in what the server says of frames, and gives whether this packet did.
+    pub fn hear(&mut self, packet: &Packet) -> bool {
+        if packet.byte(0) == 0 && packet.byte(10) == self.opcode {
+            self.is_refused = true;
+            return true;
+        }
+        if packet.byte(0) != OF_EXTENSION || packet.byte(1) != self.opcode {
+            return false;
+        }
+        const PIXMAP: u8 = 0;
+        let is_frame = packet.short(8) == COMPLETE && packet.byte(10) == PIXMAP;
+        if is_frame && packet.long(12) == self.events && packet.long(20) == self.serial && self.sent.is_some() {
+            self.sent = None;
+            self.shown = Some(Instant::now());
+        }
+        true
+    }
+
+    /// When the server last showed a frame.
+    pub fn shown(&self) -> Option<Instant> {
+        self.shown
+    }
+
+    /// How long the server still has to show the last frame, if it hasn't yet.
+    pub fn patience(&self, now: Instant) -> Option<Duration> {
+        let left = PATIENCE.saturating_sub(now.duration_since(self.sent?));
+        Some(if self.is_refused { Duration::ZERO } else { left })
+    }
+
+    /// Forgets a frame that never came. If none ever did, the display doesn't keep to the protocol, and this ends.
+    pub fn forget(mut self) -> Option<Present> {
+        self.sent = None;
+        (self.shown.is_some() && !self.is_refused).then_some(self)
+    }
+}
+
+#[cfg(test)]
+impl Present {
+    pub fn to_nobody() -> Present {
+        Present { opcode: 146, fixes: 138, window: 7, events: 8, region: 9, serial: 0, sent: None, shown: None, is_refused: false }
+    }
+}
+
+#[cfg(test)]
+pub mod tests {
+    use super::super::connection::longs;
+    use super::*;
+
+    pub fn complete(opcode: u8, events: u32, serial: u32) -> Packet {
+        let mut bytes = vec![OF_EXTENSION, opcode, 0, 0, 2, 0, 0, 0, COMPLETE as u8, 0, 0, 0];
+        bytes.extend_from_slice(&longs(&[events, 7, serial, 0, 0, 0, 0]));
+        Packet { bytes }
+    }
+
+    #[test]
+    fn a_frame_names_its_areas_and_when_it_shows() {
+        let (mut present, now) = (Present::to_nobody(), Instant::now());
+        let areas = [Bounds::new(1, 2, 11, 22), Bounds::new(300, 0, 301, 5)];
+        let [region, frame] = present.show(5, &areas, false, now).map(Request::finish);
+        assert_eq!(region, longs(&[138 | 11 << 8 | 6 << 16, 9, 1 | 2 << 16, 10 | 20 << 16, 300, 1 | 5 << 16]));
+        // The first follows none.
+        assert_eq!(frame, longs(&[146 | 1 << 8 | 18 << 16, 7, 5, 1, 0, 9, 0, 0, 0, 0, COPY | ASYNC, 0, 0, 0, 0, 0, 0, 0]));
+        let mut options = |after: u64, at_once: bool| {
+            present.hear(&complete(146, 8, present.serial));
+            let then = present.shown.unwrap() + Duration::from_millis(after);
+            let [_, frame] = present.show(5, &areas, at_once, then);
+            frame.finish()[40]
+        };
+        assert_eq!([options(1, false), options(40, false), options(1, true)].map(u32::from), [COPY, COPY | ASYNC, COPY | ASYNC]);
+    }
+
+    #[test]
+    fn only_its_own_answer_ends_a_frame() {
+        let (mut present, now) = (Present::to_nobody(), Instant::now());
+        assert_eq!(present.patience(now), None);
+        present.show(5, &[], false, now);
+        present.hear(&complete(146, 8, 1));
+        assert!(present.patience(now).is_none() && present.shown().is_some());
+        present.show(5, &[], false, now);
+        assert_eq!(present.patience(now + Duration::from_millis(500)), Some(Duration::from_millis(1500)));
+        // An older frame's, another listener's, another extension's, one of another kind, one cut short, and one that an app sent.
+        assert!(present.hear(&complete(146, 8, 1)) && present.hear(&complete(146, 3, 2)) && !present.hear(&complete(131, 8, 2)));
+        let changed = |at: usize, value: u8| {
+            let mut packet = complete(146, 8, 2);
+            packet.bytes[at] = value;
+            packet
+        };
+        assert!(present.hear(&changed(8, 2)) && present.hear(&changed(10, 1)) && !present.hear(&changed(0, 0x80 | OF_EXTENSION)));
+        assert!(present.hear(&Packet { bytes: vec![OF_EXTENSION, 146] }));
+        assert!(present.patience(now).is_some());
+        assert_eq!(present.patience(now + Duration::from_millis(9000)), Some(Duration::ZERO));
+    }
+
+    #[test]
+    fn a_display_that_shows_nothing_is_done_without() {
+        let now = Instant::now();
+        let mut first = Present::to_nobody();
+        first.show(5, &[], false, now);
+        assert!(first.forget().is_none());
+        // One that has shown some may be late with this one.
+        let mut second = Present::to_nobody();
+        second.show(5, &[], false, now);
+        second.hear(&complete(146, 8, 1));
+        second.show(5, &[], false, now);
+        let mut second = second.forget().unwrap();
+        assert_eq!(second.patience(now), None);
+        second.show(5, &[], false, now);
+        assert!(second.hear(&Packet { bytes: vec![0, 3, 0, 0, 0, 0, 0, 0, 1, 0, 146] }));
+        assert_eq!(second.patience(now), Some(Duration::ZERO));
+        assert!(second.forget().is_none());
+    }
+}

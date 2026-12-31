@@ -418,6 +418,53 @@ class Other(threading.Thread):
         self.atom("sent")
 
 
+class Relay(threading.Thread):
+    """A display that passes everything on to the real one, but for what an app says or hears of Present."""
+
+    def __init__(self, has_present):
+        super().__init__(daemon=True)
+        self.number = 1000 + int(DISPLAY[1:])
+        while True:
+            try:
+                self.socket = socket.socket(socket.AF_UNIX)
+                self.path = f"/tmp/.X11-unix/X{self.number}"
+                self.socket.bind(self.path)
+                break
+            except OSError:
+                self.number += 1
+        self.socket.listen()
+        self.has_present, self.holds = has_present, False
+        self.start()
+
+    def run(self):
+        app, _ = self.socket.accept()
+        os.unlink(self.path)
+        server = socket.socket(socket.AF_UNIX)
+        server.connect(f"/tmp/.X11-unix/X{DISPLAY[1:]}")
+        threading.Thread(target=self.ask, args=(app, server), daemon=True).start()
+        take = lambda size: server.recv(size, socket.MSG_WAITALL)
+        try:
+            head = take(8)
+            app.sendall(head + take(struct.unpack("<6xH", head)[0] * 4))
+            while packet := take(32):
+                more = struct.unpack("<4xI", packet[:8])[0] * 4 if packet[0] in (1, 35) else 0
+                packet += take(more) if more else b""
+                # XInput 2 sends events of this kind too, but none of this length.
+                is_shown = packet[0] == 35 and len(packet) == 40
+                if not is_shown or not self.holds:
+                    app.sendall(packet)
+        except OSError:
+            pass
+
+    def ask(self, app, server):
+        try:
+            while asked := app.recv(1 << 16):
+                server.sendall(asked if self.has_present else asked.replace(b"\x07\0\0\0Present", b"\x07\0\0\0Absent!"))
+        except OSError:
+            pass
+        server.close()
+
+
 class Hyprland(threading.Thread):
     """Listens where Hyprland does, and answers as it would with a monitor of scale 2. It can also hang: then it lets nobody
     connect, never answers, or gives a byte now and then."""
@@ -570,6 +617,60 @@ def same(name, folder, want):
     return not wrong
 
 
+def keeps_pace(program, env):
+    """Whether something that always moves is drawn as often as the screen shows it, which is 60 times a second here."""
+    is_right = True
+
+    def check(name, frames, least, most):
+        nonlocal is_right
+        is_good = least <= frames <= most
+        is_right &= is_good
+        print(f"{'ok     ' if is_good else 'FAILED '} {name}: {frames:.0f} frames a second, and {least} to {most} are right")
+
+    for has_present in True, False:
+        relay = Relay(has_present)
+        app = subprocess.Popen([program], env=env | {"DISPLAY": f":{relay.number}"}, stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True)
+
+        def say(line):
+            app.stdin.write(line + "\n")
+            app.stdin.flush()
+
+        def frames():
+            say("frames")
+            return int(app.stdout.readline())
+
+        def rate(seconds):
+            before, began = frames(), time.monotonic()
+            time.sleep(seconds)
+            return (frames() - before) / (time.monotonic() - began)
+
+        try:
+            window = opened("Probe")
+            say("move")
+            time.sleep(0.3)
+            if not has_present:
+                check("a display without Present", rate(1), 10, 125)
+                continue
+            check("in step with the screen", rate(1), 10, 70)
+            relay.holds = True
+            time.sleep(0.1)
+            check("a screen that shows nothing", rate(1.5), 0, 2)
+            run("xdotool", "windowfocus", "--sync", window)
+            began = time.monotonic()
+            run("xdotool", "key", "ctrl+shift+v")
+            heard, took = app.stdout.readline().strip(), time.monotonic() - began
+            is_heard = heard == "Ctrl+Shift+V" and took < 1
+            is_right &= is_heard
+            print(f"{'ok     ' if is_heard else 'FAILED '} a key meanwhile: after {took:.2f} seconds")
+            relay.holds = False
+            time.sleep(2.2)
+            check("the same screen once it does again", rate(1), 10, 70)
+        finally:
+            app.kill()
+            app.wait()
+    return is_right
+
+
 def ends_quietly(program, stream, words, status, steps=""):
     """Whether the program ends with this status and without a word if nobody reads its `stdout` or `stderr`."""
     reader, unread = os.pipe()
@@ -699,6 +800,7 @@ def main():
             status |= window.wait(5)
 
         subprocess.run(["tools/build.sh", "tools/probe"], cwd=HOME, check=True, stdout=subprocess.DEVNULL)
+        failed |= not keeps_pace(HOME / "build/dev/probe", env)
         window = subprocess.Popen([HOME / "build/dev/probe"], env=env, stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True)
         run("xdotool", "windowfocus", "--sync", opened("Probe"))
         failed |= not hears_pointer("the pointer and the wheel", window)

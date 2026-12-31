@@ -2,7 +2,8 @@
 //!
 //! It speaks the protocol itself, over the display's socket, so there is no C library below. Pixels go through that
 //! socket too. Only the areas that changed are sent, and the next frame waits until the server has drawn the last. They
-//! go to a pixmap first, and once all are there it is copied to the window, so that no half of a frame is ever seen.
+//! go to a pixmap first, and once all are there it is copied to the window, so that no half of a frame is ever seen. If the
+//! display can, it does that when the screen refreshes, and the next frame waits for that too.
 
 mod clipboard;
 mod connection;
@@ -11,6 +12,7 @@ mod desktop;
 mod icon;
 mod keyboard;
 mod pointer;
+mod present;
 mod window;
 
 pub use window::run;

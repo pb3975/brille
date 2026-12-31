@@ -1,6 +1,7 @@
 //! The socket: how to find and open it, and how requests, replies and events are cut out of its bytes.
 
 use super::super::wake::Waker;
+use super::present::Present;
 use brille_kernel::span::Bounds;
 use std::collections::VecDeque;
 use std::env;
@@ -10,6 +11,7 @@ use std::net::TcpStream;
 use std::os::fd::AsRawFd;
 use std::os::linux;
 use std::os::unix::net::UnixStream;
+use std::time::Instant;
 
 const GET_WINDOW_ATTRIBUTES: u8 = 3;
 const INTERN_ATOM: u8 = 16;
@@ -185,6 +187,8 @@ pub struct Connection {
     pub setup: Setup,
     /// Fences that the server hasn't answered yet.
     pub fences: u32,
+    /// If the display has it. It hears of frames here, since the answer to a question can come right behind.
+    pub present: Option<Present>,
     /// Whether any of the window can be seen. An answer to a fence can end this, and only an event can start it.
     pub is_seen: bool,
 }
@@ -283,6 +287,7 @@ impl Connection {
             sent: 0,
             setup,
             fences: 0,
+            present: None,
             is_seen: false,
         };
         // Lets requests be longer than 256 KB from now on.
@@ -480,10 +485,10 @@ impl Connection {
             while let Some(packet) = self.cut()? {
                 match packet.byte(0) {
                     // An older request's, such as an answer to an app that is gone by now.
-                    0 if packet.short(2) != own => {}
+                    0 if packet.short(2) != own => self.keep(packet),
                     0 => return Err(format!("the display refused request {} with error {}", packet.byte(10), packet.byte(1))),
                     1 => return Ok(packet),
-                    _ => self.waiting.push_back(packet),
+                    _ => self.keep(packet),
                 }
             }
             self.fill(None, None)?;
@@ -520,23 +525,49 @@ impl Connection {
     fn sort(&mut self, packet: Packet) {
         const VIEWABLE: u8 = 2;
         match packet.byte(0) {
-            0 if packet.byte(10) != GET_WINDOW_ATTRIBUTES => {}
+            0 if packet.byte(10) != GET_WINDOW_ATTRIBUTES => self.keep(packet),
             0 | 1 => {
                 self.fences = self.fences.saturating_sub(1);
                 self.is_seen &= packet.byte(0) == 1 && packet.byte(26) == VIEWABLE;
             }
-            _ => self.waiting.push_back(packet),
+            _ => self.keep(packet),
         }
     }
 
-    /// Takes in what has come, after waiting up to this long if nothing has and nobody wakes the app.
+    /// Keeps an event for `next_event`, unless it is about frames. Errors only matter if they are.
+    fn keep(&mut self, packet: Packet) {
+        let is_heard = self.present.as_mut().is_some_and(|p| p.hear(&packet));
+        if !is_heard && packet.byte(0) != 0 {
+            self.waiting.push_back(packet);
+        }
+    }
+
+    /// The seconds that the server still has to show the last frame, if it hasn't yet. At zero it is given up.
+    pub fn patience(&self) -> Option<f32> {
+        Some(self.present.as_ref()?.patience(Instant::now())?.as_secs_f32())
+    }
+
+    /// Whether the server is still at work on the last frame, or that waits for the screen.
+    pub fn is_busy(&self) -> bool {
+        self.fences > 0 || self.patience().is_some_and(|left| left > 0.0)
+    }
+
+    /// Takes in what has come, after waiting up to this long if nothing has and nobody wakes the app. The answer to a
+    /// fence alone isn't worth waking for while the frame still waits for the screen.
     pub fn wait(&mut self, seconds: Option<f32>, waker: Option<&Waker>) -> Result<(), String> {
         self.flush()?;
-        // An event that came right behind an answer is here already.
-        self.sort_all()?;
-        let limit = if self.waiting.is_empty() { seconds } else { Some(0.0) };
-        self.fill(limit, waker)?;
-        self.sort_all()
+        let start = Instant::now();
+        let was_busy = self.is_busy();
+        loop {
+            // What came right behind an answer is here already.
+            self.sort_all()?;
+            let is_new = !self.waiting.is_empty() || was_busy && !self.is_busy();
+            let left = seconds.map(|s| s - start.elapsed().as_secs_f32());
+            let has_come = self.fill(if is_new { Some(0.0) } else { left }, waker)?;
+            if is_new || !has_come {
+                return self.sort_all();
+            }
+        }
     }
 
     pub fn next_event(&mut self) -> Option<Packet> {
@@ -568,7 +599,9 @@ impl Connection {
         let (own, other) = UnixStream::pair().unwrap();
         let (outgoing, incoming, waiting) = (Vec::new(), Vec::new(), VecDeque::new());
         let stream = Stream::Local(own);
-        (Connection { stream, outgoing, incoming, waiting, next_id: 100, sent: 0, setup, fences: 0, is_seen: false }, other)
+        let connection =
+            Connection { stream, outgoing, incoming, waiting, next_id: 100, sent: 0, setup, fences: 0, present: None, is_seen: false };
+        (connection, other)
     }
 
     /// The requests that would be sent now.
@@ -719,6 +752,29 @@ mod tests {
         }
         wanted.extend_from_slice(&longs(&[FREE_PIXMAP as u32 | 2 << 16, 7]));
         assert_eq!(got, wanted);
+    }
+
+    #[test]
+    fn a_wait_ends_with_the_frame_and_not_with_its_fence() {
+        let (own, mut other) = UnixStream::pair().unwrap();
+        let mut connection = Connection::to_nobody(16384);
+        (connection.stream, connection.fences) = (Stream::Local(own), 2);
+        let mut present = Present::to_nobody();
+        present.show(5, &[], false, Instant::now());
+        connection.present = Some(present);
+        let mut wait = |connection: &mut Connection, seconds: f32| {
+            let start = Instant::now();
+            connection.wait(Some(seconds), None).unwrap();
+            start.elapsed().as_secs_f32()
+        };
+        let answer = [&[1][..], &[0; 31]].concat();
+        other.write_all(&answer).unwrap();
+        assert!(wait(&mut connection, 0.05) >= 0.05 && connection.fences == 1 && connection.is_busy());
+        other.write_all(&answer).unwrap();
+        // It came right behind the answer to a question, and was read with that.
+        connection.incoming = super::super::present::tests::complete(146, 8, 1).bytes;
+        assert!(wait(&mut connection, 1.5) < 1.0);
+        assert!(!connection.is_busy() && connection.next_event().is_none());
     }
 
     #[test]
