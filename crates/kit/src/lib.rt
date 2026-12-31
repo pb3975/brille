@@ -28,4 +28,4 @@ pub use icon::{Icon, icon};
 pub use menu::{MENU_BAR, MenuItem, context_menu, menu, menu_bar, select};
 pub use overlay::{dialog, toast, wide_dialog};
 pub use slider::{slider, stepper};
-pub use surface::{Tone, badge, callout, card, divider, heading, keys, list, list_row, progress, sparkline};
+pub use surface::{Tone, badge, callout, card, divider, heading, keys, list, list_row, long_list, progress, sparkline};

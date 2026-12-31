@@ -5,6 +5,7 @@ rattle_binary(
     o3 = True,
     deps = [
         "//crates/brille",
+        "//crates/kit:brille_kit",
         "//crates/paint:brille_paint",
         "@rattle//library/std",
     ],

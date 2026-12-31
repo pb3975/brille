@@ -571,6 +571,39 @@ fn the_bar_of_a_row_is_at_its_lower_edge() {
     assert_eq!(bar(&mut r), (Some(100), Some(196)));
 }
 
+/// What the view was told in each of its runs, and whether it still asks.
+struct Told {
+    told: std::cell::RefCell<Vec<usize>>,
+    asks: bool,
+}
+
+#[test]
+fn a_view_runs_again_when_what_it_asked_for_is_scrolled() {
+    let mut r = show(Told { told: std::cell::RefCell::new(Vec::new()), asks: true }, |s: &Told, cx: &Cx| {
+        s.told.borrow_mut().push(if s.asks { cx.scrolled("list", 20.0) } else { 0 });
+        col().full().child(col().key("list").h(50.0).scroll().child(el().key("in").h(200.0)))
+    });
+    assert_eq!(*r.state.told.borrow(), vec![0]);
+    r.pointer_move(10.0, 10.0);
+    r.wheel(70.0);
+    let mut frames = 0;
+    while r.frame(1.0 / 120.0).is_moving {
+        // Whatever is shown, the view knows of it.
+        let gone = -rect(&mut r, "in").1;
+        assert_eq!(r.state.told.borrow().last().copied(), Some((gone / 20.0) as usize), "{gone}");
+        frames += 1;
+    }
+    // Once for each step, and not for each frame.
+    assert_eq!(*r.state.told.borrow(), vec![0, 1, 2, 3]);
+    assert!(frames > 10, "{frames}");
+    // A view that doesn't ask any more isn't run for it.
+    r.state.asks = false;
+    r.touch();
+    r.wheel(-70.0);
+    r.finish_motion();
+    assert_eq!((rect(&mut r, "in").1, r.state.told.borrow().len()), (0.0, 5));
+}
+
 #[test]
 fn a_click_in_a_list_that_glides_is_no_miss() {
     let mut r = show(0, long);

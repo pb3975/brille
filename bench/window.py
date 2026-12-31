@@ -5,9 +5,10 @@
     tools/build.sh --o3 examples/gallery examples/monitor bench/board
     bench/window.py
 
-It gives the median of 21 runs, in turns, for the mean time of the board's frames, of which a run has 300, for the time that
-all of 3200x2000 pixels of the gallery take, and for the time from its start until its first frame is on the display. Then the memory of the gallery, 3 seconds after its start, and
-how much of a core the monitor takes in 20 seconds. The app has one core for itself, and the display another.
+It gives the median of 21 runs, in turns, for the mean time of the board's frames, of which a run has 300, or 12 if all
+of 10,000 rows have elements, for the time that all of 3200x2000 pixels of the gallery take, and for the time from its start until
+its first frame is on the display. Then the memory of the gallery, 3 seconds after its start, and how much of a core the
+monitor takes in 20 seconds. The app has one core for itself, and the display another.
 """
 import mmap
 import os
@@ -64,11 +65,11 @@ def drawing():
 
 
 def frames():
-    """The board, where every row changes in each frame, or only one."""
+    """The board, where every row changes in each frame, or only one, and then with 10,000 rows."""
     took = {}
     for turn in range(RUNS):
-        for scene in ("all", "one"):
-            command = ["build/o3/board", "--scene", scene, "--scale", "2", "--bench", "5"]
+        for scene, seconds in (("all", "5"), ("one", "5"), ("long", "5"), ("built", "0.2")):
+            command = ["build/o3/board", "--scene", scene, "--scale", "2", "--bench", seconds]
             said = subprocess.run([*ON_OURS, *command], cwd=ROOT, capture_output=True, text=True, check=True).stdout
             each, layout, pixels = re.search(r"([\d.]+) ms each, ([\d.]+) for the view .* for (\d+) pixels", said).groups()
             took.setdefault((*command,), []).append((float(each), float(layout), int(pixels)))

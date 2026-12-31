@@ -33,4 +33,5 @@ pub use input::{Act, Button, Cursor, Drag, Key, KeyPress, Mods, Phase, Pointer, 
 pub use motion::Spring;
 pub use runtime::{Cx, Env, Runtime};
 pub use style::{Align, Justify, Side};
+pub use tree::LONGEST;
 pub use wake::Waker;

@@ -13,8 +13,8 @@ pub type Unit = i32;
 
 pub const UNITS: f32 = 64.0;
 
-/// More than any window. It also keeps sums of a few lengths well inside 32 bits.
-const LONGEST: f32 = 1_000_000.0;
+/// More points than any window has. It also keeps sums of a few lengths well inside 32 bits.
+pub const LONGEST: f32 = 1_000_000.0;
 
 pub fn units(points: f32) -> Unit {
     (points.max(-LONGEST).min(LONGEST) * UNITS).round() as i32

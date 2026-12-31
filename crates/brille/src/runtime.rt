@@ -28,6 +28,7 @@ pub struct Cx {
     pub time: f32,
     fonts: Rc<Fonts>,
     sizes: Rc<RefCell<Sizes>>,
+    scrolls: Rc<RefCell<Vec<Scrolled>>>,
     focus: Rc<Cell<Focus>>,
 }
 
@@ -42,6 +43,16 @@ struct Focus {
 
 /// The elements whose sizes a view asked for, and what it was told.
 type Sizes = Vec<(u64, (f32, f32))>;
+
+/// An element of which a view asked how many steps of this length it is scrolled, what it was told, and whether the last
+/// view asked again.
+#[derive(Clone, Copy)]
+struct Scrolled {
+    id: u64,
+    step: f32,
+    told: usize,
+    is_asked: bool,
+}
 
 impl Cx {
     pub fn fonts(&self) -> &Rc<Fonts> {
@@ -63,6 +74,23 @@ impl Cx {
         }
         sizes.push((id, (0.0, 0.0)));
         (0.0, 0.0)
+    }
+
+    /// How many whole steps of this many points the element with this key is scrolled, along its own axis. With a row's
+    /// height, that is how many rows are gone at the top. The view runs again as soon as this is another number, also while
+    /// it glides there, so nothing is ever shown for an old one. In between it doesn't, so a longer step costs less. One
+    /// shorter than a point counts as a point. It is 0 if there is no such element.
+    ///
+    /// `long_list` in the kit uses this for a list that has elements only for the rows that can be seen.
+    pub fn scrolled(&self, key: &str, step: f32) -> usize {
+        let id = key_id(key);
+        let mut scrolls = self.scrolls.borrow_mut();
+        if let Some(known) = scrolls.iter_mut().find(|s| s.id == id && s.step == step) {
+            known.is_asked = true;
+            return known.told;
+        }
+        scrolls.push(Scrolled { id, step, told: 0, is_asked: true });
+        0
     }
 
     /// Whether the element with this key has the keyboard's focus, as for a canvas that draws a caret. The view runs
@@ -91,7 +119,7 @@ impl Cx {
     }
 }
 
-/// How many times a view runs in a row because a size that it asked for has changed. A view whose sizes chase each
+/// How many times a view runs in a row because something that it asked for has changed. A view whose sizes chase each
 /// other is shown as it is then.
 const MOST_VIEWS: u32 = 4;
 
@@ -158,6 +186,7 @@ pub struct Runtime<S> {
     had_focus: Option<u64>,
     mods: Mods,
     sizes: Rc<RefCell<Sizes>>,
+    scrolls: Rc<RefCell<Vec<Scrolled>>>,
     focus: Rc<Cell<Focus>>,
     on_wake: Option<(Waker, fn(&mut S, &mut Tx))>,
     on_frame: Option<fn(&mut S, f32) -> bool>,
@@ -200,6 +229,7 @@ impl<S> Runtime<S> {
             had_focus: None,
             mods: Mods::NONE,
             sizes: Rc::new(RefCell::new(Vec::new())),
+            scrolls: Rc::new(RefCell::new(Vec::new())),
             focus: Rc::new(Cell::new(Focus::default())),
             on_frame: None,
             on_wake: None,
@@ -230,7 +260,7 @@ impl<S> Runtime<S> {
     /// Runs the view if the state may have changed. Each event does this first, so that it sees what is shown.
     fn settle(&mut self) -> bool {
         self.tell_blur();
-        if !self.is_stale && !self.has_focus_moved() {
+        if !self.is_stale && !self.has_focus_moved() && !self.has_scrolled() {
             return false;
         }
         self.is_stale = false;
@@ -249,13 +279,15 @@ impl<S> Runtime<S> {
                 time: self.core.time as f32,
                 fonts: self.core.fonts.clone(),
                 sizes: self.sizes.clone(),
+                scrolls: self.scrolls.clone(),
                 focus: self.focus.clone(),
             };
             self.focus.set(Focus { is_asked: false, ..self.focus_now() });
+            self.note_scrolls();
             let (nodes, handlers) = flatten((self.view)(&self.state, &cx));
             self.handlers = handlers;
             self.core.update(nodes);
-            if !self.sizes_changed() && !self.has_focus_moved() {
+            if !self.sizes_changed() && !self.has_focus_moved() && !self.has_scrolled() {
                 break;
             }
         }
@@ -271,6 +303,25 @@ impl<S> Runtime<S> {
     fn focus_now(&self) -> Focus {
         let is_active = self.core.is_active;
         Focus { id: self.core.focus.filter(|_| is_active), is_field: self.core.focused_field().is_some(), is_active, is_asked: false }
+    }
+
+    /// Whether anything is scrolled further or less far than the view was told.
+    fn has_scrolled(&self) -> bool {
+        self.scrolls.borrow().iter().any(|s| s.is_asked && s.told != self.steps(s))
+    }
+
+    fn steps(&self, of: &Scrolled) -> usize {
+        (self.core.scrolled(of.id) / of.step.max(1.0)).max(0.0) as usize
+    }
+
+    /// Notes for the next view how far things are scrolled, but only those that the last one asked for.
+    fn note_scrolls(&mut self) {
+        let mut scrolls = self.scrolls.borrow_mut();
+        scrolls.retain(|s| s.is_asked);
+        for known in scrolls.iter_mut() {
+            known.told = self.steps(known);
+            known.is_asked = false;
+        }
     }
 
     /// Notes the sizes that the view asked for, and whether any isn't what it was told.
@@ -348,13 +399,15 @@ impl<S> Runtime<S> {
         }
         is_shown |= self.settle();
         let (is_moving, has_changed) = self.core.step(dt);
+        // What scrolled may need a new view, with rows that move too.
+        let is_new = self.settle();
         // What a new view shows was worked out just now, and most often nothing moves in it.
-        if has_changed || !is_shown {
+        if !is_new && (has_changed || !is_shown) {
             self.show();
         }
         self.tell_hover();
         self.settle();
-        Pulse { is_moving: is_moving || self.ticks, wake_in: self.core.wake_in() }
+        Pulse { is_moving: is_moving || is_new || self.ticks, wake_in: self.core.wake_in() }
     }
 
     /// Lets everything that moves arrive.

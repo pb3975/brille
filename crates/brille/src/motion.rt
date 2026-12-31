@@ -24,11 +24,14 @@ pub struct Track {
     pub value: f32,
     pub speed: f32,
     pub target: f32,
+    /// What `value` is too coarse for. Far down a long list, small steps would come to nothing without it, and it would
+    /// never arrive.
+    rest: f32,
 }
 
 impl Track {
     pub fn at(value: f32) -> Track {
-        Track { value, speed: 0.0, target: value }
+        Track { value, speed: 0.0, target: value, rest: 0.0 }
     }
 
     pub fn is_still(&self) -> bool {
@@ -46,7 +49,7 @@ impl Track {
         }
         let rate = 6.2831855 / spring.duration.max(0.001);
         let damping = (1.0 - spring.bounce).max(0.05).min(1.0);
-        let start = self.value - self.target;
+        let start = self.value - self.target + self.rest;
         let (away, speed) = if damping >= 0.999 {
             let fade = (-rate * dt).exp();
             let slope = self.speed + rate * start;
@@ -66,6 +69,7 @@ impl Track {
             self.jump(self.target);
         } else {
             self.value = self.target + away;
+            self.rest = away - (self.value - self.target);
             self.speed = speed;
         }
     }
@@ -91,7 +95,7 @@ impl Shade {
             self.target = target;
             // Each view takes the color of what is under the pointer away and gives it back, and then nothing moves.
             let is_there = self.from == target;
-            self.along = if is_there { Track::at(1.0) } else { Track { value: 0.0, speed: 0.0, target: 1.0 } };
+            self.along = if is_there { Track::at(1.0) } else { Track { target: 1.0, ..Track::at(0.0) } };
         }
     }
 
@@ -120,7 +124,7 @@ mod tests {
     use super::*;
 
     fn run(spring: Spring, steps: usize, dt: f32) -> Track {
-        let mut track = Track { value: 0.0, speed: 0.0, target: 100.0 };
+        let mut track = Track { target: 100.0, ..Track::at(0.0) };
         for _ in 0..steps {
             track.step(spring, dt, 0.0001);
         }
@@ -141,7 +145,7 @@ mod tests {
     #[test]
     fn it_arrives_and_stops() {
         for bounce in [0.0, 0.3, 0.7] {
-            let mut track = Track { value: 0.0, speed: 0.0, target: 50.0 };
+            let mut track = Track { target: 50.0, ..Track::at(0.0) };
             for _ in 0..300 {
                 track.step(Spring::new(0.4, bounce), 1.0 / 60.0, 0.05);
             }
@@ -151,9 +155,20 @@ mod tests {
     }
 
     #[test]
+    fn it_arrives_far_down_a_long_list() {
+        for (target, rate) in [(3.0e5, 120), (999_895.0, 60), (999_895.0, 1000)] {
+            let mut track = Track { target, ..Track::at(target - 60.0) };
+            for _ in 0..rate {
+                track.step(Spring::new(0.2, 0.0), 1.0 / rate as f32, 0.02);
+            }
+            assert!(track.is_still(), "{track:?}");
+        }
+    }
+
+    #[test]
     fn only_a_bouncy_one_overshoots() {
         let most = |bounce: f32| {
-            let mut track = Track { value: 0.0, speed: 0.0, target: 1.0 };
+            let mut track = Track { target: 1.0, ..Track::at(0.0) };
             let mut most: f32 = 0.0;
             for _ in 0..200 {
                 track.step(Spring::new(0.4, bounce), 0.005, 0.0001);

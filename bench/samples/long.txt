@@ -1,0 +1,26 @@
+load average: 7.78 22.85 18.97
+$ taskset -c 2,10 build/o3/board --scene all --scale 2 --bench 5
+300 frames: 0.36 ms each, 0.14 for the view and layout and 0.23 for 307965 pixels; the worst took 9.07 ms
+300 frames: 0.35 ms each, 0.14 for the view and layout and 0.21 for 307965 pixels; the worst took 3.25 ms
+300 frames: 0.35 ms each, 0.14 for the view and layout and 0.21 for 307965 pixels; the worst took 3.30 ms
+300 frames: 0.36 ms each, 0.14 for the view and layout and 0.22 for 307965 pixels; the worst took 3.28 ms
+300 frames: 0.35 ms each, 0.14 for the view and layout and 0.21 for 307965 pixels; the worst took 3.20 ms
+300 frames: 0.37 ms each, 0.14 for the view and layout and 0.22 for 307965 pixels; the worst took 3.38 ms
+300 frames: 0.36 ms each, 0.14 for the view and layout and 0.22 for 307965 pixels; the worst took 3.42 ms
+$ taskset -c 2,10 build/o3/board --scene long --scale 2 --bench 5
+300 frames: 0.54 ms each, 0.31 for the view and layout and 0.24 for 298690 pixels; the worst took 3.99 ms
+300 frames: 0.54 ms each, 0.31 for the view and layout and 0.23 for 298690 pixels; the worst took 3.83 ms
+300 frames: 0.55 ms each, 0.31 for the view and layout and 0.24 for 298690 pixels; the worst took 3.99 ms
+300 frames: 0.54 ms each, 0.30 for the view and layout and 0.23 for 298690 pixels; the worst took 3.85 ms
+300 frames: 0.67 ms each, 0.40 for the view and layout and 0.27 for 298690 pixels; the worst took 19.95 ms
+300 frames: 0.58 ms each, 0.34 for the view and layout and 0.24 for 298690 pixels; the worst took 4.84 ms
+300 frames: 0.55 ms each, 0.32 for the view and layout and 0.24 for 298690 pixels; the worst took 3.94 ms
+$ taskset -c 2,10 build/o3/board --scene built --scale 2 --bench 0.2
+12 frames: 124.41 ms each, 123.82 for the view and layout and 0.60 for 789295 pixels; the worst took 420.88 ms
+12 frames: 102.55 ms each, 101.92 for the view and layout and 0.63 for 789295 pixels; the worst took 138.10 ms
+12 frames: 106.24 ms each, 105.57 for the view and layout and 0.67 for 789295 pixels; the worst took 168.55 ms
+12 frames: 140.07 ms each, 139.27 for the view and layout and 0.80 for 789295 pixels; the worst took 250.85 ms
+12 frames: 151.95 ms each, 150.84 for the view and layout and 1.11 for 789295 pixels; the worst took 181.91 ms
+12 frames: 132.05 ms each, 131.29 for the view and layout and 0.76 for 789295 pixels; the worst took 437.27 ms
+12 frames: 119.66 ms each, 118.94 for the view and layout and 0.72 for 789295 pixels; the worst took 250.74 ms
+load average: 8.32 22.21 18.83

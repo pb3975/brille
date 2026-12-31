@@ -524,6 +524,11 @@ impl Core {
         true
     }
 
+    /// How far the content of the element with this id is scrolled now, along its axis.
+    pub fn scrolled(&self, id: u64) -> f32 {
+        self.kept.get(&id).map_or(0.0, |kept| kept.scroll.value)
+    }
+
     /// Scrolls so that a node can be seen, for the keyboard's focus.
     pub fn reveal(&mut self, i: usize) {
         let Some(shown) = self.shown[i] else {

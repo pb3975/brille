@@ -2,7 +2,7 @@
 
 use super::icon::{Icon, icon};
 use brille::tok::{Theme, motion, radius, type_};
-use brille::{Color, Cx, El, Point, col, drawing, el, row, text};
+use brille::{Color, Cx, El, LONGEST, Point, col, drawing, el, row, text};
 
 /// What a color says.
 #[derive(Clone, Copy, PartialEq, Debug)]
@@ -102,6 +102,33 @@ pub fn list<S>(cx: &Cx, rows: Vec<El<S>>) -> El<S> {
         all = all.child(line);
     }
     all
+}
+
+/// A list that has elements only for the rows that can be seen, and for as many above and below them. So it takes no
+/// longer with 10,000 rows than with 100. All rows are `height` points high, and `row(i)` gives each from its number.
+///
+/// Give the list the height that it needs, most often with `.grow(1.0)`. It scrolls by itself. A row that can move in the
+/// list needs a `key` that goes with it. Without one it is known as `KEY/NUMBER`.
+///
+/// A row that isn't there can't have the focus, and `Tx::focus` and `Tx::reveal` don't find it. So the focus is lost once
+/// its row is scrolled a whole view away. `chosen` is the number of a row that is always there: with it, an `on_key` on the
+/// list goes to any row with `s.chosen = i; tx.focus(&format!("KEY/{i}"))`, and the focus stays there. Tab only knows the
+/// rows that are there. In the same way, a row with `motion` glides to a new place only if it was there before.
+///
+/// Nothing in a layout is longer than `brille::LONGEST`, a million points. So rows after that are left out: with 30
+/// points each, those after the first 33,333. An app that can have more has to say so, or show them in parts.
+pub fn long_list<S, F: FnMut(usize) -> El<S>>(cx: &Cx, key: &str, count: usize, height: f32, chosen: Option<usize>, mut row: F) -> El<S> {
+    let height = height.max(1.0);
+    let count = count.min((LONGEST / height) as usize);
+    let page = (cx.size(key).1 / height).ceil() as usize + 1;
+    let top = cx.scrolled(key, height).min(count);
+    let (first, end) = (top.saturating_sub(page), (top + 2 * page).min(count));
+    let above = chosen.filter(|i| *i < first);
+    let below = chosen.filter(|i| *i >= end && *i < count);
+    let rows = above.into_iter().chain(first..end).chain(below).map(|i| {
+        row(i).key_or(&format!("{key}/{i}")).h(height).inset(Some(0.0), Some(i as f32 * height), Some(0.0), None)
+    });
+    col().key(key).role("list").scroll().child(el().h(count as f32 * height).children(rows))
 }
 
 /// A row of a list: a title with a line below it, and a control or a value on the right.

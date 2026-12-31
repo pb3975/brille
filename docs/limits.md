@@ -30,6 +30,6 @@ Screen readers get nothing. Elements have roles and labels, but only `--tree` sh
 
 - A row or a column ends after about 8.4 million points, and nothing in it is longer. What would come after that is all in one place, at the end.
 - Rows don't wrap onto a next line, and menus have no menus in them. The bar of what scrolls only shows where it is, and can't be dragged.
-- The whole view is built and laid out for each change, so a list of thousands of rows should only have elements for those that show.
+- The whole view is built and laid out for each change, so a list of thousands of rows should only have elements for those that show. The kit's `long_list` does that, if all rows have one height. Nothing is longer than 1,000,000 points, so it leaves out the rows after the first 33,333 if they have 30 points each. Tab and the focus don't get to rows that are far from those that show, unless the app says which one is chosen.
 - Elements can't animate out, only in. If rounded clips are inside of each other, only the innermost one rounds its corners.
 - Pictures are PNG only, with 8 bits for each color, and are written without transparency. On a canvas, text can't be turned.

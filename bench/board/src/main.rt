@@ -1,11 +1,14 @@
 //! A departure board that counts down, to measure how long a frame takes. `bench/window.py` runs it.
 //!
-//! In the scene `all`, each of the 40 rows shows something new in every frame, and in `one` only the first does.
+//! In the scene `all`, each of the 40 rows shows something new in every frame, and in `one` only the first does. The scenes
+//! `built` and `long` have 10,000 rows, which can be scrolled: in one of them all have elements, and the other is a
+//! `long_list`.
 
 #![dialect(Rust)]
 
 use brille::tok::type_;
 use brille::{Align, App, Cx, El, col, el, row, text};
+use brille_kit::long_list;
 
 const PLACES: [(&str, &str); 8] = [
     ("Adderbury", "Calls at Mossford, Little Wending and Adderbury North"),
@@ -22,6 +25,7 @@ struct Board {
     /// Seconds until each train leaves.
     left: Vec<u32>,
     is_one: bool,
+    is_long: bool,
 }
 
 fn step(b: &mut Board) {
@@ -49,15 +53,27 @@ fn train(i: usize, left: u32, cx: &Cx) -> El<Board> {
 }
 
 fn view(b: &Board, cx: &Cx) -> El<Board> {
+    let page = col().full().fill(cx.theme.bg).p(16.0);
+    if b.is_long {
+        return page.child(long_list(cx, "board", b.left.len(), 22.0, None, |i| train(i, b.left[i], cx)).grow(1.0));
+    }
     let trains = b.left.iter().enumerate().map(|(i, left)| train(i, *left, cx));
-    col().full().fill(cx.theme.bg).p(16.0).gap(2.0).children(trains)
+    if b.left.len() > 40 { page.child(col().key("board").grow(1.0).scroll().children(trains)) } else { page.gap(2.0).children(trains) }
+}
+
+fn times(count: u32) -> Vec<u32> {
+    (0..count).map(|i| 300 + i * 137 % 5700).collect()
 }
 
 fn main() -> u8 {
-    let left = (0..40).map(|i| 300 + i * 137).collect();
-    App::new("Departures", (1600.0, 1000.0), Board { left, is_one: false }, view)
+    App::new("Departures", (1600.0, 1000.0), Board { left: times(40), is_one: false, is_long: false }, view)
         .scene("all", |b| b.is_one = false)
         .scene("one", |b| b.is_one = true)
+        .scene("built", |b| b.left = times(10_000))
+        .scene("long", |b| {
+            b.left = times(10_000);
+            b.is_long = true;
+        })
         .every(1.0 / 120.0, step)
         .run()
 }

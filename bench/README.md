@@ -15,6 +15,15 @@ All of this was measured on December 27, 2026, on one core of a Ryzen 9 9955HX, 
 
 A display with 120 frames a second leaves 8.3 ms for each. With 1,000 rows instead of 40, the view and the layout take about 3 ms.
 
+With 10,000 rows that can be scrolled, of which about 44 show and all change in each frame:
+
+| | View and layout | In all |
+|---|---|---|
+| All rows have elements | 102 ms | 103 ms |
+| A `long_list`, which has elements for about 90 of them | 0.30 ms | 0.54 ms |
+
+These two are from December 31, 2026, and [the lowest of 7 runs](samples/long.txt), since other programs were running too. On a quiet computer they take less: the first row of the table above took 0.14 and 0.35 ms at that time.
+
 These are [the gallery](../examples/gallery/src/main.rt) in a window of that size too, and [the monitor](../examples/monitor/src/main.rt) in one of 860x640:
 
 | | Optimized | Dev build |
@@ -46,6 +55,6 @@ tools/build.sh --o3 examples/gallery examples/monitor bench/board
 bench/window.py
 ```
 
-Each number is the median of 21 runs, but the memory and the monitor's share of a core are from one. A run of the board is 300 frames, and gives their mean.
+Each number is the median of 21 runs, but the memory and the monitor's share of a core are from one. A run of the board is 300 frames, or 12 with 10,000 rows that all have elements, and gives their mean.
 
 For an app of your own, `build/o3/NAME --bench 5` prints how long its frames take.

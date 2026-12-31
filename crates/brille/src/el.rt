@@ -116,6 +116,11 @@ impl<S> El<S> {
         self
     }
 
+    /// The same, unless it has one already: for a component that names an element that it was given.
+    pub fn key_or(self, key: &str) -> Self {
+        if self.style.key.is_some() { self } else { self.key(key) }
+    }
+
     pub fn child(mut self, child: El<S>) -> Self {
         self.children.push(child);
         self

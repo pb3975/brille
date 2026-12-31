@@ -13,7 +13,6 @@ use proc::{Reading, Usage, busy_share, usages};
 
 /// How many readings the charts show.
 const KEPT: usize = 60;
-const ROWS: usize = 40;
 const ORDERS: [&str; 2] = ["CPU", "Memory"];
 
 struct State {
@@ -229,13 +228,8 @@ fn processes(s: &State, cx: &Cx) -> El<State> {
     let head = |name: &str, width: f32| {
         row().w(width).justify(brille::Justify::End).child(text(name).font(type_::CAPTION).color(t.faint))
     };
-    let mut rows = col().key("rows").role("list").grow(1.0).scroll().px(8.0).pb(8.0);
-    for usage in shown.into_iter().take(ROWS) {
-        rows = rows.child(process(cx, usage));
-    }
-    if count == 0 && !s.processes.is_empty() {
-        rows = rows.child(text("No process has that in its name.").color(t.muted).p(12.0));
-    }
+    let rows = long_list(cx, "rows", count, 30.0, None, |i| process(cx, shown[i])).grow(1.0).px(8.0).pb(8.0)
+        .maybe((count == 0 && !s.processes.is_empty()).then(|| text("No process has that in its name.").color(t.muted).p(12.0)));
     card(cx).p(0.0).gap(0.0).grow(1.0).clip()
         .child(
             row().p(12.0).pl(16.0).gap(12.0).items_center()
@@ -262,7 +256,7 @@ fn process(cx: &Cx, usage: &Usage) -> El<State> {
     // A faint bar behind the row is as long as the share of one core.
     let bar = el().key(&format!("bar/{}", usage.pid)).inset(Some(0.0), Some(1.0), None, Some(1.0))
         .w_share(usage.cpu.min(1.0)).radius(radius::SMALL).fill(t.accent_soft).motion(motion::SMOOTH);
-    row().key(&format!("pid/{}", usage.pid)).role("listitem").label(&usage.name).h(30.0).px(10.0).items_center()
+    row().key(&format!("pid/{}", usage.pid)).role("listitem").label(&usage.name).px(10.0).items_center()
         .radius(radius::SMALL).motion(motion::SMOOTH)
         .child(bar)
         .child(text(&usage.name).grow(1.0).truncate())
