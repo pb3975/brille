@@ -1,7 +1,7 @@
 //! The window and its loop.
 
 use super::super::app::{App, Timers};
-use super::super::input::{Button, Cursor, Key, KeyPress};
+use super::super::input::{Button, Cursor, Key, KeyPress, Mods};
 use super::super::runtime::{Env, Runtime};
 use super::clipboard::Clipboard;
 use super::connection::{ATOM, CREATE_CONTEXT, CREATE_PIXMAP, Connection, FREE_PIXMAP, Packet, Request, STRING, host_name, longs, numbers, to_latin1};
@@ -9,6 +9,7 @@ use super::cursors::Cursors;
 use super::desktop::{LARGEST, RESOURCE_MANAGER, fit, read_scale};
 use super::icon::{draw_icon, draw_letter};
 use super::keyboard::Keyboard;
+use super::pointer::{Pointer, Turn};
 use brille_kernel::span::Bounds;
 use brille_paint::Fonts;
 use std::collections::VecDeque;
@@ -87,6 +88,8 @@ struct Window {
     pixmap_size: Bounds,
     atoms: Atoms,
     keyboard: Keyboard,
+    /// Reads the pointer's events, unless those of the core protocol are all that the display has.
+    pointer: Option<Pointer>,
     cursors: Cursors,
     cursor: Cursor,
     scale: f32,
@@ -198,6 +201,7 @@ impl Window {
         };
         let keyboard = read_keyboard(&mut connection)?;
         let layout_event = repeat_without_release(&mut connection)?;
+        let pointer = Pointer::open(&mut connection)?;
 
         let ((width, height), least_pixels) = fit(&mut connection, size, least, scale, true)?;
         let (id, colormap, context) = (connection.new_id(), connection.new_id(), connection.new_id());
@@ -205,7 +209,8 @@ impl Window {
         connection.send(Request::new(CREATE_COLORMAP, 0).long(colormap).long(root).long(visual));
 
         // The ground's color, no border, the old pixels kept in place while resizing, the events, and the colormap.
-        let events: u32 = 1 | 2 | 4 | 8 | 0x10 | 0x20 | 0x40 | 0x8000 | 0x10000 | 0x20000 | 0x200000 | 0x400000;
+        let pointer_events: u32 = if pointer.is_some() { 0 } else { 4 | 8 | 0x10 | 0x20 | 0x40 };
+        let events: u32 = 1 | 2 | pointer_events | 0x8000 | 0x10000 | 0x20000 | 0x200000 | 0x400000;
         connection.send(
             Request::new(CREATE_WINDOW, 24)
                 .long(id)
@@ -224,6 +229,9 @@ impl Window {
                 .long(events)
                 .long(colormap),
         );
+        if let Some(pointer) = &pointer {
+            pointer.select(&mut connection, id);
+        }
         // To hear when the desktop's settings change.
         connection.send(Request::new(CHANGE_WINDOW, 0).long(connection.setup.first_root).long(0x800).long(0x400000));
         // No events about copies, since the pixmap has all that is copied.
@@ -239,6 +247,7 @@ impl Window {
             pixmap_size: Bounds::new(0, 0, 0, 0),
             atoms,
             keyboard,
+            pointer,
             cursors,
             cursor: Cursor::Arrow,
             scale,
@@ -486,14 +495,27 @@ impl Window {
         if self.is_paused { Some(patience) } else { self.clipboard.time_left() }
     }
 
+    fn is_move(&self, event: &Packet) -> bool {
+        event.kind() == MOTION || self.pointer.as_ref().is_some_and(|pointer| pointer.is_move(event))
+    }
+
     fn handle<S>(&mut self, event: Packet, runtime: &mut Runtime<S>, exposed: &mut Vec<Bounds>) -> Result<(), String> {
         let is_about_window = event.kind() == CLIENT_MESSAGE && event.long(8) == self.atoms.protocols;
         let is_close = is_about_window && event.long(12) == self.atoms.delete;
+        let is_pointers = self.pointer.as_ref().is_some_and(|pointer| pointer.is_its(&event));
         // Closing waits too, or else the app would find nothing unsaved while what was typed is still here.
-        if self.is_paused && (is_close || (KEY_PRESS..=FOCUS_OUT).contains(&event.kind())) {
+        if self.is_paused && (is_close || is_pointers || (KEY_PRESS..=FOCUS_OUT).contains(&event.kind())) {
             self.later.push_back(event);
             return Ok(());
         }
+        // From here on it is as one of the core protocol.
+        let event = match &mut self.pointer {
+            Some(pointer) if is_pointers => match pointer.read(&mut self.connection, &event) {
+                Some(event) => event,
+                None => return Ok(()),
+            },
+            _ => event,
+        };
         let at = |i: usize| event.short(i) as i16 as f32;
         let (x, y) = ((at(24) + 0.5) / self.scale, (at(26) + 0.5) / self.scale);
         if [KEY_PRESS, KEY_RELEASE, BUTTON_PRESS, BUTTON_RELEASE, MOTION, ENTER, LEAVE].contains(&event.kind()) {
@@ -540,22 +562,26 @@ impl Window {
                     Some(button) if is_down => runtime.button_down(button, x, y),
                     Some(button) => runtime.button_up(button, x, y),
                     None if is_down => {
-                        // As everywhere, Shift turns a wheel that goes up and down sideways.
-                        let is_across = Keyboard::mods(event.short(28)).shift;
                         let (dx, dy) = match event.byte(1) {
-                            4 => (0.0, -NOTCH),
-                            5 => (0.0, NOTCH),
-                            6 => (-NOTCH, 0.0),
-                            7 => (NOTCH, 0.0),
+                            4 => (0.0, -1.0),
+                            5 => (0.0, 1.0),
+                            6 => (-1.0, 0.0),
+                            7 => (1.0, 0.0),
                             _ => (0.0, 0.0),
                         };
                         runtime.pointer_move(x, y);
-                        if is_across { runtime.wheel_by(dx + dy, 0.0) } else { runtime.wheel_by(dx, dy) }
+                        scroll(runtime, Turn { dx, dy, is_smooth: false }, Keyboard::mods(event.short(28)));
                     }
                     None => {}
                 }
             }
-            MOTION | ENTER => runtime.pointer_move(x, y),
+            MOTION | ENTER => {
+                runtime.pointer_move(x, y);
+                let turn = self.pointer.as_mut().map(|pointer| pointer.take_turn()).unwrap_or_default();
+                if (turn.dx, turn.dy) != (0.0, 0.0) {
+                    scroll(runtime, turn, Keyboard::mods(event.short(28)));
+                }
+            }
             LEAVE => runtime.pointer_leave(),
             FOCUS_IN => runtime.set_active(true),
             FOCUS_OUT => {
@@ -629,6 +655,13 @@ impl Window {
     }
 }
 
+fn scroll<S>(runtime: &mut Runtime<S>, turn: Turn, mods: Mods) {
+    let (dx, dy) = (turn.dx * NOTCH, turn.dy * NOTCH);
+    // As everywhere, Shift turns a wheel that goes up and down sideways.
+    let (dx, dy) = if mods.shift { (dx + dy, 0.0) } else { (dx, dy) };
+    if turn.is_smooth { runtime.slide_by(dx, dy) } else { runtime.wheel_by(dx, dy) }
+}
+
 /// Seconds until the next frame may be drawn.
 fn until_due(drawn: Option<Instant>) -> f32 {
     let rest = drawn.map_or(0.0, |at| FRAME - at.elapsed().as_secs_f32());
@@ -694,9 +727,15 @@ pub fn run<S>(app: App<S>) -> Result<(), String> {
         let mut exposed = Vec::new();
         let mut moved: Option<Packet> = None;
         while let Some(event) = window.connection.next_event() {
-            if event.kind() == MOTION {
-                // Of several moves in a row, only the last matters.
-                moved = Some(event);
+            if window.pointer.as_ref().is_some_and(|pointer| pointer.is_repeated(&event)) {
+                continue;
+            }
+            // While they wait for a paste, all of them are kept in their order.
+            if window.is_move(&event) && !window.is_paused {
+                // Of several moves in a row, only the last matters, and how far all of them scrolled.
+                if let (Some(passed), Some(pointer)) = (moved.replace(event), &mut window.pointer) {
+                    pointer.pass(&passed);
+                }
                 continue;
             }
             if let Some(last_move) = moved.take() {

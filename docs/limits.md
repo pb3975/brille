@@ -10,7 +10,7 @@ Screen readers get nothing. Elements have roles and labels, but only `--tree` sh
 
 - On Wayland it needs XWayland. So far it has only been tested without a screen: on Xvfb, a virtual display, and in scripted sessions of GNOME, KDE, COSMIC, Hyprland, Sway, i3, Openbox and the window managers of Xfce and MATE.
 - An app has one window. Its icon is the first letter of its name, or what `App::icon` draws. GNOME shows neither, since it takes icons from installed apps only.
-- A touchpad scrolls in the steps of a wheel, since Brille doesn't read XInput 2 yet.
+- What two fingers scroll on a touchpad stops when they do, and doesn't glide on. Pinches do nothing. On a display without XInput 2.1, a touchpad scrolls in the steps of a wheel. So far only a virtual touchpad has been tried, in Sway.
 - Files can't be dropped on a window, the middle button doesn't paste what is selected, and dark or light is the app's choice and not the desktop's.
 - The clipboard takes text only. A paste is cut after 64 MB, and in a field after 64 KB, and nobody is told. What an app copied is gone when it closes, unless the desktop keeps it.
 - On Hyprland a window doesn't follow a change of the monitor's scale, or a move to a monitor with another one, until it is opened again.

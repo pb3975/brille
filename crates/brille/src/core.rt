@@ -509,8 +509,9 @@ impl Core {
         }
     }
 
-    /// Scrolls a node along its own axis. It gives whether there was anywhere to go.
-    pub fn scroll_by(&mut self, i: usize, by: f32) -> bool {
+    /// Scrolls a node along its own axis by this many points, on a spring. It gives whether there was anywhere to go. What is
+    /// smooth is there at once, as it follows a finger. If a spring still has a way to go, that stays as long as it is.
+    pub fn scroll_by(&mut self, i: usize, by: f32, is_smooth: bool) -> bool {
         let node = &self.nodes[i];
         let most = node.most_scroll();
         let Some(kept) = self.kept.get_mut(&node.id) else {
@@ -519,6 +520,9 @@ impl Core {
         let target = (kept.scroll.target + by).max(0.0).min(most);
         if target == kept.scroll.target {
             return false;
+        }
+        if is_smooth {
+            kept.scroll.value = (target - (kept.scroll.target - kept.scroll.value)).max(0.0).min(most);
         }
         kept.scroll.target = target;
         true
@@ -551,9 +555,9 @@ impl Core {
                     (view.rect.y + 8.0 - (rect.y - left), (rect.bottom() - left) - view.rect.bottom() + 8.0)
                 };
                 if before > 0.0 {
-                    self.scroll_by(outer, -before);
+                    self.scroll_by(outer, -before, false);
                 } else if after > 0.0 {
-                    self.scroll_by(outer, after);
+                    self.scroll_by(outer, after, false);
                 }
                 let left = self.left_to_scroll(outer);
                 rect = if is_row { rect.offset(-left, 0.0) } else { rect.offset(0.0, -left) };

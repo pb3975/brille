@@ -1,0 +1,533 @@
+//! The pointer by XInput 2, which tells how far a touchpad scrolled. The core protocol only has the notches of a wheel.
+//!
+//! What scrolls is a valuator there: a number that goes up and down with each turn, and an increment that is as much as
+//! one notch. An event has the number and not how far it went, and the number also changes while the pointer is over other
+//! windows. So this remembers it, and asks anew when the pointer comes in. What XInput 2 says of buttons and of where the
+//! pointer is becomes the core event that says the same, so that the window has one way for both.
+
+use super::connection::{Connection, Packet, Request};
+
+const SELECT_EVENTS: u8 = 46;
+const QUERY_VERSION: u8 = 47;
+const QUERY_DEVICE: u8 = 48;
+
+/// What all events of newer extensions have as their kind.
+const GENERIC: u8 = 35;
+// The numbers of these are the same in both protocols, but for the first.
+const DEVICE_CHANGED: u16 = 1;
+const BUTTON_PRESS: u16 = 4;
+const BUTTON_RELEASE: u16 = 5;
+const MOTION: u16 = 6;
+const ENTER: u16 = 7;
+const LEAVE: u16 = 8;
+
+/// The most axes that are remembered, and the most numbers that a device can have. A server has a few of each.
+const MOST: usize = 256;
+/// The most notches in one event. More is a number that the server began anew.
+const FARTHEST: f64 = 100.0;
+
+/// What scrolls up and down or across: a wheel, or two fingers on a touchpad.
+struct Axis {
+    device: u16,
+    number: u16,
+    is_across: bool,
+    /// How far the value goes for one notch. It is negative if the value goes down when what is further down shows.
+    increment: f64,
+    /// Where it is, if that is known.
+    value: Option<f64>,
+}
+
+/// How far a person scrolled, in notches.
+#[derive(Clone, Copy, PartialEq, Debug, Default)]
+pub struct Turn {
+    pub dx: f32,
+    pub dy: f32,
+    /// Whether there were parts of a notch. A plain wheel only makes whole ones, so this was a finger, or a wheel as fine
+    /// as one. The server doesn't say which, and on Wayland both are the same device.
+    pub is_smooth: bool,
+}
+
+pub struct Pointer {
+    /// What the extension's requests start with, and its events have too.
+    opcode: u8,
+    axes: Vec<Axis>,
+    /// How far it scrolled since this was last taken.
+    turn: Turn,
+}
+
+impl Pointer {
+    /// Gives none if the display has no XInput 2.1. That is the first in which valuators scroll.
+    pub fn open(connection: &mut Connection) -> Result<Option<Pointer>, String> {
+        let Some((opcode, _)) = connection.extension("XInputExtension")? else {
+            return Ok(None);
+        };
+        // One from before version 2 has no such request, and answers with an error.
+        let Ok(version) = connection.ask(Request::new(opcode, QUERY_VERSION).short(2).short(1)) else {
+            return Ok(None);
+        };
+        let is_enough = (version.short(8), version.short(10)) >= (2, 1);
+        Ok(is_enough.then(|| Pointer { opcode, axes: Vec::new(), turn: Turn::default() }))
+    }
+
+    /// Asks for the events of a window. They come for the pointer that everybody sees, and say which device moved it.
+    pub fn select(&self, connection: &mut Connection, window: u32) {
+        const ALL_MASTERS: u16 = 1;
+        let events = [DEVICE_CHANGED, BUTTON_PRESS, BUTTON_RELEASE, MOTION, ENTER, LEAVE].iter().fold(0, |all: u32, one| all | 1 << *one as u32);
+        connection.send(Request::new(self.opcode, SELECT_EVENTS).long(window).short(1).short(0).short(ALL_MASTERS).short(1).long(events));
+    }
+
+    /// Whether this event is for `read`.
+    pub fn is_its(&self, event: &Packet) -> bool {
+        event.kind() == GENERIC && event.byte(1) == self.opcode
+    }
+
+    pub fn is_move(&self, event: &Packet) -> bool {
+        self.is_its(event) && event.short(8) == MOTION
+    }
+
+    /// Whether the server made this from a valuator, as a notch for those who don't read these.
+    pub fn is_repeated(&self, event: &Packet) -> bool {
+        const EMULATED: u32 = 0x10000;
+        let is_notch = [BUTTON_PRESS, BUTTON_RELEASE].contains(&event.short(8)) && (4..=7).contains(&event.long(16));
+        self.is_its(event) && is_notch && event.long(56) & EMULATED != 0
+    }
+
+    /// Takes in how far a move scrolled, which is all that matters of one that others follow.
+    pub fn pass(&mut self, event: &Packet) {
+        if !self.is_move(event) {
+            return;
+        }
+        for (number, value) in read_values(event) {
+            let Some(axis) = find(&mut self.axes, event.short(52), number) else {
+                continue;
+            };
+            let Some(before) = axis.value.replace(value) else {
+                continue;
+            };
+            let notches = (value - before) / axis.increment;
+            if notches.abs() > FARTHEST {
+                continue;
+            }
+            // The numbers are fractions of 32 bits, so sums of them aren't always exact.
+            self.turn.is_smooth |= (notches - notches.round()).abs() > 0.001;
+            if axis.is_across { self.turn.dx += notches as f32 } else { self.turn.dy += notches as f32 }
+        }
+    }
+
+    /// How far a person scrolled since the last call.
+    pub fn take_turn(&mut self) -> Turn {
+        std::mem::take(&mut self.turn)
+    }
+
+    /// The core event that says the same, or none if that wouldn't tell the window anything.
+    pub fn read(&mut self, connection: &mut Connection, event: &Packet) -> Option<Packet> {
+        let kind = event.short(8);
+        // Where the buttons that are down are, the bytes of that, and the modifiers.
+        let (buttons, length, mods, detail) = match kind {
+            DEVICE_CHANGED => {
+                let device = event.short(18);
+                self.axes.retain(|axis| axis.device != device);
+                read_classes(event, 32, event.short(16), device, &mut self.axes);
+                return None;
+            }
+            BUTTON_PRESS | BUTTON_RELEASE => (80, event.short(48), event.long(72), event.long(16).min(255) as u8),
+            MOTION => {
+                self.pass(event);
+                (80, event.short(48), event.long(72), 0)
+            }
+            ENTER | LEAVE => (72, event.short(50), event.long(64), 0),
+            _ => return None,
+        };
+        if kind == ENTER {
+            self.look(connection);
+        }
+        // The first five buttons follow the eight modifiers, and here there is no button zero.
+        let held = if length > 0 { (event.byte(buttons) as u16 & 0x3e) << 7 } else { 0 };
+        let mut core = Packet { bytes: vec![0; 32] };
+        core.bytes[..2].copy_from_slice(&[kind as u8, detail]);
+        core.bytes[4..8].copy_from_slice(&event.long(12).to_le_bytes());
+        // The places have fractions of 16 bits, which the core protocol cuts off.
+        core.bytes[24..26].copy_from_slice(&event.short(42).to_le_bytes());
+        core.bytes[26..28].copy_from_slice(&event.short(46).to_le_bytes());
+        core.bytes[28..30].copy_from_slice(&(mods as u16 & 0xff | held).to_le_bytes());
+        Some(core)
+    }
+
+    /// Asks where all axes are now.
+    fn look(&mut self, connection: &mut Connection) {
+        const ALL: u16 = 0;
+        self.axes.clear();
+        let Ok(answer) = connection.ask(Request::new(self.opcode, QUERY_DEVICE).short(ALL).short(0)) else {
+            return;
+        };
+        let mut axes = read_devices(&answer);
+        // The answer counts these moves already, though they are still to be read. So the first of them can only say where
+        // its axis was then. It is as if it hadn't scrolled, which is better than a jump back.
+        for event in connection.waiting().filter(|event| self.is_move(event)) {
+            for (number, _) in read_values(event) {
+                if let Some(axis) = find(&mut axes, event.short(52), number) {
+                    axis.value = None;
+                }
+            }
+        }
+        self.axes = axes;
+    }
+}
+
+fn find(axes: &mut Vec<Axis>, device: u16, number: u16) -> Option<&mut Axis> {
+    axes.iter_mut().find(|axis| axis.device == device && axis.number == number)
+}
+
+/// A number with 32 bits before the point and as many after it.
+fn fixed(packet: &Packet, at: usize) -> f64 {
+    packet.long(at) as i32 as f64 + packet.long(at + 4) as f64 / 4294967296.0
+}
+
+/// The valuators that an event tells, by their numbers.
+fn read_values(event: &Packet) -> Vec<(u16, f64)> {
+    let mask = 80 + event.short(48) as usize * 4;
+    let length = event.short(50) as usize * 4;
+    let mut at = mask + length;
+    let mut values = Vec::new();
+    // One bit for each valuator, and the values of those whose bit is set.
+    for number in 0..(length * 8).min(MOST) {
+        if event.byte(mask + number / 8) >> (number % 8) & 1 == 0 {
+            continue;
+        }
+        if at + 8 > event.bytes.len() {
+            break;
+        }
+        values.push((number as u16, fixed(event, at)));
+        at += 8;
+    }
+    values
+}
+
+/// The axes of all devices.
+fn read_devices(answer: &Packet) -> Vec<Axis> {
+    const SLAVE_POINTER: u16 = 3;
+    let mut axes = Vec::new();
+    let mut at = 32;
+    for _ in 0..answer.short(8) {
+        let (device, is_pointer) = (answer.short(at), answer.short(at + 2) == SLAVE_POINTER);
+        // The name's length is rounded up to four.
+        let classes = at + 12 + (answer.short(at + 8) as usize + 3) / 4 * 4;
+        let mut others = Vec::new();
+        let Some(end) = read_classes(answer, classes, answer.short(at + 6), device, if is_pointer { &mut axes } else { &mut others }) else {
+            break;
+        };
+        at = end;
+    }
+    axes
+}
+
+/// Adds the axes among a device's classes, which are the parts that it has. It gives where these end, or none if they
+/// aren't whole.
+fn read_classes(packet: &Packet, at: usize, count: u16, device: u16, axes: &mut Vec<Axis>) -> Option<usize> {
+    const VALUATOR: u16 = 2;
+    const SCROLL: u16 = 3;
+    const ACROSS: u16 = 2;
+    let mut at = at;
+    let mut values = Vec::new();
+    for _ in 0..count {
+        let (kind, length, number) = (packet.short(at), packet.short(at + 2) as usize * 4, packet.short(at + 6));
+        let least = match kind {
+            VALUATOR => 44,
+            SCROLL => 24,
+            _ => 4,
+        };
+        if length < least || at + length > packet.bytes.len() {
+            return None;
+        }
+        if kind == VALUATOR && values.len() < MOST {
+            values.push((number, fixed(packet, at + 28)));
+        }
+        if kind == SCROLL && axes.len() < MOST && find(axes, device, number).is_none() {
+            let increment = fixed(packet, at + 16);
+            if increment != 0.0 {
+                // The server tells the valuators first.
+                let value = values.iter().find(|value| value.0 == number).map(|value| value.1);
+                axes.push(Axis { device, number, is_across: packet.short(at + 8) == ACROSS, increment, value });
+            }
+        }
+        at += length;
+    }
+    Some(at)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use super::super::connection::longs;
+    use std::io::Write;
+
+    const OPCODE: u8 = 131;
+    const HALF: u32 = 0x80000000;
+
+    fn put(bytes: &mut Vec<u8>, numbers: &[u16]) {
+        for number in numbers {
+            bytes.extend_from_slice(&number.to_le_bytes());
+        }
+    }
+
+    fn put_fixed(bytes: &mut Vec<u8>, value: f64) {
+        let whole = value.floor();
+        bytes.extend_from_slice(&(whole as i32).to_le_bytes());
+        bytes.extend_from_slice(&(((value - whole) * 4294967296.0) as u32).to_le_bytes());
+    }
+
+    fn event(kind: u16) -> Vec<u8> {
+        let mut bytes = vec![GENERIC, OPCODE, 0, 0, 0, 0, 0, 0];
+        put(&mut bytes, &[kind, 2, 9, 0]);
+        bytes
+    }
+
+    /// A button or a move at 300.5 and -20.5, with Control and the left button down.
+    fn on_device(kind: u16, detail: u32, device: u16, flags: u32, values: &[(u16, f64)]) -> Packet {
+        let mut bytes = event(kind);
+        bytes.extend_from_slice(&longs(&[
+            detail, 1, 5, 0, 0, 0, 300 << 16 | HALF >> 16, (-21i32 << 16) as u32 | HALF >> 16,
+        ]));
+        put(&mut bytes, &[1, 2, device, 0]);
+        bytes.extend_from_slice(&longs(&[flags, 0, 0, 0, 4, 0, 2]));
+        let mut mask = [0; 8];
+        for (number, _) in values {
+            mask[*number as usize / 8] |= 1 << (number % 8);
+        }
+        bytes.extend_from_slice(&mask);
+        for (_, value) in values {
+            put_fixed(&mut bytes, *value);
+        }
+        Packet { bytes }
+    }
+
+    fn moved(device: u16, values: &[(u16, f64)]) -> Packet {
+        on_device(MOTION, 0, device, 0, values)
+    }
+
+    /// The classes of a device with a button, and with these valuators that scroll: number, direction, increment and value.
+    fn classes(axes: &[(u16, u16, f64, f64)]) -> Vec<u8> {
+        let mut bytes = Vec::new();
+        put(&mut bytes, &[1, 2, 7, 0]);
+        for (number, _, _, value) in axes {
+            put(&mut bytes, &[2, 11, 7, *number]);
+            bytes.extend_from_slice(&[0; 20]);
+            put_fixed(&mut bytes, *value);
+            bytes.extend_from_slice(&[0; 8]);
+        }
+        for (number, way, increment, _) in axes {
+            put(&mut bytes, &[3, 6, 7, *number, *way, 0, 0, 0]);
+            put_fixed(&mut bytes, *increment);
+        }
+        bytes
+    }
+
+    fn changed(device: u16, axes: &[(u16, u16, f64, f64)]) -> Packet {
+        let mut bytes = event(DEVICE_CHANGED);
+        put(&mut bytes, &[axes.len() as u16 * 2 + 1, device, 1, 0, 0, 0, 0, 0]);
+        bytes.extend_from_slice(&classes(axes));
+        Packet { bytes }
+    }
+
+    /// The answer to what devices there are, each with its number, its use and its axes.
+    fn devices(all: &[(u16, u16, &[(u16, u16, f64, f64)])]) -> Vec<u8> {
+        let mut bytes = vec![0; 32];
+        bytes[0] = 1;
+        bytes[8] = all.len() as u8;
+        for (device, used_as, axes) in all {
+            put(&mut bytes, &[*device, *used_as, 2, axes.len() as u16 * 2 + 1, 5, 1]);
+            bytes.extend_from_slice(b"mouse\0\0\0");
+            bytes.extend_from_slice(&classes(axes));
+        }
+        let more = (bytes.len() as u32 - 32) / 4;
+        bytes[4..8].copy_from_slice(&more.to_le_bytes());
+        bytes
+    }
+
+    fn pointer() -> Pointer {
+        Pointer { opcode: OPCODE, axes: Vec::new(), turn: Turn::default() }
+    }
+
+    /// With a touchpad, device 7, whose valuator 2 goes across and whose valuator 3 goes down, 15 for a notch.
+    fn with_touchpad() -> Pointer {
+        let mut pointer = pointer();
+        let change = changed(7, &[(2, 2, 15.0, -30.0), (3, 1, 15.0, 1000.0)]);
+        assert!(pointer.read(&mut Connection::to_nobody(128), &change).is_none());
+        pointer
+    }
+
+    fn turn(dx: f32, dy: f32, is_smooth: bool) -> Turn {
+        Turn { dx, dy, is_smooth }
+    }
+
+    #[test]
+    fn moves_in_a_row_scroll_as_far_as_all_of_them() {
+        let mut pointer = with_touchpad();
+        pointer.pass(&moved(7, &[(0, 5.0), (3, 1003.75)]));
+        pointer.pass(&moved(7, &[(2, -37.5)]));
+        // One that only moves doesn't take away what the others did.
+        pointer.pass(&moved(7, &[(0, 6.0), (1, 9.0)]));
+        let last = pointer.read(&mut Connection::to_nobody(128), &moved(7, &[(2, -37.5), (3, 1011.25)]));
+        assert_eq!(last.map(|event| event.kind()), Some(6));
+        assert_eq!(pointer.take_turn(), turn(-0.5, 0.75, true));
+        assert_eq!(pointer.take_turn(), turn(0.0, 0.0, false));
+    }
+
+    #[test]
+    fn only_whole_notches_are_a_wheel() {
+        let mut pointer = with_touchpad();
+        for value in [1015.0, 1045.0, 1030.0000001] {
+            pointer.pass(&moved(7, &[(3, value)]));
+        }
+        assert!(!pointer.take_turn().is_smooth);
+        // Two halves are a whole one, but no plain wheel makes them.
+        pointer.pass(&moved(7, &[(3, 1037.5)]));
+        pointer.pass(&moved(7, &[(3, 1045.0)]));
+        assert!(pointer.take_turn().is_smooth);
+    }
+
+    #[test]
+    fn a_wrong_number_is_no_jump() {
+        let mut pointer = with_touchpad();
+        // From a device that nobody told of, a valuator that doesn't scroll, and a server that begins anew.
+        pointer.pass(&moved(8, &[(3, 1015.0)]));
+        pointer.pass(&moved(7, &[(4, 1015.0)]));
+        pointer.pass(&moved(7, &[(3, -2147483648.0)]));
+        assert_eq!(pointer.take_turn(), turn(0.0, 0.0, false));
+        pointer.pass(&moved(7, &[(3, -2147483633.0)]));
+        assert_eq!(pointer.take_turn(), turn(0.0, 1.0, false));
+        // An increment of zero would make every turn endless. One below zero turns it around.
+        let change = changed(7, &[(2, 2, 0.0, 0.0), (3, 1, -1.0, 0.0)]);
+        pointer.read(&mut Connection::to_nobody(128), &change);
+        pointer.pass(&moved(7, &[(2, 1.0), (3, 1.0)]));
+        assert_eq!(pointer.take_turn(), turn(0.0, -1.0, false));
+    }
+
+    #[test]
+    fn a_device_that_takes_over_says_where_its_axes_are() {
+        let mut pointer = with_touchpad();
+        let change = changed(8, &[(3, 1, 1.0, 2.25)]);
+        pointer.read(&mut Connection::to_nobody(128), &change);
+        pointer.pass(&moved(8, &[(3, 2.5)]));
+        pointer.pass(&moved(7, &[(3, 1015.0)]));
+        assert_eq!(pointer.take_turn(), turn(0.0, 1.25, true));
+    }
+
+    #[test]
+    fn what_was_scrolled_elsewhere_does_not_count() {
+        let (mut connection, mut server) = Connection::to_somebody(128);
+        let mut pointer = with_touchpad();
+        let touchpad = [(2, 2, 15.0, 0.0), (3, 1, 15.0, 4000.0)];
+        server.write_all(&devices(&[(2, 1, &[(3, 1, 1.0, 5.0)]), (3, 2, &[]), (7, 3, &touchpad), (9, 3, &[(3, 1, 1.0, 5.0)])])).unwrap();
+        let mut enter = event(ENTER);
+        enter.resize(76, 0);
+        assert!(pointer.read(&mut connection, &Packet { bytes: enter.clone() }).is_some());
+        pointer.pass(&moved(7, &[(3, 4015.0)]));
+        // The one that everybody sees only has a copy of these.
+        pointer.pass(&moved(2, &[(3, 6.0)]));
+        assert_eq!(pointer.take_turn(), turn(0.0, 1.0, false));
+
+        // These two came before the answer, which has their sum.
+        for value in [4022.5, 4030.0] {
+            server.write_all(&with_length(moved(7, &[(3, value)]))).unwrap();
+        }
+        server.write_all(&devices(&[(7, 3, &[(2, 2, 15.0, 0.0), (3, 1, 15.0, 4030.0)])])).unwrap();
+        pointer.read(&mut connection, &Packet { bytes: enter });
+        while let Some(event) = connection.next_event() {
+            pointer.pass(&event);
+        }
+        assert_eq!(pointer.take_turn(), turn(0.0, 0.5, true));
+        pointer.pass(&moved(7, &[(2, 15.0), (3, 4045.0)]));
+        assert_eq!(pointer.take_turn(), turn(1.0, 1.0, false));
+    }
+
+    /// The bytes as they come from the server.
+    fn with_length(event: Packet) -> Vec<u8> {
+        let mut bytes = event.bytes;
+        let more = (bytes.len() as u32 - 32) / 4;
+        bytes[4..8].copy_from_slice(&more.to_le_bytes());
+        bytes
+    }
+
+    #[test]
+    fn it_becomes_the_core_event() {
+        let mut connection = Connection::to_nobody(128);
+        let mut pointer = with_touchpad();
+        for (kind, detail, told) in [(BUTTON_PRESS, 3, 3), (BUTTON_RELEASE, 5, 5), (MOTION, 0, 0), (BUTTON_PRESS, 0x101, 255)] {
+            let core = pointer.read(&mut connection, &on_device(kind, detail, 7, 0, &[])).unwrap();
+            assert_eq!((core.kind() as u16, core.byte(1), core.long(4)), (kind, told, 9));
+            assert_eq!((core.short(24) as i16, core.short(26) as i16, core.short(28)), (300, -21, 0x104));
+        }
+        let mut leave = event(LEAVE);
+        leave.resize(76, 0);
+        (leave[42], leave[46], leave[50], leave[64], leave[72]) = (30, 40, 1, 1, 8);
+        let core = pointer.read(&mut connection, &Packet { bytes: leave }).unwrap();
+        assert_eq!((core.kind(), core.short(24), core.short(26), core.short(28)), (8, 30, 40, 0x401));
+    }
+
+    #[test]
+    fn a_notch_that_repeats_a_valuator_is_known() {
+        let pointer = pointer();
+        let is_repeated = |kind, detail, flags| pointer.is_repeated(&on_device(kind, detail, 7, flags, &[]));
+        assert!(is_repeated(BUTTON_PRESS, 5, 0x10000) && is_repeated(BUTTON_RELEASE, 7, 0x10000));
+        // An old wheel's, a click by touching the screen, and a move by that.
+        assert!(!is_repeated(BUTTON_PRESS, 5, 0) && !is_repeated(BUTTON_PRESS, 1, 0x10000) && !is_repeated(MOTION, 5, 0x10000));
+    }
+
+    #[test]
+    fn a_broken_packet_does_no_harm() {
+        let mut connection = Connection::to_nobody(128);
+        let devices = Packet { bytes: devices(&[(7, 3, &[(2, 2, 15.0, 0.0), (3, 1, 15.0, 0.0)]), (8, 3, &[(3, 1, 1.0, 0.0)])]) };
+        assert_eq!(read_devices(&devices).len(), 3);
+        for whole in [&devices, &changed(7, &[(3, 1, 1.0, 5.0)]), &moved(7, &[(2, -15.0), (3, 1015.0)])] {
+            // Cut off, and with something else in each place.
+            for at in 0..whole.bytes.len() {
+                let mut wrong = vec![whole.bytes[..at].to_vec()];
+                for value in [0, 1, 0x7f, 0xff] {
+                    let mut bytes = whole.bytes.clone();
+                    bytes[at] = value;
+                    wrong.push(bytes);
+                }
+                for bytes in wrong {
+                    let packet = Packet { bytes };
+                    read_devices(&packet);
+                    let mut pointer = with_touchpad();
+                    pointer.pass(&packet);
+                    pointer.read(&mut connection, &packet);
+                    let turn = pointer.take_turn();
+                    assert!(turn.dx.abs() <= 200.0 && turn.dy.abs() <= 200.0, "{turn:?}");
+                }
+            }
+        }
+        // A move without its last value has only the first.
+        let mut cut = moved(7, &[(2, -15.0), (3, 1015.0)]);
+        cut.bytes.truncate(cut.bytes.len() - 1);
+        let mut pointer = with_touchpad();
+        pointer.pass(&cut);
+        assert_eq!(pointer.take_turn(), turn(1.0, 0.0, false));
+    }
+
+    #[test]
+    fn there_are_not_more_axes_than_a_server_can_have() {
+        let axes: Vec<(u16, u16, f64, f64)> = (0..300).map(|number| (number, 1, 1.0, 0.0)).collect();
+        let answer = Packet { bytes: devices(&[(7, 3, &axes), (8, 3, &axes)]) };
+        assert_eq!(read_devices(&answer).len(), MOST);
+        assert_eq!(read_devices(&Packet { bytes: vec![0xff; 1 << 20] }).len(), 0);
+    }
+
+    #[test]
+    fn it_takes_version_2_1() {
+        let opens = |answer: &[u8]| {
+            let (mut connection, mut server) = Connection::to_somebody(128);
+            let mut extension = vec![0; 32];
+            (extension[0], extension[8], extension[9]) = (1, 1, OPCODE);
+            server.write_all(&extension).unwrap();
+            let mut bytes = answer.to_vec();
+            bytes.resize(32, 0);
+            server.write_all(&bytes).unwrap();
+            Pointer::open(&mut connection).unwrap().is_some()
+        };
+        assert!(opens(&[1, 0, 2, 0, 0, 0, 0, 0, 2, 0, 1, 0]) && opens(&[1, 0, 2, 0, 0, 0, 0, 0, 3, 0, 0, 0]));
+        assert!(!opens(&[1, 0, 2, 0, 0, 0, 0, 0, 2, 0, 0, 0]) && !opens(&[0, 1, 2, 0]));
+    }
+}

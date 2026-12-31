@@ -64,6 +64,11 @@ STEPS = [
         *FIELD, ["key", "ctrl+c"], ["key", "Delete"], lambda other: other.expect("UTF8_STRING", (HELD + "x").encode()),
         lambda other: other.expect("STRING", (HELD + "x").encode("latin-1", "replace")), ["key", "ctrl+v"], ["key", "Tab"]],
      [*FIELD_HEADLESS, "paste " + HELD, "key Tab"]),
+    # The click puts the caret before the text that was pasted.
+    ("a click right after a paste", [
+        lambda other: other.offer({"UTF8_STRING": b"later"}, wait=0.5), *FIELD, ["key", "ctrl+v"], ["mousemove", "54", "229"], ["click", "1"],
+        ["type", "x"], ["key", "Tab"]],
+     [*FIELD_HEADLESS, "paste later", "move 54 229", "down 54 229", "up 54 229", "type x", "key Tab"]),
     ("the clipboard with Insert and Delete", [
         *FIELD, ["type", "ab"], ["key", "ctrl+a", "ctrl+Insert", "End", "shift+Insert"], ["key", "ctrl+a", "shift+Delete"],
         ["key", "shift+Insert", "shift+Insert"], ["key", "Tab"]],
@@ -405,9 +410,9 @@ class Other(threading.Thread):
         self.change(self.root, self.atom("RESOURCE_MANAGER"), 31, 8, b"Xft.dpi:\t120\n")
         self.atom("sent")
 
-    def close(self):
+    def close(self, title="Gallery"):
         """Asks the window to close."""
-        for window in gallery():
+        for window in gallery(title):
             self.send_message(window, "WM_DELETE_WINDOW")
         # An answer to a last question shows that the server has read all of it.
         self.atom("sent")
@@ -462,8 +467,8 @@ def write_theme(folder):
     (folder / "test/cursors/left_ptr").write_bytes(b"Xcur" + struct.pack("<III", 16, 1, 3) + parts + pictures)
 
 
-def gallery():
-    return [int(window) for window in run("xdotool", "search", "--name", "Gallery").split()]
+def gallery(title="Gallery"):
+    return [int(window) for window in run("xdotool", "search", "--name", title).split()]
 
 
 def opened(title):
@@ -503,6 +508,49 @@ def serve(folder, size):
         sys.exit("Xvfb didn't start")
     DISPLAY = f":{line}"
     return server
+
+
+def without_new_pointer():
+    """Passes on the private display, but hides XInput 2 from whoever connects, for the core protocol's pointer. It gives the
+    name of that display. The server itself can't do without the extension."""
+    door = socket.create_server(("127.0.0.1", 0))
+
+    def pass_on(source, target):
+        while data := source.recv(1 << 16):
+            target.sendall(data.replace(b"XInputExtension", b"XInputForgotten"))
+        target.shutdown(socket.SHUT_WR)
+
+    def run():
+        app, _ = door.accept()
+        server = socket.socket(socket.AF_UNIX)
+        server.connect(f"/tmp/.X11-unix/X{DISPLAY[1:]}")
+        threading.Thread(target=pass_on, args=(server, app), daemon=True).start()
+        pass_on(app, server)
+
+    threading.Thread(target=run, daemon=True).start()
+    return f"127.0.0.1:{door.getsockname()[1] - 6000}"
+
+
+def heard(window, count):
+    """The next lines that the probe prints. If they don't come, it is ended, and they are empty."""
+    guard = threading.Timer(5, window.kill)
+    guard.start()
+    lines = [window.stdout.readline().strip() for _ in range(count)]
+    guard.cancel()
+    return lines
+
+
+def hears_pointer(name, window):
+    """Whether the probe hears the buttons and the wheel, however these come."""
+    for step in (["mousemove", "100", "50"], ["mousedown", "1"], ["mousemove", "110", "70"], ["mouseup", "1"], ["click", "3"], ["click", "5"],
+                 ["click", "4"], ["click", "7"], ["keydown", "shift"], ["click", "5"], ["keyup", "shift"], ["mousemove", "900", "660"]):
+        run("xdotool", *step)
+        time.sleep(0.03)
+    wanted = ["Down Left 100.5 50.5", "Move Left 110.5 70.5", "Up Left 110.5 70.5", "Down Right 110.5 70.5", "Up Right 110.5 70.5",
+              "Wheel 0.00 60.00", "Wheel 0.00 -60.00", "Wheel 60.00 0.00", "Wheel 60.00 0.00"]
+    got = heard(window, len(wanted))
+    print(f"ok      {name}" if got == wanted else f"FAILED  {name}: it heard {got}")
+    return got == wanted
 
 
 def same(name, folder, want):
@@ -653,12 +701,13 @@ def main():
         subprocess.run(["tools/build.sh", "tools/probe"], cwd=HOME, check=True, stdout=subprocess.DEVNULL)
         window = subprocess.Popen([HOME / "build/dev/probe"], env=env, stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True)
         run("xdotool", "windowfocus", "--sync", opened("Probe"))
+        failed |= not hears_pointer("the pointer and the wheel", window)
         other.offer({"UTF8_STRING": b"text"})
         run("xdotool", "key", "ctrl+shift+v", "ctrl+v")
-        heard = [window.stdout.readline().strip() for _ in range(2)]
-        is_heard = heard == ["Ctrl+Shift+V", "paste text"]
+        got = heard(window, 2)
+        is_heard = got == ["Ctrl+Shift+V", "paste text"]
         failed |= not is_heard
-        print("ok      an app's own use for Ctrl+Shift+V" if is_heard else f"FAILED  an app's own use for Ctrl+Shift+V: it heard {heard}")
+        print("ok      an app's own use for Ctrl+Shift+V" if is_heard else f"FAILED  an app's own use for Ctrl+Shift+V: it heard {got}")
         # That is newer than the last key in the window, but the thread's copy is newer still.
         other.offer({"UTF8_STRING": b"someone else's"})
         window.stdin.write("a thread's\n")
@@ -675,6 +724,13 @@ def main():
         other.change(other.root, other.atom("RESOURCE_MANAGER"), 31, 8, b"")
         other.expect("UTF8_STRING", b"a thread's again")
         print("ok      a copy from a thread together with an event")
+        other.close("Probe")
+        status |= window.wait(5)
+        window = subprocess.Popen([HOME / "build/dev/probe"], env=env | {"DISPLAY": without_new_pointer()}, stdout=subprocess.PIPE, text=True)
+        opened("Probe")
+        failed |= not hears_pointer("the same on a display without XInput 2", window)
+        other.close("Probe")
+        status |= window.wait(5)
         sys.exit(1 if failed or status else 0)
     finally:
         if window and window.poll() is None:

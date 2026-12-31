@@ -874,7 +874,16 @@ impl<S> Runtime<S> {
 
     /// Turns the wheel over what the pointer is on. It goes to the nearest element that uses it: by its `on_wheel`,
     /// or because it scrolls that way and isn't at its end. A turn both ways can be for two of them.
-    pub fn wheel_by(&mut self, mut dx: f32, mut dy: f32) {
+    pub fn wheel_by(&mut self, dx: f32, dy: f32) {
+        self.scroll(dx, dy, false);
+    }
+
+    /// The same for two fingers on a touchpad: what scrolls goes along with them at once, and not on a spring.
+    pub fn slide_by(&mut self, dx: f32, dy: f32) {
+        self.scroll(dx, dy, true);
+    }
+
+    fn scroll(&mut self, mut dx: f32, mut dy: f32, is_smooth: bool) {
         self.settle();
         let (x, y) = self.core.pointer.unwrap_or((0.0, 0.0));
         let mut at = self.core.hot;
@@ -888,7 +897,7 @@ impl<S> Runtime<S> {
                 }
             }
             let along = if self.core.nodes[i].is_row() { &mut dx } else { &mut dy };
-            if self.core.nodes[i].style.scroll && *along != 0.0 && self.core.scroll_by(i, *along) {
+            if self.core.nodes[i].style.scroll && *along != 0.0 && self.core.scroll_by(i, *along, is_smooth) {
                 *along = 0.0;
                 has_scrolled = true;
                 if dx == 0.0 && dy == 0.0 {
@@ -1337,7 +1346,7 @@ impl<S> Runtime<S> {
                 if let (Some(i), true) = (target, true) {
                     let height = self.core.shown[i].map_or(0.0, |s| s.rect.h);
                     let step = (height * page).max(40.0);
-                    self.core.scroll_by(i, if is_back { -step } else { step });
+                    self.core.scroll_by(i, if is_back { -step } else { step }, false);
                     self.note_scrolled();
                 }
             }

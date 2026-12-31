@@ -126,7 +126,7 @@ Give a `key` to every element that a test, a script or a person's focus has to f
 - What never changes can be drawn once, with `canvas::picture(cx.fonts(), w, h, cx.scale, ground, |p| ..)`, kept as `Picture::new(..)` of that, and shown with `p.image(&picture, rect)`. That is a copy, and so much quicker than drawing it again.
 - For pixels that you compute, make a `Pixmap::from_pixels(w, h, data)`, each pixel being `0xffRRGGBB`, and show it the same way. Threads can compute the `Vec<u32>`.
 - Children of a canvas go on top of it. That is how to put a text field over a cell, with `.absolute(x, y)`.
-- `.on_pointer` gets every button, with positions from the canvas's corner, the number of clicks and the keys that are held. `.on_wheel` gets the wheel both ways, and Ctrl with it means zoom.
+- `.on_pointer` gets every button, with positions from the canvas's corner, the number of clicks and the keys that are held. `.on_wheel` gets the wheel both ways, and Ctrl with it means zoom. A notch is 60 points. A touchpad gives many small parts of that instead, so add them up if you need whole steps.
 - `cx.has_focus("sheet")` says whether to draw a caret or a strong selection, and `.no_ring()` takes away the ring around it.
 - It draws while the view runs, with the size from the last layout. If one canvas shows what another's size decides, ask for that with `cx.size` in both.
 - A canvas that takes keys needs `.focusable(true)`, and `.autofocus()` if it should have them from the start. If nothing has the focus, keys go to the root's `on_key`.

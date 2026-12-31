@@ -543,6 +543,11 @@ impl Connection {
         self.waiting.pop_front()
     }
 
+    /// The events that `next_event` still has to give.
+    pub fn waiting(&self) -> impl Iterator<Item = &Packet> {
+        self.waiting.iter()
+    }
+
     /// Puts events back, to be the next ones again.
     pub fn put_back(&mut self, mut events: VecDeque<Packet>) {
         events.append(&mut self.waiting);
@@ -554,10 +559,16 @@ impl Connection {
 impl Connection {
     /// One to nobody, for requests of up to this many bytes.
     pub fn to_nobody(longest: usize) -> Connection {
+        Connection::to_somebody(longest).0
+    }
+
+    /// One to a test that writes the answers itself, before they are asked for.
+    pub fn to_somebody(longest: usize) -> (Connection, UnixStream) {
         let setup = Setup { root: 1, first_root: 1, visual: 0, width: 0, height: 0, first_key: 8, last_key: 8, longest };
-        let stream = Stream::Local(UnixStream::pair().unwrap().0);
+        let (own, other) = UnixStream::pair().unwrap();
         let (outgoing, incoming, waiting) = (Vec::new(), Vec::new(), VecDeque::new());
-        Connection { stream, outgoing, incoming, waiting, next_id: 100, sent: 0, setup, fences: 0, is_seen: false }
+        let stream = Stream::Local(own);
+        (Connection { stream, outgoing, incoming, waiting, next_id: 100, sent: 0, setup, fences: 0, is_seen: false }, other)
     }
 
     /// The requests that would be sent now.

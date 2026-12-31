@@ -1,9 +1,10 @@
-//! The app that `tools/window_test.py` uses for what the gallery doesn't do. It has its own use for Ctrl+Shift+V, prints
-//! what it hears, and copies each line that comes in, from a thread. The line `work` keeps it busy for a while.
+//! The app that `tools/window_test.py` and `tools/touchpad_test.py` use for what the gallery doesn't do. It has its own use
+//! for Ctrl+Shift+V, prints what it hears, and copies each line that comes in, from a thread. The line `work` keeps it busy
+//! for a while.
 
 #![dialect(Rust)]
 
-use brille::{App, Cx, El, Key, KeyPress, Tx, Waker, el};
+use brille::{Act, App, Cx, El, Key, KeyPress, Pointer, Tx, Waker, Wheel, el};
 use std::sync::mpsc::{Receiver, channel};
 use std::time::Duration;
 
@@ -21,6 +22,16 @@ fn view(_: &State, _: &Cx) -> El<State> {
             is_ours
         })
         .on_paste(|_: &mut State, text: &str, _: &mut Tx| println!("paste {text}"))
+        .on_pointer(|_: &mut State, p: Pointer, _: &mut Tx| {
+            // How often it moves with no button down depends on how busy the computer is.
+            if p.act != Act::Hover && p.act != Act::Leave {
+                println!("{:?} {:?} {} {}", p.act, p.button, p.x, p.y);
+            }
+        })
+        .on_wheel(|_: &mut State, w: Wheel| {
+            println!("Wheel {:.2} {:.2}", w.dx, w.dy);
+            true
+        })
 }
 
 fn main() -> u8 {
