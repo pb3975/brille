@@ -27,7 +27,7 @@ pub struct Cx {
     /// Seconds since the app started. A view that shows this isn't run again just because it passes.
     pub time: f32,
     fonts: Rc<Fonts>,
-    sizes: Rc<RefCell<Sizes>>,
+    sizes: Rc<RefCell<Vec<Sized>>>,
     scrolls: Rc<RefCell<Vec<Scrolled>>>,
     focus: Rc<Cell<Focus>>,
 }
@@ -41,8 +41,13 @@ struct Focus {
     is_asked: bool,
 }
 
-/// The elements whose sizes a view asked for, and what it was told.
-type Sizes = Vec<(u64, (f32, f32))>;
+/// An element whose size a view asked for, what it was told, and whether the last view asked again.
+#[derive(Clone, Copy)]
+struct Sized {
+    id: u64,
+    told: (f32, f32),
+    is_asked: bool,
+}
 
 /// An element of which a view asked how many steps of this length it is scrolled, what it was told, and whether the last
 /// view asked again.
@@ -69,10 +74,11 @@ impl Cx {
     pub fn size(&self, key: &str) -> (f32, f32) {
         let id = key_id(key);
         let mut sizes = self.sizes.borrow_mut();
-        if let Some(known) = sizes.iter().find(|s| s.0 == id) {
-            return known.1;
+        if let Some(known) = sizes.iter_mut().find(|s| s.id == id) {
+            known.is_asked = true;
+            return known.told;
         }
-        sizes.push((id, (0.0, 0.0)));
+        sizes.push(Sized { id, told: (0.0, 0.0), is_asked: true });
         (0.0, 0.0)
     }
 
@@ -208,7 +214,7 @@ pub struct Runtime<S> {
     /// What had the focus when it was last looked at, for `on_blur`.
     had_focus: Option<u64>,
     mods: Mods,
-    sizes: Rc<RefCell<Sizes>>,
+    sizes: Rc<RefCell<Vec<Sized>>>,
     scrolls: Rc<RefCell<Vec<Scrolled>>>,
     focus: Rc<Cell<Focus>>,
     on_wake: Option<(Waker, fn(&mut S, &mut Tx))>,
@@ -267,14 +273,20 @@ impl<S> Runtime<S> {
         runtime
     }
 
-    /// Runs the `on_blur` of what has lost the focus.
+    /// Runs the `on_blur` of what has lost the focus, and of the boxes around it that have lost it too.
     fn tell_blur(&mut self) {
         let before = std::mem::replace(&mut self.had_focus, self.core.focus);
         if before == self.core.focus {
             return;
         }
-        let left = before.and_then(|id| find(&self.core.nodes, id));
-        if let Some(run) = left.and_then(|i| self.handlers[i].blur.clone()) {
+        let now = self.core.focused();
+        let mut runs = Vec::new();
+        let mut at = before.and_then(|id| find(&self.core.nodes, id));
+        while let Some(i) = at.filter(|i| !now.is_some_and(|now| is_within(&self.core.nodes, *i, now))) {
+            runs.extend(self.handlers[i].blur.clone());
+            at = self.core.nodes[i].parent;
+        }
+        for run in runs {
             run(&mut self.state);
             self.is_stale = true;
         }
@@ -310,6 +322,7 @@ impl<S> Runtime<S> {
             };
             self.focus.set(Focus { is_asked: false, ..self.focus_now() });
             self.note_scrolls();
+            self.forget_sizes();
             let (nodes, handlers) = flatten((self.view)(&self.state, &cx));
             self.handlers = handlers;
             self.core.update(nodes);
@@ -356,16 +369,31 @@ impl<S> Runtime<S> {
         }
     }
 
+    /// How many sizes it keeps, for a test.
+    #[cfg(test)]
+    pub(crate) fn known_sizes(&self) -> usize {
+        self.sizes.borrow().len()
+    }
+
+    /// Forgets the sizes that the last view didn't ask for, so that a key that is gone costs nothing.
+    fn forget_sizes(&mut self) {
+        let mut sizes = self.sizes.borrow_mut();
+        sizes.retain(|s| s.is_asked);
+        for known in sizes.iter_mut() {
+            known.is_asked = false;
+        }
+    }
+
     /// Notes the sizes that the view asked for, and whether any isn't what it was told.
     fn sizes_changed(&mut self) -> bool {
         let mut has_changed = false;
-        for known in self.sizes.borrow_mut().iter_mut() {
-            let now = match find(&self.core.nodes, known.0) {
+        for known in self.sizes.borrow_mut().iter_mut().filter(|s| s.is_asked) {
+            let now = match find(&self.core.nodes, known.id) {
                 Some(i) => (points(self.core.nodes[i].frame.w), points(self.core.nodes[i].frame.h)),
                 None => (0.0, 0.0),
             };
-            has_changed |= now != known.1;
-            known.1 = now;
+            has_changed |= now != known.told;
+            known.told = now;
         }
         has_changed
     }
@@ -757,6 +785,8 @@ impl<S> Runtime<S> {
             n.takes_pointer || (is_left && (n.can_press || n.can_drag || (n.is_field() && !n.is_off)))
                 || (button == Button::Right && n.has_menu)
         });
+        // What is behind a dialog doesn't hear of a click beside it, and neither does what a menu is in of a click on it.
+        let taker = taker.filter(|i| self.core.is_in_reach(*i));
         if let Some(i) = taker {
             self.signs = self.signs_of(i);
         }
@@ -922,7 +952,7 @@ impl<S> Runtime<S> {
     fn scroll(&mut self, mut dx: f32, mut dy: f32, is_smooth: bool) {
         self.settle();
         let (x, y) = self.core.pointer.unwrap_or((0.0, 0.0));
-        let mut at = self.core.hot;
+        let mut at = self.core.hot.filter(|i| self.core.is_in_reach(*i));
         let mut has_scrolled = false;
         while let Some(i) = at {
             if let (Some(run), Some(shown), true) = (self.handlers[i].wheel.clone(), self.core.shown[i], self.core.nodes[i].takes_wheel) {
@@ -1102,27 +1132,26 @@ impl<S> Runtime<S> {
         self.paste_to(place, text, false);
     }
 
-    /// What has the focus, for a text that comes later. A menu that asked for the text may only close now, and gives the
-    /// focus back.
-    pub(crate) fn pastes_to(&mut self) -> Option<u64> {
+    /// What has the focus, or else the page or the dialog that gets the keys, for a text that comes later. A menu that asked
+    /// for the text may only close now, and gives the focus back.
+    pub(crate) fn pastes_to(&mut self) -> u64 {
         self.settle();
-        self.core.focus
+        self.core.focus.unwrap_or(self.core.nodes[self.core.ground()].id)
     }
 
-    /// Pastes for what had the focus when the text was asked for. If that is gone by now, nobody gets the text. A notice
-    /// says if there was more of it: if the clipboard has cut it already, which `is_cut` says, or if it is too long for a
-    /// field.
-    pub(crate) fn paste_to(&mut self, id: Option<u64>, text: &str, is_cut: bool) {
+    /// Pastes for what had the focus when the text was asked for. If that is gone by now, is off or is behind a dialog, nobody
+    /// gets the text. A notice says if there was more of it: if the clipboard has cut it already, which `is_cut` says, or if
+    /// it is too long for a field.
+    pub(crate) fn paste_to(&mut self, id: u64, text: &str, is_cut: bool) {
         self.settle();
-        let place = match id {
-            Some(id) => find(&self.core.nodes, id),
-            None => Some(self.core.ground()),
-        };
-        let Some(place) = place else {
+        let Some(place) = find(&self.core.nodes, id).filter(|i| self.core.is_in_reach(*i)) else {
             return;
         };
         let mut notice = None;
         if self.core.nodes[place].is_field() {
+            if self.core.nodes[place].is_off {
+                return;
+            }
             let mut is_too_long = false;
             self.edit(place, |edit| {
                 let kept = edit.text().len() - edit.selected().len();
@@ -1140,7 +1169,7 @@ impl<S> Runtime<S> {
         } else {
             let mut at = Some(place);
             while let Some(i) = at {
-                if let Some(run) = self.handlers[i].paste.clone() {
+                if let (Some(run), false) = (self.handlers[i].paste.clone(), self.core.nodes[i].is_off) {
                     if is_cut {
                         let text = format!("Only the first {} MB were pasted. The rest was left out.", LONGEST_PASTE >> 20);
                         notice = Some(Notice { id: self.core.nodes[i].id, text });
@@ -1356,9 +1385,8 @@ impl<S> Runtime<S> {
     fn top(&self) -> Option<usize> {
         // What floats is drawn after all that doesn't.
         let place = |i: usize| (self.core.above(Some(i), |n| n.is_floating()).is_some(), i);
-        let ground = self.core.ground();
-        let all = (ground..self.core.nodes.len()).filter(|i| self.core.nodes[*i].can_dismiss);
-        all.map(place).filter(|p| *p >= place(ground)).max().map(|p| p.1)
+        let all = (0..self.core.nodes.len()).filter(|i| self.core.nodes[*i].can_dismiss && self.core.is_in_reach(*i));
+        all.map(place).max().map(|p| p.1)
     }
 
     /// Runs the `on_menu` of what has the focus or is around it. The place is the middle of that, or the nearest that shows.

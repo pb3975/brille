@@ -638,6 +638,12 @@ impl Core {
         !self.modals.is_empty()
     }
 
+    /// Whether this can be used now: if it is in what is modal, or comes later and hangs in front of it. What is behind can't.
+    pub fn is_in_reach(&self, i: usize) -> bool {
+        let ground = self.ground();
+        is_within(&self.nodes, ground, i) || (i > ground && self.above(Some(i), |n| n.is_floating()).is_some())
+    }
+
     // ---- Showing
 
     /// Works out where everything is now, and what the frame looks like.
@@ -857,7 +863,9 @@ impl Core {
             let whole = &text[line.start..line.end];
             let is_long = style.truncate && line.width > inner.w + 0.05;
             let short = if is_long { self.fonts.truncate(node.font, whole, inner.w) } else { String::new() };
-            let (shown, width) = if is_long { (short.as_str(), inner.w) } else { (whole, line.width) };
+            // It ends with a whole letter, so most often it is a little shorter than the room.
+            let (shown, width) =
+                if is_long { (short.as_str(), self.fonts.width(node.font, &short).min(inner.w)) } else { (whole, line.width) };
             let x = match style.text_align {
                 Align::Start | Align::Stretch => inner.x,
                 Align::Center => inner.x + (inner.w - width) / 2.0,

@@ -83,8 +83,8 @@ pub fn spacer<S>() -> El<S> {
     el().grow(1.0)
 }
 
-/// A field for one line. It needs `on_edit` to say where its text is kept. Pastes fill it up to 64 KB, and nothing tells
-/// that the rest is left out.
+/// A field for one line. It needs `on_edit` to say where its text is kept. Pastes fill it up to 64 KB, and a notice
+/// below it says if the rest was left out.
 pub fn text_input<S>(edit: &TextEdit) -> El<S> {
     let field = Field {
         text: edit.text().to_string(),
@@ -313,7 +313,8 @@ impl<S> El<S> {
         self
     }
 
-    /// The same, from the edges that are given. With two opposite ones it is stretched between them.
+    /// The same, from the edges that are given. With two opposite ones it is stretched between them, as far as its
+    /// limits let it. If they stop it, it stays at the left and at the top.
     pub fn inset(mut self, left: Option<f32>, top: Option<f32>, right: Option<f32>, bottom: Option<f32>) -> Self {
         self.style.position = Position::Absolute { left, top, right, bottom };
         self
@@ -522,8 +523,9 @@ impl<S> El<S> {
         self
     }
 
-    /// Keeps the focus within it while it is shown, and gives it back afterwards. Keys and what is pasted stay within it
-    /// too, so what is behind it hears nothing of them.
+    /// Keeps the focus within it while it is shown, and gives it back afterwards. Keys, clicks, the wheel and what is pasted
+    /// stay within it too, so what is behind it hears nothing of them, also where it can be seen. Only what hangs from an
+    /// element and is in front of this one can still be clicked.
     pub fn modal(mut self) -> Self {
         self.style.modal = true;
         self.style.block = true;
@@ -668,8 +670,8 @@ impl<S> El<S> {
         self
     }
 
-    /// Runs when the focus leaves it: for a field that is there only while someone types in it. A click runs this first,
-    /// and then does what it does. It doesn't run if the element itself goes away.
+    /// Runs when the focus leaves it and all that is in it: for a field that is there only while someone types in it, or for
+    /// a box around some. A click runs this first, and then does what it does. It doesn't run if the element itself goes away.
     pub fn on_blur<F: Fn(&mut S) + 'static>(mut self, run: F) -> Self {
         self.on.blur = Some(Rc::new(run));
         self

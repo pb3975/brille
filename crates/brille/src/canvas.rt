@@ -203,7 +203,7 @@ impl Painter {
         if width > rect.w + 0.05 {
             short = self.fonts.truncate(font, text, rect.w);
             shown = &short;
-            width = rect.w;
+            width = self.fonts.width(font, &short).min(rect.w);
         }
         let x = match align {
             Align::Start | Align::Stretch => rect.x,

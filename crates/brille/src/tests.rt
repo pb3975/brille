@@ -53,6 +53,19 @@ fn a_limit_gives_its_share_to_the_others() {
 }
 
 #[test]
+fn a_limit_holds_between_two_edges() {
+    let mut r = show((), |_, _| {
+        el().full()
+            .child(el().key("most").cover().max_w(50.0).max_h(30.0))
+            .child(el().key("least").inset(Some(90.0), Some(45.0), Some(90.0), Some(45.0)).min_w(40.0).min_h(20.0))
+            .child(el().key("none").inset(Some(10.0), Some(20.0), Some(30.0), Some(40.0)))
+    });
+    assert_eq!(rect(&mut r, "most"), (0.0, 0.0, 50.0, 30.0));
+    assert_eq!(rect(&mut r, "least"), (90.0, 45.0, 40.0, 20.0));
+    assert_eq!(rect(&mut r, "none"), (10.0, 20.0, 160.0, 40.0));
+}
+
+#[test]
 fn only_what_may_shrink_does() {
     let mut r = show((), |_, _| {
         row().full().child(el().key("a").w(150.0)).child(el().key("b").w(150.0).shrink())
@@ -485,7 +498,8 @@ fn a_canvas_and_its_app_hear_that_the_clipboard_cut_a_paste() {
     }
     // Nobody took it, so there is nothing to tell.
     let mut r = show((), |_, _| el().full());
-    r.paste_to(None, "start", true);
+    let place = r.pastes_to();
+    r.paste_to(place, "start", true);
     assert!(alerts(&mut r).is_empty());
 }
 
@@ -1099,6 +1113,64 @@ fn a_canvas_is_drawn_for_the_size_that_it_has() {
 }
 
 #[test]
+fn a_size_that_no_view_asks_for_anymore_is_forgotten() {
+    fn view(s: &(u32, Rc<std::cell::Cell<u32>>), cx: &Cx) -> El<(u32, Rc<std::cell::Cell<u32>>)> {
+        s.1.set(s.1.get() + 1);
+        let key = format!("box{}", s.0.min(1000));
+        // The one of the first view is there all the time, and then gets another size.
+        let width = if s.0 > 1000 { 50.0 } else { 20.0 };
+        let (w, _) = cx.size(&key);
+        col().full().child(el().key("box0").size(width, 10.0)).child(el().key(&key).size(30.0, 10.0)).child(el().key("same").size(w, 5.0))
+    }
+    let views = Rc::new(std::cell::Cell::new(0));
+    let mut r = show((0, views.clone()), view);
+    for n in 1..=1000 {
+        r.state.0 = n;
+        r.touch();
+        assert_eq!(rect(&mut r, "same").2, 30.0);
+    }
+    assert_eq!(r.known_sizes(), 1);
+    // Nobody asks for the first one now, so its new size is no reason to run the view twice.
+    views.set(0);
+    r.state.0 = 1001;
+    r.touch();
+    rect(&mut r, "same");
+    assert_eq!(views.get(), 1);
+}
+
+#[test]
+fn text_that_was_shortened_still_goes_to_its_side() {
+    const WORDS: &str = "Wide words Wide words";
+    const FONT: Font = type_::BODY;
+    /// The first column that isn't empty. In a canvas or not, and on which side.
+    fn first(state: (bool, Align)) -> f32 {
+        let mut r = show(state, |s, cx| {
+            let align = s.1;
+            let word = if s.0 {
+                canvas(cx, "sheet", move |p| p.text_in(FONT, WORDS, Rect::new(0.0, 0.0, 100.0, 20.0), align, rgb(0xffffff))).size(100.0, 20.0)
+            } else {
+                text(WORDS).font(FONT).color(rgb(0xffffff)).truncate().text_align(align).w(100.0)
+            };
+            col().full().fill(rgb(0x000000)).items_start().child(word)
+        });
+        r.render();
+        let (data, width) = (r.pixels().data(), r.pixels().width());
+        let is_empty = |x: usize| (0..20).all(|y| data[y * width + x] & 0xffffff == 0);
+        (0..width).find(|x| !is_empty(*x)).expect("nothing is shown") as f32
+    }
+    let fonts = Fonts::new();
+    let rest = 100.0 - fonts.width(FONT, &fonts.truncate(FONT, WORDS, 100.0));
+    assert!(rest > 4.0, "{rest} is too little to see");
+    for is_canvas in [false, true] {
+        let start = first((is_canvas, Align::Start));
+        for (align, by) in [(Align::Center, rest / 2.0), (Align::End, rest)] {
+            let moved = first((is_canvas, align)) - start;
+            assert!((moved - by).abs() <= 1.0, "{is_canvas} {align:?}: {moved} and not {by}");
+        }
+    }
+}
+
+#[test]
 fn a_canvas_hears_every_button_and_goes_on_outside() {
     let mut r = show(Pad::default(), pad);
     r.button_down(Button::Middle, 30.0, 50.0);
@@ -1373,6 +1445,21 @@ fn a_glow_under_a_box_looks_like_a_whole_one() {
     assert!(draw(true, Color::WHITE).data() == draw(false, Color::WHITE).data());
     let clear = Color::WHITE.fade(0.5);
     assert!(draw(true, clear).data() == draw(false, clear).data());
+}
+
+/// A box hears once the focus has left all that is in it, and not when it goes from one field to the next.
+#[test]
+fn a_box_hears_that_the_focus_left_it() {
+    fn view(log: &Vec<&'static str>, _: &Cx) -> El<Vec<&'static str>> {
+        let item = |key: &'static str| el().key(key).size(20.0, 10.0).focusable(true).on_blur(move |log: &mut Vec<&'static str>| log.push(key));
+        col().full().child(row().on_blur(|log: &mut Vec<&'static str>| log.push("box")).child(item("a")).child(item("b"))).child(item("c"))
+    }
+    let mut r = show(Vec::new(), view);
+    for _ in 0..3 {
+        press(&mut r, Key::Tab);
+    }
+    r.frame(0.02);
+    assert_eq!((r.focused().as_deref(), r.state.clone()), (Some("c"), vec!["a", "b", "box"]));
 }
 
 #[derive(Default)]
@@ -1684,6 +1771,136 @@ fn a_menu_pastes_into_what_had_the_focus() {
 }
 
 #[test]
+fn a_late_paste_gets_to_nothing_behind_a_dialog_and_to_nothing_that_is_off() {
+    #[derive(Default)]
+    struct Late {
+        edit: TextEdit,
+        asks: bool,
+        is_off: bool,
+        pasted: Vec<&'static str>,
+    }
+    fn view(s: &Late, _: &Cx) -> El<Late> {
+        let dialog = || col().key("dialog").modal().on_paste(|s: &mut Late, _, _| s.pasted.push("dialog")).child(el().key("yes").size(9.0, 9.0).focusable(true));
+        col().full().on_paste(|s: &mut Late, _, _| s.pasted.push("page"))
+            .child(text_input(&s.edit).key("name").h(20.0).disabled(s.is_off).on_edit(|s: &mut Late| &mut s.edit))
+            .child(col().disabled(s.is_off).on_paste(|s: &mut Late, _, _| s.pasted.push("sheet")).child(el().key("sheet").size(9.0, 9.0).focusable(true)))
+            .maybe(s.asks.then(dialog))
+    }
+    let late = |key: Option<&str>, change: fn(&mut Late)| {
+        let mut r = show(Late::default(), view);
+        if let Some(key) = key {
+            r.click(key);
+        }
+        let place = r.pastes_to();
+        change(&mut r.state);
+        r.touch();
+        r.paste_to(place, "late", false);
+        (r.state.edit.text().to_string(), r.state.pasted.clone())
+    };
+    let nothing = (String::new(), Vec::new());
+    for key in [Some("name"), Some("sheet"), None] {
+        assert_eq!(late(key, |s| s.asks = true), nothing, "{key:?}");
+    }
+    assert_eq!(late(Some("name"), |s| s.is_off = true), nothing);
+    // What is around it and isn't off still hears of it.
+    assert_eq!(late(Some("sheet"), |s| s.is_off = true).1, vec!["page"]);
+    assert_eq!(late(Some("sheet"), |_| {}).1, vec!["sheet"]);
+    assert_eq!(late(Some("name"), |_| {}).0, "late");
+    // One that the dialog itself asked for.
+    let mut r = show(Late { asks: true, ..Late::default() }, view);
+    r.paste("now");
+    assert_eq!(r.state.pasted, vec!["dialog"]);
+    let mut r = show(0, |_, _| col().full().disabled(true).on_paste(|s: &mut u32, _, _| *s += 1));
+    r.paste("now");
+    assert_eq!(r.state, 0);
+}
+
+#[test]
+fn what_is_modal_goes_before_what_comes_later_on_the_page() {
+    #[derive(Default, PartialEq, Debug)]
+    struct Bar {
+        is_closed: bool,
+        is_note_gone: bool,
+        is_tip_gone: bool,
+        has_tip: bool,
+    }
+    fn view(s: &Bar, _: &Cx) -> El<Bar> {
+        let bar = || row().key("bar").role("menubar").size(50.0, 20.0).modal().on_dismiss(|s: &mut Bar| s.is_closed = true);
+        let note = || el().key("note").size(50.0, 20.0).on_dismiss(|s: &mut Bar| s.is_note_gone = true);
+        let tip = || el().key("tip").size(20.0, 20.0).anchored("bar", Side::Below, Align::Start, 0.0).on_dismiss(|s: &mut Bar| s.is_tip_gone = true);
+        col().full().maybe((!s.is_closed).then(bar)).maybe((!s.is_note_gone).then(note)).maybe((s.has_tip && !s.is_tip_gone).then(tip))
+    }
+    let closed = Bar { is_closed: true, ..Bar::default() };
+    let mut r = show(Bar::default(), view);
+    press(&mut r, Key::Escape);
+    assert_eq!(r.state, closed);
+    press(&mut r, Key::Escape);
+    assert!(r.state.is_note_gone);
+    // By a click beside it, and when another window gets the keyboard.
+    let mut r = show(Bar::default(), view);
+    r.pointer_down(150.0, 80.0);
+    assert_eq!(r.state, closed);
+    let mut r = show(Bar::default(), view);
+    r.set_active(true);
+    r.set_active(false);
+    assert_eq!(r.state, closed);
+    // What hangs in front of it is on top.
+    let mut r = show(Bar { has_tip: true, ..Bar::default() }, view);
+    press(&mut r, Key::Escape);
+    assert!(r.state.is_tip_gone && !r.state.is_closed);
+}
+
+#[test]
+fn what_is_behind_a_dialog_hears_no_click_and_no_wheel() {
+    #[derive(Default)]
+    struct Page {
+        asks: bool,
+        presses: Vec<&'static str>,
+        turns: u32,
+    }
+    fn view(s: &Page, _: &Cx) -> El<Page> {
+        let button = |key: &'static str| el().key(key).size(20.0, 20.0).on_press(move |s: &mut Page| s.presses.push(key));
+        // It can be seen around the dialog, which nothing but its own button closes.
+        let dialog = col().key("dialog").absolute(100.0, 0.0).size(60.0, 40.0).modal().child(button("yes"));
+        let rows = col().key("rows").w(50.0).h(60.0).scroll().child(el().key("row").size(50.0, 500.0));
+        let sheet = el().key("sheet").size(50.0, 20.0).on_wheel(|s: &mut Page, _| {
+            s.turns += 1;
+            true
+        });
+        // The box around all of them has a click of its own, which a click on the dialog isn't.
+        col().full().on_press(|s: &mut Page| s.presses.push("page")).child(button("no")).child(rows).child(sheet)
+            .maybe(s.asks.then(|| dialog))
+            .child(button("hint").anchored("no", Side::Below, Align::Start, 0.0))
+    }
+    let mut r = show(Page { asks: true, ..Page::default() }, view);
+    for (x, y) in [(5.0, 5.0), (150.0, 30.0), (80.0, 90.0)] {
+        r.pointer_down(x, y);
+        r.pointer_up(x, y);
+    }
+    assert!(r.state.presses.is_empty(), "{:?}", r.state.presses);
+    for y in [40.0, 90.0] {
+        r.pointer_move(30.0, y);
+        r.wheel(30.0);
+        r.slide_by(0.0, 30.0);
+    }
+    r.finish_motion();
+    assert_eq!((rect(&mut r, "row").1, r.state.turns), (20.0, 0));
+    // What is in it, and what hangs in front of it, can be clicked as ever.
+    r.click("yes");
+    r.click("hint");
+    assert_eq!(r.state.presses, vec!["yes", "hint"]);
+    r.state.asks = false;
+    r.touch();
+    r.click("no");
+    r.pointer_move(30.0, 40.0);
+    r.wheel(30.0);
+    r.pointer_move(30.0, 90.0);
+    r.wheel(30.0);
+    r.finish_motion();
+    assert_eq!((r.state.presses.len(), rect(&mut r, "row").1, r.state.turns), (3, -10.0, 1));
+}
+
+#[test]
 fn what_is_behind_a_dialog_gets_the_focus_once_that_closes() {
     /// How many of a dialog and the menu in it are open.
     fn layered(open: &u32, _: &Cx) -> El<u32> {
@@ -1949,5 +2166,5 @@ fn a_click_beside_a_dialog_leaves_the_focus_in_it() {
             .child(col().modal().child(el().key("inside").size(50.0, 20.0).focusable(true)))
     });
     r.click("behind");
-    assert_eq!((r.state, r.focused().as_deref()), (1, Some("inside")));
+    assert_eq!((r.state, r.focused().as_deref()), (0, Some("inside")));
 }

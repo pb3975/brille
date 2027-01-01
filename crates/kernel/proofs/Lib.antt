@@ -26,6 +26,7 @@ from Rattle.brille_kernel.crate.needs use
     row-shrink-returns-then-all-eq0-clause-count-goal, row-shrink-returns-then-all-eq0-clause-given-goal,
     row-shrink-returns-then-all-eq0-clause-shrunk-goal, row-shrink-returns-then-all-eq0-clause-taken-goal,
     row-starts-prove-goal, row-starts-returns-clause-apart-goal, row-starts-returns-clause-at_end-goal,
+    row-starts-returns-clause-at_start-goal, row-starts-returns-clause-centered-goal,
     row-starts-returns-clause-count-goal, row-starts-returns-clause-filled-goal,
     row-starts-returns-clause-inside-goal, row-starts-returns-clause-joined-goal,
     row-starts-returns-clause-order-goal, share-portion-returns-clause-rest-goal,
@@ -294,6 +295,27 @@ row-starts-returns-clause-at_end known end gap_up fits near one =
               (grind only (whole, all)) one (λ _. refl)
       | inr (inr (inr way)) ↦ absurd (grind only (end, way.in-Between.is))
     ]
+
+pub row-starts-returns-clause-at_start {𝓁} : row-starts-returns-clause-at_start-goal {𝓁}
+row-starts-returns-clause-at_start known start = elim known.match-spread.branch [
+  | inl way ↦ starts_of (way.value-is ∙ way.line_up.ensures.value) refl
+  | inr (inl way) ↦ absurd (grind only (start, way.in-Middle.is))
+  | inr (inr (inl way)) ↦ absurd (grind only (start, way.in-End.is))
+  | inr (inr (inr way)) ↦ absurd (grind only (start, way.in-Between.is))
+]
+
+pub row-starts-returns-clause-centered {𝓁} : row-starts-returns-clause-centered-goal {𝓁}
+row-starts-returns-clause-centered known middle gap_up near free all = elim known.match-spread.branch [
+  | inl way ↦ absurd (grind only (middle, way.in-Start.is))
+  | inr (inl way) ↦
+      let same : known.if-used-space.free ≡ free = grind only (known.prove gap_up (grind only all), all) in
+      let half : way.hold.result ≡ pos (free / 2) =
+          way.hold.ensures.value ∙ ap (λ n. held (pos (n / 2))) same
+            ∙ held_free free known.args.space (free / 2) known.args.gap known.args.lengths.now gap_up near omega all in
+      starts_of (way.value-is ∙ way.line_up-in-Middle.ensures.value) half
+  | inr (inr (inl way)) ↦ absurd (grind only (middle, way.in-End.is))
+  | inr (inr (inr way)) ↦ absurd (grind only (middle, way.in-Between.is))
+]
 
 pub row-shrink-loop-item-preserved {𝓁} : row-shrink-loop-item-preserved-goal {𝓁}
 row-shrink-loop-item-preserved known =

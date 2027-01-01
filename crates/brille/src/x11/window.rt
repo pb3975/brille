@@ -542,7 +542,7 @@ impl Window {
         match self.clipboard.paste(&mut self.connection) {
             Some(text) => runtime.paste(&text),
             None => {
-                self.pastes_to = runtime.pastes_to();
+                self.pastes_to = Some(runtime.pastes_to());
                 self.waits_since = self.waits_since.or(Some(Instant::now()));
                 self.is_paused = self.patience() > 0.0;
             }
@@ -721,8 +721,8 @@ impl Window {
                 self.keyboard = read_keyboard(&mut self.connection, self.xkeyboard)?;
             }
             _ => {
-                if let Some((text, is_cut)) = self.clipboard.hear(&mut self.connection, &event) {
-                    runtime.paste_to(self.pastes_to, &text, is_cut);
+                if let (Some((text, is_cut)), Some(to)) = (self.clipboard.hear(&mut self.connection, &event), self.pastes_to) {
+                    runtime.paste_to(to, &text, is_cut);
                 }
                 if self.is_paused && !self.clipboard.is_pasting() {
                     self.waits_since = None;

@@ -4,9 +4,13 @@ use super::button::{button, icon_button, primary};
 use super::field::input;
 use super::icon::{Icon, icon};
 use super::overlay::dialog;
+use super::surface::long_list;
 use brille::tok::{radius, type_};
-use brille::{Cx, El, Key, KeyPress, TextEdit, Tx, col, row, text};
+use brille::{Cx, El, Key, KeyPress, LONGEST, TextEdit, Tx, col, row, text};
 use std::fs;
+
+/// How high the row of a file is.
+const ROW: f32 = 30.0;
 
 struct Entry {
     name: String,
@@ -20,7 +24,7 @@ pub struct FilePicker {
     /// Without the slash at its end, so the root is empty.
     folder: String,
     entries: Vec<Entry>,
-    /// Endings such as `.csv`. With none, every file is shown.
+    /// Endings such as `.csv`, whatever their case. With none, every file is shown.
     endings: &'static [&'static str],
     name: TextEdit,
     error: Option<String>,
@@ -138,7 +142,7 @@ impl FilePicker {
 
     fn takes(&self, name: &str) -> bool {
         let name = name.to_lowercase();
-        self.endings.is_empty() || self.endings.iter().any(|ending| name.ends_with(ending))
+        self.endings.is_empty() || self.endings.iter().any(|ending| name.ends_with(&ending.to_lowercase()))
     }
 
     fn pick(&mut self, i: usize) -> Option<String> {
@@ -201,9 +205,11 @@ where
     C: Fn(&mut S) + Copy + 'static,
 {
     let t = cx.theme;
-    let rows = picker.entries.iter().enumerate().map(|(i, entry)| {
+    let count = picker.entries.len();
+    let row_of = |i: usize| {
+        let entry = &picker.entries[i];
         let kind = if entry.is_folder { Icon::Folder } else { Icon::File };
-        row().key(&format!("{key}/file/{}", entry.name)).role("option").label(&entry.name).h(30.0).px(9.0).gap(9.0).items_center()
+        row().key(&format!("{key}/file/{}", entry.name)).role("option").label(&entry.name).px(9.0).gap(9.0).items_center()
             .radius(radius::SMALL).fill(t.control.fade(0.0)).hover_fill(t.control)
             .on_press_tx(move |s: &mut S, tx: &mut Tx| {
                 if let Some(path) = find(s).and_then(|p| p.pick(i)) {
@@ -212,8 +218,14 @@ where
             })
             .child(row().color(if entry.is_folder { t.accent } else { t.faint }).child(icon(kind, 15.0)))
             .child(text(&entry.name).font(type_::SMALL).truncate().grow(1.0))
-    });
-    let is_empty = picker.entries.is_empty();
+    };
+    let place = format!("{key}/list");
+    let list = match count {
+        0 => col().key(&place).child(text("Nothing to show here").font(type_::SMALL).color(t.faint).p(8.0)),
+        _ => long_list(cx, &place, count, ROW, None, row_of),
+    };
+    let most = (LONGEST / ROW) as usize;
+    let rest = (count > most).then(|| format!("Only the first {most} are listed. The others can be typed."));
     let accept = move |s: &mut S, tx: &mut Tx| {
         if let Some(path) = find(s).and_then(|p| p.accept()) {
             done(s, &path, tx);
@@ -230,12 +242,8 @@ where
     let place = row().gap(6.0).items_center().child(up)
         .child(text(&ending(cx, picker.folder())).label(picker.folder()).font(type_::SMALL).color(t.muted).truncate().grow(1.0));
     let body = col().gap(8.0).child(place)
-        .child(
-            col().key(&format!("{key}/list")).h((cx.height - 330.0).max(90.0).min(300.0)).p(4.0).radius(radius::CONTROL)
-                .fill(t.sunken).border(1.0, t.border).scroll()
-                .maybe(is_empty.then(|| text("Nothing to show here").font(type_::SMALL).color(t.faint).p(8.0)))
-                .children(rows),
-        )
+        .child(list.h((cx.height - 330.0).max(90.0).min(300.0)).p(4.0).radius(radius::CONTROL).fill(t.sunken).border(1.0, t.border))
+        .maybe(rest.map(|rest| text(&rest).font(type_::SMALL).color(t.muted).wrap()))
         .child(
             input(cx, &format!("{key}/name"), &picker.name, move |s: &mut S| match find(s) {
                 Some(p) => &mut p.name,

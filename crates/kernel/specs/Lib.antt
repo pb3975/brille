@@ -103,6 +103,11 @@ AllInside _ (_ ∷ _) [] = ⊤
 AllInside space (x ∷ rest) (start ∷ later) =
     (pos 0 ≤ℤ start) × (start +ℤ pos x ≤ℤ pos space) × AllInside space rest later
 
+-- The first child, if there is one, starts here.
+abbrev pub StartsAt : ℤ → List ℤ → Type 0
+StartsAt _ [] = ⊤
+StartsAt at (start ∷ _) = start ≡ at
+
 -- The last child ends where the space does.
 abbrev pub EndsAt : ℕ → List ℕ → List ℤ → Type 0
 EndsAt _ [] _ = ⊥

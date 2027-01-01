@@ -288,8 +288,8 @@ impl<'a> Layout<'a> {
                 (Some(from), Some(to)) => Some(length(all - from - to)),
                 _ => None,
             };
-            let known_w = asked_width(style, Some(w)).or(between(left, right, w));
-            let known_h = asked_height(style, Some(h)).or(between(top, bottom, h));
+            let known_w = asked_width(style, Some(w)).or(between(left, right, w).map(|w| clamp_width(style, w)));
+            let known_h = asked_height(style, Some(h)).or(between(top, bottom, h).map(|h| clamp_height(style, h)));
             let (cw, ch) = self.measure(c, known_w, known_h, Some(w));
             let place = |from: Option<Unit>, to: Option<Unit>, all: Unit, own: Unit| match (from, to) {
                 (Some(from), _) => from,

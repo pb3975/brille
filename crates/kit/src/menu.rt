@@ -233,6 +233,8 @@ where
 {
     let t = cx.theme;
     let count = menus.len();
+    // One that isn't there can't be open, as when an app has taken its menus away.
+    let open = open.filter(|m| *m < count);
     let set_open: Rc<dyn Fn(&mut S, Option<usize>)> = Rc::new(set_open);
     let run: Rc<dyn Fn(&mut S, usize, usize, &mut Tx)> = Rc::new(run);
     let mut bar = row().key(key).role("menubar").h(MENU_BAR).px(6.0).gap(1.0).items_center();

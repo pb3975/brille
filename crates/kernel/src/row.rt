@@ -87,7 +87,8 @@ pub fn used(lengths: &[u32], gap: i32) -> i32
 /// Where each child starts: after the one before it, the gap, and its part of the room if that goes between them.
 ///
 /// Unless the gap is negative, no two overlap. And if the lengths and the gaps then fit into the space, all are inside, and
-/// `Between` and `End` have the last one end where the space does. What would start further than `LONGEST` starts there.
+/// `Between` and `End` have the last one end where the space does. `Start` has the first one start at 0, and `Middle` after
+/// half of the room that is left, rounded down. What would start further than `LONGEST` starts there.
 #[total]
 pub fn starts(lengths: &[u32], gap: i32, space: u32, spread: Spread) -> Vec<i32>
     ensures count { length result ≡ length lengths.now }
@@ -107,6 +108,12 @@ pub fn starts(lengths: &[u32], gap: i32, space: u32, spread: Spread) -> Vec<i32>
         spread ≡ types.row-Spread.End → pos 0 ≤ℤ gap → specs.used gap lengths.now ≤ℤ pos space →
             space ≤ 536870911 → 1 ≤ length lengths.now →
             specs.EndsAt space lengths.now result
+    }
+    ensures at_start { spread ≡ types.row-Spread.Start → specs.StartsAt (pos 0) result }
+    ensures centered {
+        spread ≡ types.row-Spread.Middle → pos 0 ≤ℤ gap → space ≤ 536870911 →
+            (free : ℕ) → specs.used gap lengths.now +ℤ pos free ≡ pos space →
+            specs.StartsAt (pos (free / 2)) result
     }
 {
     let used = exactly_used(lengths, gap);

@@ -415,6 +415,36 @@ fn files_are_chosen_and_replaced_only_on_purpose() {
     std::fs::remove_dir_all(&folder).unwrap();
 }
 
+/// A list that has every file would take a second for each key, and one of a folder that is too long says so.
+#[test]
+fn a_folder_with_very_many_files_and_endings_in_capitals() {
+    let folder = format!("{}/brille-many-{}", std::env::temp_dir().display(), std::process::id());
+    std::fs::create_dir_all(&folder).unwrap();
+    let add = |name: &str| std::fs::write(format!("{folder}/{name}"), "").unwrap();
+    (0..40).for_each(|i| add(&format!("{i:05}.PNG")));
+    add("other.txt");
+    let mut r = Runtime::new(Files::default(), files, (600.0, 600.0), Env { is_dark: true, scale: 1.0 });
+    let open = |r: &mut Runtime<Files>| {
+        r.state.picker = Some(FilePicker::open(&format!("{folder}/"), &[".Png"]));
+        r.touch();
+        r.finish_motion();
+        r.tree()
+    };
+    let tree = open(&mut r);
+    assert!(tree.contains("option \"00000.PNG\"") && !tree.contains("other") && !tree.contains("Only the first"), "{tree}");
+    (40..33_400).for_each(|i| add(&format!("{i:05}.png")));
+    let tree = open(&mut r);
+    assert!(tree.matches("option ").count() < 60 && tree.contains("Only the first 33333 are listed."));
+    // One that is far down is still a click away.
+    let (x, y) = r.find("files/list").unwrap();
+    r.pointer_move(x, y);
+    r.wheel(30.0 * 20_000.0);
+    r.finish_motion();
+    r.click("files/file/20003.png");
+    assert_eq!(r.state.chosen, vec![format!("{folder}/20003.png")]);
+    std::fs::remove_dir_all(&folder).unwrap();
+}
+
 #[test]
 fn a_typed_folder_is_opened_and_names_of_files_mean_nothing() {
     let folder = format!("{}/brille-folders-{}", std::env::temp_dir().display(), std::process::id());
@@ -478,6 +508,21 @@ fn a_box_around_a_field_hears_of_it() {
     r.type_text("ab");
     press(&mut r, Key::Enter);
     assert_eq!((r.state.words.text(), r.state.changes, r.state.searches), ("ab", 2, 1));
+}
+
+#[test]
+fn a_search_field_tells_that_the_focus_left_it() {
+    let mut r = Runtime::new((TextEdit::new(""), 0), |s: &(TextEdit, u32), cx: &Cx| {
+        col().child(search(cx, "words", &s.0, |s: &mut (TextEdit, u32)| &mut s.0).on_blur(|s: &mut (TextEdit, u32)| s.1 += 1))
+            .child(button(cx, "Go").key("go").on_press(|_: &mut (TextEdit, u32)| {}))
+    }, (240.0, 100.0), Env { is_dark: true, scale: 1.0 });
+    r.click("words");
+    r.type_text("a");
+    r.frame(0.02);
+    assert_eq!(r.state.1, 0);
+    press(&mut r, Key::Tab);
+    r.frame(0.02);
+    assert_eq!(r.state.1, 1);
 }
 
 #[test]
@@ -545,6 +590,23 @@ fn with_menus(s: &Menus, cx: &Cx) -> El<Menus> {
 
 fn start_menus(width: f32, height: f32) -> Runtime<Menus> {
     Runtime::new(Menus::default(), with_menus, (width, height), Env { is_dark: true, scale: 1.0 })
+}
+
+#[test]
+fn a_menu_that_is_gone_is_not_open() {
+    for count in [0, 1] {
+        let mut r = Runtime::new((count, Some(1), 0), |s: &(usize, Option<usize>, u32), cx: &Cx| {
+            let menus = [("File", vec![MenuItem::new("New", "")])];
+            col().full().on_key(|s: &mut (usize, Option<usize>, u32), _, _: &mut Tx| {
+                s.2 += 1;
+                true
+            }).child(menu_bar(cx, "menu", &menus[..s.0], s.1, |s: &mut (usize, Option<usize>, u32), open| s.1 = open, |_: &mut (usize, Option<usize>, u32), _, _, _: &mut Tx| {}))
+        }, (240.0, 100.0), Env { is_dark: true, scale: 1.0 });
+        press(&mut r, Key::Left);
+        press(&mut r, Key::Right);
+        // They are for the page then, as all keys are.
+        assert_eq!(r.state, (count, Some(1), 2));
+    }
 }
 
 #[test]

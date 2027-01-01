@@ -5,7 +5,7 @@ from RattleGenerated.Prelude use
     List, None, Option, Some, [], cond, drop, inl, inr, length, max, min, pos, refl, ℕ, ℤ, ⊤, ◌*◌, ◌++◌, ◌+◌, ◌+ℤ◌, ◌-◌,
     ◌-ℤ◌, ◌/◌, ◌<◌, ◌<ℤ◌, ◌^◌, ◌↔◌, ◌∷◌, ◌≡◌, ◌≢◌, ◌≤◌, ◌≤ℤ◌, ◌⊎◌
 from Rattle.brille_kernel.specs use
-    AllFrom, AllInside, Apart, EndsAt, InOrder, Joined, NextFrom, Spans, after, held, lined_up, part, sum, used
+    AllFrom, AllInside, Apart, EndsAt, InOrder, Joined, NextFrom, Spans, StartsAt, after, held, lined_up, part, sum, used
 from std.Path use ap, subst, sym, ◌∙◌
 
 pub held_is : (at : ℤ)
@@ -191,6 +191,11 @@ pub ends_of : {at gap : ℤ} {left breaks space : ℕ} {xs : List ℕ} {result :
     → at +ℤ used gap xs +ℤ pos left ≡ pos space → breaks < length xs → (breaks ≡ 0 → left ≡ 0) → EndsAt space xs result
 ends_of {at} {gap} {left} {breaks} {space} {xs} result_is gap_up up near fits some none =
     rw result_is (lined_ends at gap left breaks space xs gap_up up near fits some none)
+
+pub starts_of : {at gap first : ℤ} {left breaks : ℕ} {xs : List ℕ} {result : List ℤ}
+    → result ≡ lined_up at gap left breaks xs → at ≡ first → StartsAt first result
+starts_of {xs = []} result_is _ = rw result_is tt
+starts_of {xs = _ ∷ _} result_is there = rw result_is there
 
 pub spans_of : {gap : ℤ} {left breaks space : ℕ} {xs : List ℕ} {result : List ℤ}
     → result ≡ lined_up (pos 0) gap left breaks xs → EndsAt space xs result → Spans space xs result
