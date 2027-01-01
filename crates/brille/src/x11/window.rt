@@ -6,7 +6,7 @@ use super::super::runtime::{Env, Runtime};
 use super::clipboard::Clipboard;
 use super::connection::{ATOM, CREATE_CONTEXT, CREATE_PIXMAP, Connection, FREE_PIXMAP, Packet, Request, STRING, host_name, longs, numbers, to_latin1};
 use super::cursors::Cursors;
-use super::desktop::{LARGEST, Question, RESOURCE_MANAGER, ask_hyprland, fit, has_hyprland, is_in_hyprland, read_scale, read_settings};
+use super::desktop::{LARGEST, Question, Settings, ask_hyprland, fit, has_hyprland, is_in_hyprland, read_scale, read_settings};
 use super::icon::{draw_icon, draw_letter};
 use super::keyboard::Keyboard;
 use super::pointer::{Pointer, Turn};
@@ -95,6 +95,7 @@ struct Window {
     pointer: Option<Pointer>,
     cursors: Cursors,
     cursor: Cursor,
+    settings: Settings,
     scale: f32,
     /// Whether the command line says the scale, so that the desktop's doesn't matter.
     is_scale_given: bool,
@@ -197,7 +198,9 @@ impl Window {
     fn open(title: &str, size: (f32, f32), least: (f32, f32), scale: Option<f32>, ground: u32, icon: &[u32]) -> Result<Window, String> {
         let mut connection = Connection::open()?;
         let is_scale_given = scale.is_some();
-        let scale = scale.unwrap_or_else(|| read_scale(&mut connection));
+        // Before the scale is read, so that no change of it is missed.
+        let settings = Settings::open(&mut connection)?;
+        let scale = scale.unwrap_or_else(|| read_scale(&mut connection, &settings));
         let atoms = Atoms {
             protocols: connection.atom("WM_PROTOCOLS")?,
             delete: connection.atom("WM_DELETE_WINDOW")?,
@@ -248,8 +251,6 @@ impl Window {
         if let Some(pointer) = &pointer {
             pointer.select(&mut connection, id);
         }
-        // To hear when the desktop's settings change.
-        connection.send(Request::new(CHANGE_WINDOW, 0).long(connection.setup.first_root).long(0x800).long(0x400000));
         // No events about copies, since the pixmap has all that is copied.
         connection.send(Request::new(CREATE_CONTEXT, 0).long(context).long(id).long(0x10000).long(0));
         connection.present = Present::open(&mut connection, id)?;
@@ -267,6 +268,7 @@ impl Window {
             pointer,
             cursors,
             cursor: Cursor::Arrow,
+            settings,
             scale,
             is_scale_given,
             least,
@@ -336,7 +338,7 @@ impl Window {
             match read_settings(&mut self.connection) {
                 Some(told) => scale = told,
                 None if is_in_hyprland(&mut self.connection) => self.note_move(),
-                None => scale = 1.0,
+                None => scale = self.settings.read_scale(&mut self.connection).unwrap_or(1.0),
             }
         }
         self.follow_scale(scale)
@@ -349,7 +351,8 @@ impl Window {
         if scale == self.scale {
             return Ok(());
         }
-        // GNOME and KDE have already made the window larger by themselves, just before they tell the scale.
+        // GNOME and KDE have already made the window larger by themselves, just before they tell the scale. COSMIC does so
+        // just after, and then that is as an answer to what the window asks for here.
         if self.resized.elapsed().as_secs_f32() < TOGETHER {
             self.wished = self.before;
         }
@@ -604,6 +607,7 @@ impl Window {
             },
             _ => event,
         };
+        let is_setting = self.settings.hear(&mut self.connection, &event)?;
         let at = |i: usize| event.short(i) as i16 as f32;
         let (x, y) = ((at(24) + 0.5) / self.scale, (at(26) + 0.5) / self.scale);
         if [KEY_PRESS, KEY_RELEASE, BUTTON_PRESS, BUTTON_RELEASE, MOTION, ENTER, LEAVE].contains(&event.kind()) {
@@ -617,6 +621,9 @@ impl Window {
             }
         }
         match event.kind() {
+            _ if is_setting => self.follow_desktop()?,
+            // The root tells of these too.
+            UNMAP | DESTROY | CONFIGURE if event.long(4) != self.id => {}
             KEY_PRESS => {
                 runtime.set_active(true);
                 if let Some(press) = self.keyboard.next(event.byte(1), event.short(28)) {
@@ -715,7 +722,6 @@ impl Window {
                 answer.extend_from_slice(event.bytes.get(8..32).unwrap_or(&[]));
                 self.tell_manager(&answer);
             }
-            PROPERTY if event.long(4) == self.connection.setup.first_root && event.long(8) == RESOURCE_MANAGER => self.follow_desktop()?,
             PROPERTY if event.long(4) == self.id && [self.atoms.state, self.atoms.old_state].contains(&event.long(8)) => self.read_state()?,
             kind if kind == MAPPING || self.xkeyboard.is_some_and(|(_, event)| kind == event) => {
                 self.keyboard = read_keyboard(&mut self.connection, self.xkeyboard)?;

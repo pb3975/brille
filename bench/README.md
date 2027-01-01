@@ -43,7 +43,7 @@ This is the monitor. The numbers in the picture are made up, and those above it 
 
 ## What the times leave out
 
-The times for a frame end when its pixels are in Brille's memory. **Sending them to the X server comes on top,** over a socket and without shared memory so far. On Xvfb, that took 0.3 ms for the board when every row changes, and 4.5 to 4.7 ms for a whole window of the gallery, which is longer than drawing it. A real display then shows the frame at its next refresh, and nobody has measured the time from a key to the light on the screen.
+The times for a frame end when its pixels are in Brille's memory. **Sending them to the X server comes on top,** over a socket and without shared memory so far. On Xvfb, that took 0.3 ms for the board when every row changes, and 4.5 to 4.7 ms for a whole window of the gallery, which is longer than drawing it. A real display then shows the frame at its next refresh, which comes on top too.
 
 Usually far less than a window is redrawn, since only what changed is. But for any change, however small, the whole view runs and all of it is laid out again.
 

@@ -444,6 +444,23 @@ class Other(threading.Thread):
         self.change(self.root, self.atom("RESOURCE_MANAGER"), 31, 8, b"Xft.dpi:\t120\n")
         self.atom("sent")
 
+    def set_dots(self, dots):
+        """Says how large things are as COSMIC does, by XSETTINGS alone. `dots` is a number for each inch, or any bytes."""
+        if isinstance(dots, int):
+            setting = lambda name, number: struct.pack("<BxH", 0, len(name)) + name + bytes(-len(name) % 4) + struct.pack("<Ii", 1, number)
+            dots = struct.pack("<BxxxII", 0, 1, 2) + setting(b"Gdk/WindowScalingFactor", 1) + setting(b"Xft/DPI", dots * 1024)
+        name = self.atom("_XSETTINGS_SETTINGS")
+        self.change(self.window, name, name, 8, dots)
+        self.atom("sent")
+
+    def tell_dots(self, dots):
+        """Starts to do so, and says that to all."""
+        self.set_dots(dots)
+        self.send(22, 0, struct.pack("<III", self.window, self.atom("_XSETTINGS_S0"), 0))
+        message = struct.pack("<BBHII", 33, 32, 0, self.root, self.atom("MANAGER")) + struct.pack("<5I", 0, self.atom("_XSETTINGS_S0"), self.window, 0, 0)
+        self.send(25, 0, struct.pack("<II", self.root, 0x20000) + message)
+        self.atom("sent")
+
     def close(self, title="Gallery"):
         """Asks the window to close."""
         for window in gallery(title):
@@ -660,6 +677,51 @@ def same(name, folder, want):
     return not wrong
 
 
+def follows_xsettings(program, env, other):
+    """Whether a window has the scale that only XSETTINGS tells, from the start and when that changes."""
+    desktop = Other()
+    desktop.tell_dots(120)
+    window = subprocess.Popen([program], env=env)
+    shown = opened("Gallery")
+    # A new window leaves some of the screen, and none is higher than that.
+    is_right = has_size("the scale of XSETTINGS", shown, "853x579")
+    desktop.set_dots(96)
+    is_right &= has_size("another scale of XSETTINGS", shown, "760x620")
+    desktop.set_dots(120)
+    is_right &= has_size("the first one again", shown, "950x650")
+    # COSMIC makes windows larger by itself as soon as it has told the scale, which must not count twice.
+    desktop.set_dots(96)
+    for size in (760, 620), (761, 612):
+        desktop.send(12, 0, struct.pack("<IHxxII", int(shown), 4 | 8, *size))
+    desktop.atom("sent")
+    time.sleep(1.2)
+    desktop.set_dots(120)
+    is_right &= has_size("a desktop that resizes windows after it told its scale", shown, "950x650")
+    # The root says so when something is done to it, as when the screen gets another size. That isn't about the window.
+    for kind in 17, 18, 22:
+        desktop.send(25, 0, struct.pack("<II", other.root, 0x20000) + struct.pack("<BxHIIIhhHHH6x", kind, 0, other.root, other.root, 0, 0, 0, 1000, 700, 0))
+    desktop.set_dots(b"\0\0\0\0" + b"\xff" * 64)
+    is_right &= has_size("XSETTINGS that make no sense", shown, "760x620")
+    # Its program ends, which changes nothing, and another one takes its place.
+    desktop.set_dots(120)
+    is_right &= has_size("XSETTINGS that make sense again", shown, "950x650")
+    desktop.link.close()
+    time.sleep(0.3)
+    is_right &= has_size("XSETTINGS whose program ends", shown, "950x650")
+    desktop = Other()
+    desktop.tell_dots(96)
+    is_right &= has_size("a new program for XSETTINGS", shown, "760x620")
+    # What the root has counts more.
+    other.change(other.root, other.atom("RESOURCE_MANAGER"), 31, 8, b"Xft.dpi:\t120\n")
+    is_right &= has_size("both of them", shown, "950x650")
+    other.change(other.root, other.atom("RESOURCE_MANAGER"), 31, 8, b"")
+    is_right &= has_size("XSETTINGS alone again", shown, "760x620")
+    other.close()
+    is_right &= window.wait(5) == 0
+    desktop.link.close()
+    return is_right
+
+
 def follows_monitors(other, hyprland, app, window):
     """Whether the window gets the scale of the monitor that it is dragged to, and doesn't stop while Hyprland hangs."""
     time.sleep(0.5)
@@ -820,6 +882,7 @@ def main():
         status |= window.wait(5)
 
         other.change(other.root, other.atom("RESOURCE_MANAGER"), 31, 8, b"")
+        failed |= not follows_xsettings(program, env, other)
         other.divide()
         window = subprocess.Popen([program], env=env)
         shown = opened("Gallery")

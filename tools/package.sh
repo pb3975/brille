@@ -54,7 +54,7 @@ $programs
 Each is one file that needs nothing else and installs nothing. Start one with ./brille-$first, for example, or see
 what else it does with ./brille-$first --help.
 
-This is an alpha, which has only run in test sessions without a screen so far.$copies
+This is an alpha: it is new, and anything can still change.$copies
 
 They need x86-64 Linux with an X11 display, which XWayland is too, and a processor with AVX2. Intel's Core processors
 have it since 2013, and all of AMD's Ryzen do. On one that lacks it they can't say so, and end with "Illegal

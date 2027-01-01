@@ -1,6 +1,6 @@
 //! What the desktop says of itself: how large things are, and how much room there is for a window.
 
-use super::connection::{Connection, Request, STRING, numbers};
+use super::connection::{Connection, Packet, Request, STRING, numbers};
 use brille_kernel::span::Bounds;
 use std::env;
 use std::io::{Read, Write};
@@ -9,9 +9,13 @@ use std::sync::mpsc::{Receiver, TryRecvError, channel};
 use std::thread;
 use std::time::{Duration, Instant};
 
+const CHANGE_WINDOW: u8 = 2;
+const GET_SELECTION_OWNER: u8 = 23;
 const QUERY_POINTER: u8 = 38;
+const PROPERTY: u8 = 28;
+const CLIENT_MESSAGE: u8 = 33;
 /// The property of the root window that has the desktop's settings, such as its text resolution.
-pub const RESOURCE_MANAGER: u32 = 23;
+const RESOURCE_MANAGER: u32 = 23;
 
 /// The most pixels that a window has each way.
 pub const LARGEST: u32 = 16384;
@@ -23,17 +27,127 @@ const FRAME: (f32, f32) = (12.0, 40.0);
 /// though nobody asked for that.
 const SHARE: f32 = 0.78;
 
-/// How many pixels a point has if `--scale` doesn't say: from `BRILLE_SCALE`, or else the desktop's text resolution, or
-/// else Hyprland's monitor.
-pub fn read_scale(connection: &mut Connection) -> f32 {
-    /// How long Hyprland has for all of its answer, which takes less than a millisecond.
-    const PATIENCE: Duration = Duration::from_millis(500);
-    read_settings(connection)
-        .or_else(|| ask_hyprland(connection)?.answers.recv_timeout(PATIENCE).ok()?)
-        .unwrap_or(1.0)
+/// Where the desktop's settings are: in a property of the root, and with many desktops also in a window of a program that
+/// has nothing else to do, by the standard XSETTINGS. COSMIC tells its scale only there.
+pub struct Settings {
+    /// What the program owns that has them, and the property of its window.
+    selection: u32,
+    name: u32,
+    /// The message that there is a new one.
+    manager: u32,
+    /// Its window, or zero.
+    owner: u32,
 }
 
-/// The same from the settings alone, without Hyprland.
+impl Settings {
+    /// Finds them, and asks the display to tell when they change.
+    pub fn open(connection: &mut Connection) -> Result<Settings, String> {
+        const PROPERTIES: u32 = 0x400000;
+        // Of the root itself. Messages about new owners come with it.
+        const STRUCTURE: u32 = 0x20000;
+        let (root, first) = (connection.setup.root, connection.setup.first_root);
+        // For each window only the last request counts.
+        let both = if root == first { PROPERTIES | STRUCTURE } else { STRUCTURE };
+        connection.send(Request::new(CHANGE_WINDOW, 0).long(first).long(0x800).long(PROPERTIES));
+        connection.send(Request::new(CHANGE_WINDOW, 0).long(root).long(0x800).long(both));
+        let mut settings = Settings {
+            selection: connection.atom(&format!("_XSETTINGS_S{}", connection.setup.screen))?,
+            name: connection.atom("_XSETTINGS_SETTINGS")?,
+            manager: connection.atom("MANAGER")?,
+            owner: 0,
+        };
+        settings.find_owner(connection)?;
+        Ok(settings)
+    }
+
+    fn find_owner(&mut self, connection: &mut Connection) -> Result<(), String> {
+        self.owner = connection.ask(Request::new(GET_SELECTION_OWNER, 0).long(self.selection))?.long(8);
+        if self.owner != 0 {
+            // If it is gone already, that is an error which nobody waits for.
+            connection.send(Request::new(CHANGE_WINDOW, 0).long(self.owner).long(0x800).long(0x400000));
+        }
+        Ok(())
+    }
+
+    /// Whether this event says that some of them changed.
+    pub fn hear(&mut self, connection: &mut Connection, event: &Packet) -> Result<bool, String> {
+        let (window, what) = (event.long(4), event.long(8));
+        match event.kind() {
+            PROPERTY => Ok((window, what) == (connection.setup.first_root, RESOURCE_MANAGER) || (window, what) == (self.owner, self.name)),
+            CLIENT_MESSAGE if what == self.manager && event.long(16) == self.selection => {
+                self.find_owner(connection)?;
+                Ok(true)
+            }
+            _ => Ok(false),
+        }
+    }
+
+    /// The scale that XSETTINGS has. If its program is gone, or what it says makes no sense, there is none.
+    pub fn read_scale(&self, connection: &mut Connection) -> Option<f32> {
+        if self.owner == 0 {
+            return None;
+        }
+        read_xsettings(&connection.property(self.owner, self.name, self.name)).map(to_quarter)
+    }
+}
+
+/// Finds the scale in what XSETTINGS has, as `Xft/DPI`, which is 1024 times the dots per inch.
+fn read_xsettings(data: &[u8]) -> Option<f32> {
+    const NUMBER: u8 = 0;
+    const TEXT: u8 = 1;
+    const COLOR: u8 = 2;
+    // The program writes as its own processor does.
+    let is_big = match data.first()? {
+        0 => false,
+        1 => true,
+        _ => return None,
+    };
+    let number = |at: usize, size: usize| -> Option<usize> {
+        let bytes = data.get(at..at + size)?;
+        let add = |sum: usize, byte: &u8| sum << 8 | *byte as usize;
+        Some(if is_big { bytes.iter().fold(0, add) } else { bytes.iter().rev().fold(0, add) })
+    };
+    let padded = |length: usize| (length + 3) / 4 * 4;
+    let mut at = 12;
+    for _ in 0..number(8, 4)? {
+        let (kind, length) = (*data.get(at)?, number(at + 2, 2)?);
+        let name = data.get(at + 4..at + 4 + length)?;
+        // Behind the name is when it last changed.
+        let value = at + 4 + padded(length) + 4;
+        if kind == NUMBER && name == b"Xft/DPI" {
+            // Less than zero means that there is none.
+            let dots = number(value, 4)? as u32 as i32;
+            return (dots > 0).then_some(dots as f32 / 1024.0 / 96.0);
+        }
+        at = value
+            + match kind {
+                NUMBER => 4,
+                TEXT => 4 + padded(number(value, 4)?),
+                COLOR => 8,
+                _ => return None,
+            };
+    }
+    None
+}
+
+/// How many pixels a point has if `--scale` doesn't say: from `BRILLE_SCALE`, or else the desktop's text resolution, or
+/// else Hyprland's monitor, or on another desktop XSETTINGS.
+pub fn read_scale(connection: &mut Connection, settings: &Settings) -> f32 {
+    /// How long Hyprland has for all of its answer, which takes less than a millisecond.
+    const PATIENCE: Duration = Duration::from_millis(500);
+    if let Some(scale) = read_settings(connection) {
+        return scale;
+    }
+    let scale = match ask_hyprland(connection) {
+        Some(question) => question.answers.recv_timeout(PATIENCE).ok().flatten(),
+        // Hyprland may enlarge the windows itself, and then whatever else has a scale doesn't know that.
+        None if is_in_hyprland(connection) => None,
+        None => settings.read_scale(connection),
+    };
+    scale.unwrap_or(1.0)
+}
+
+/// The same from the variable and the root alone.
 pub fn read_settings(connection: &mut Connection) -> Option<f32> {
     if let Some(scale) = env::var("BRILLE_SCALE").ok().and_then(|s| s.parse::<f32>().ok()) {
         if scale >= 0.5 && scale <= 8.0 {
@@ -298,6 +412,62 @@ mod tests {
         for (scale, taken) in [("0", 1.0), ("-2", 1.0), ("nan", 1.0), ("1e30", 4.0), ("inf", 4.0)] {
             assert_eq!(read_hyprland(&answer(&[monitor("1", scale, true)]), 1).map(to_quarter), Some(taken), "{scale}");
         }
+    }
+
+    /// What a program for XSETTINGS writes, with these numbers among other settings.
+    fn xsettings(is_big: bool, numbers: &[(&str, i32)]) -> Vec<u8> {
+        let long = |n: u32| if is_big { n.to_be_bytes() } else { n.to_le_bytes() };
+        let head = |kind: u8, name: &str| {
+            let length = name.len() as u16;
+            let mut bytes = vec![kind, 0];
+            bytes.extend_from_slice(&if is_big { length.to_be_bytes() } else { length.to_le_bytes() });
+            bytes.extend_from_slice(name.as_bytes());
+            bytes.resize((bytes.len() + 3) / 4 * 4, 0);
+            bytes.extend_from_slice(&long(7));
+            bytes
+        };
+        let mut data = vec![is_big as u8, 0, 0, 0];
+        data.extend_from_slice(&long(7));
+        data.extend_from_slice(&long(numbers.len() as u32 + 2));
+        // A text that looks like the setting, and a color.
+        data.extend_from_slice(&head(1, "Net/ThemeName"));
+        data.extend_from_slice(&long(7));
+        data.extend_from_slice(b"Xft/DPI\0");
+        data.extend_from_slice(&head(2, "Xft/DPI"));
+        data.extend_from_slice(&[9; 8]);
+        for (name, number) in numbers {
+            data.extend_from_slice(&head(0, name));
+            data.extend_from_slice(&long(*number as u32));
+        }
+        data
+    }
+
+    #[test]
+    fn the_scale_of_xsettings() {
+        for is_big in [false, true] {
+            // As COSMIC has it at 150%.
+            let cosmic = [("Gdk/UnscaledDPI", 98304), ("Xft/DPI", 147456), ("Gdk/WindowScalingFactor", 1)];
+            let data = xsettings(is_big, &cosmic);
+            assert_eq!(read_xsettings(&data), Some(1.5));
+            // Cut anywhere, it is right or nothing.
+            for end in 0..data.len() {
+                assert!([None, Some(1.5)].contains(&read_xsettings(&data[..end])), "{end}");
+            }
+            // Any byte can be wrong.
+            for at in 0..data.len() {
+                for wrong in [0, 1, 2, 3, 0x7f, 0x80, 0xff] {
+                    let mut data = data.clone();
+                    data[at] = wrong;
+                    let scale = read_xsettings(&data).map_or(1.0, to_quarter);
+                    assert!(scale >= 1.0 && scale <= 4.0, "{at} {wrong} {scale}");
+                }
+            }
+            assert_eq!(read_xsettings(&xsettings(is_big, &[])), None);
+            for (dots, scale) in [(-1, None), (0, None), (i32::MIN, None), (1, Some(1.0)), (122880, Some(1.25)), (i32::MAX, Some(4.0))] {
+                assert_eq!(read_xsettings(&xsettings(is_big, &[("Xft/DPI", dots)])).map(to_quarter), scale, "{dots}");
+            }
+        }
+        assert_eq!(read_xsettings(&[0xff; 64]), None);
     }
 
     #[test]

@@ -2,13 +2,13 @@
 
 Reports help most now, above all of these three kinds:
 
-- **Something doesn't work on your desktop.** So far, Brille has only run in test sessions without a screen. Say which desktop and window manager you have, at which scale, and which keyboard layout. A picture helps.
+- **Something doesn't work on your desktop.** Say which desktop and window manager you have, at which scale, and which keyboard layout. A picture helps.
 - **An app that you write lacks something**, or the guide leaves you alone somewhere. Say what you wanted to build.
 - **A number or a claim here is wrong or unfair.** [bench/README.md](bench/README.md) says how we measured. If that flatters Brille somewhere, tell us how to do it better.
 
 ## On a real screen
 
-No test that we have can show these. If you have ten minutes and a desktop, build the gallery and the monitor with `tools/build.sh --o3 examples/gallery examples/monitor`, and tell us what happens, also if all is well:
+These need a person who looks. If you have ten minutes and a desktop, build the gallery and the monitor with `tools/build.sh --o3 examples/gallery examples/monitor`, and tell us what happens, also if all is well:
 
 1. Drag the gallery's edge for a while. Does its content keep up, and does anything flicker or stay black?
 2. Watch the monitor's rows glide. Is that smooth, or do they tear or stutter? Say how many frames a second your screen has.

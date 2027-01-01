@@ -162,6 +162,8 @@ impl Request {
 
 /// What the server said of itself when the connection was made.
 pub struct Setup {
+    /// The number of the screen, and its root.
+    pub screen: u8,
     pub root: u32,
     /// The root of the first screen, where the desktop's settings for all of them are.
     pub first_root: u32,
@@ -604,7 +606,7 @@ impl Connection {
 
     /// One to a test that writes the answers itself, before they are asked for.
     pub fn to_somebody(longest: usize) -> (Connection, UnixStream) {
-        let setup = Setup { root: 1, first_root: 1, visual: 0, width: 0, height: 0, first_key: 8, last_key: 8, longest };
+        let setup = Setup { screen: 0, root: 1, first_root: 1, visual: 0, width: 0, height: 0, first_key: 8, last_key: 8, longest };
         let (own, other) = UnixStream::pair().unwrap();
         let (outgoing, incoming, waiting) = (Vec::new(), Vec::new(), VecDeque::new());
         let stream = Stream::Local(own);
@@ -683,6 +685,7 @@ fn read_setup(body: &Packet, number: u8) -> Result<Setup, String> {
             let is_direct = body.byte(visual + 4) == 4;
             if depth == 24 && is_direct && body.long(visual + 8) == 0xff0000 && body.long(visual + 16) == 0xff {
                 return Ok(Setup {
+                    screen: number,
                     root: body.long(screen),
                     first_root: body.long(first),
                     visual: body.long(visual),
