@@ -395,15 +395,24 @@ class Other(threading.Thread):
             self.send(25, 0, struct.pack("<II", window, 0) + size)
         self.atom("sent")
 
-    def divide(self):
-        """Makes the screen two monitors side by side, and puts a panel of 100 pixels at the top."""
+    def set_monitors(self, *monitors):
+        """Has these from now on, each with its place from the left, its width and its height. The root hears of that."""
         randr = self.ask(98, 0, struct.pack("<Hxx", 5) + b"RANDR")[9]
         self.ask(randr, 0, struct.pack("<II", 1, 5))
         outputs = self.ask(randr, 25, struct.pack("<I", self.root))
         crtcs, = struct.unpack("<H", outputs[16:18])
-        for x, name, own in (0, "left", outputs[32 + crtcs * 4:][:4]), (500, "right", b""):
-            size = struct.pack("<IBBHhhHHII", self.atom(name), 0, 0, len(own) // 4, x, 0, 500, 700, 100, 100)
+        for i in range(2):
+            self.send(randr, 44, struct.pack("<II", self.root, self.atom(f"monitor {i}")))
+        for i, (x, width, height) in enumerate(monitors):
+            # The only output belongs to the first.
+            own = b"" if i else outputs[32 + crtcs * 4:][:4]
+            size = struct.pack("<IBBHhhHHII", self.atom(f"monitor {i}"), 0, 0, len(own) // 4, x, 0, width, height, 100, 100)
             self.send(randr, 43, struct.pack("<I", self.root) + size + own)
+        self.atom("sent")
+
+    def divide(self):
+        """Makes the screen two monitors side by side, and puts a panel of 100 pixels at the top."""
+        self.set_monitors((0, 500, 700), (500, 500, 700))
         self.change(self.root, self.atom("_NET_WORKAREA"), 6, 32, struct.pack("<8I", 0, 0, 1, 1, 0, 100, 1000, 600))
         self.change(self.root, self.atom("_NET_CURRENT_DESKTOP"), 6, 32, struct.pack("<I", 1))
         self.atom("sent")
@@ -456,9 +465,17 @@ class Other(threading.Thread):
     def tell_dots(self, dots):
         """Starts to do so, and says that to all."""
         self.set_dots(dots)
-        self.send(22, 0, struct.pack("<III", self.window, self.atom("_XSETTINGS_S0"), 0))
-        message = struct.pack("<BBHII", 33, 32, 0, self.root, self.atom("MANAGER")) + struct.pack("<5I", 0, self.atom("_XSETTINGS_S0"), self.window, 0, 0)
-        self.send(25, 0, struct.pack("<II", self.root, 0x20000) + message)
+        self.name_settings(self.window)
+
+    def name_settings(self, window):
+        """Says that the desktop's settings are in this window, which can be anyone's."""
+        self.send(22, 0, struct.pack("<III", window, self.atom("_XSETTINGS_S0"), 0))
+        self.tell_root("MANAGER", 0, self.atom("_XSETTINGS_S0"), window)
+
+    def tell_root(self, name, *numbers):
+        """Sends a message to the root, for those that want to hear what happens to it."""
+        numbers = struct.pack("<5I", *numbers, *[0] * (5 - len(numbers)))
+        self.send(25, 0, struct.pack("<II", self.root, 0x20000) + struct.pack("<BBHII", 33, 32, 0, self.root, self.atom(name)) + numbers)
         self.atom("sent")
 
     def close(self, title="Gallery"):
@@ -677,12 +694,34 @@ def same(name, folder, want):
     return not wrong
 
 
+def is_awake(name, other, window):
+    """Whether a key still changes what the window shows."""
+    run("xdotool", "windowfocus", "--sync", window)
+    # What else changes there has to end first.
+    before = None
+    while before != (before := other.shown.read_bytes()):
+        time.sleep(0.5)
+    run("xdotool", "key", "Tab")
+    end = time.monotonic() + 3
+    while not (is_right := other.shown.read_bytes() != before) and time.monotonic() < end:
+        time.sleep(0.05)
+    print(f"{'ok     ' if is_right else 'FAILED '} {name}")
+    return is_right
+
+
 def follows_xsettings(program, env, other):
     """Whether a window has the scale that only XSETTINGS tells, from the start and when that changes."""
+    # So long that what comes next has nothing to do with the last change.
+    rest = lambda: time.sleep(1.2)
     desktop = Other()
     desktop.tell_dots(120)
     window = subprocess.Popen([program], env=env)
     shown = opened("Gallery")
+
+    def resize(*size):
+        desktop.send(12, 0, struct.pack("<IHxxII", int(shown), 4 | 8, *size))
+        desktop.atom("sent")
+
     # A new window leaves some of the screen, and none is higher than that.
     is_right = has_size("the scale of XSETTINGS", shown, "853x579")
     desktop.set_dots(96)
@@ -691,20 +730,48 @@ def follows_xsettings(program, env, other):
     is_right &= has_size("the first one again", shown, "950x650")
     # COSMIC makes windows larger by itself as soon as it has told the scale, which must not count twice.
     desktop.set_dots(96)
-    for size in (760, 620), (761, 612):
-        desktop.send(12, 0, struct.pack("<IHxxII", int(shown), 4 | 8, *size))
-    desktop.atom("sent")
-    time.sleep(1.2)
+    resize(761, 612)
+    rest()
     desktop.set_dots(120)
     is_right &= has_size("a desktop that resizes windows after it told its scale", shown, "950x650")
-    # The root says so when something is done to it, as when the screen gets another size. That isn't about the window.
-    for kind in 17, 18, 22:
-        desktop.send(25, 0, struct.pack("<II", other.root, 0x20000) + struct.pack("<BxHIIIhhHHH6x", kind, 0, other.root, other.root, 0, 0, 0, 1000, 700, 0))
+    # It does so too from 110% to 100%, which are the same for the window.
+    rest()
+    desktop.set_dots(106)
+    is_right &= has_size("a scale between two quarters", shown, "760x620")
+    rest()
+    desktop.set_dots(96)
+    resize(691, 564)
+    is_right &= has_size("a change of the scale that is too small for the window", shown, "760x620")
+
+    # With more than one monitor, they get their new sizes only after that.
+    desktop.set_monitors((0, 1000, 500))
+    rest()
+    desktop.set_dots(120)
+    is_right &= has_size("a scale for which a monitor has no room", shown, "950x450")
+    desktop.set_monitors((0, 1000, 700))
+    is_right &= has_size("the same once the monitor is larger", shown, "950x650")
+    # The root tells its size with that, which isn't about the window.
+    rest()
+    desktop.set_monitors((0, 1000, 700))
+    rest()
+    desktop.set_dots(96)
+    is_right &= has_size("a small scale again", shown, "760x620")
+    desktop.set_dots(120)
+    is_right &= has_size("a large one again", shown, "950x650")
+    for kind in 17, 18:
+        desktop.send(25, 0, struct.pack("<II", other.root, 0x20000) + struct.pack("<BxHII20x", kind, 0, other.root, other.root))
+    desktop.tell_root("WM_PROTOCOLS", desktop.atom("WM_DELETE_WINDOW"))
+    is_right &= is_awake("the end of another window, and a message for it", other, shown)
+
     desktop.set_dots(b"\0\0\0\0" + b"\xff" * 64)
     is_right &= has_size("XSETTINGS that make no sense", shown, "760x620")
-    # Its program ends, which changes nothing, and another one takes its place.
-    desktop.set_dots(120)
-    is_right &= has_size("XSETTINGS that make sense again", shown, "950x650")
+    # Each time the window has to go on hearing of what happens to it, and of the next program.
+    desktop.name_settings(int(shown))
+    is_right &= is_awake("XSETTINGS that should be in the window itself", other, shown)
+    desktop.name_settings(other.root)
+    desktop.tell_dots(120)
+    is_right &= has_size("XSETTINGS after they should be in the root", shown, "950x650")
+    # Their program ends, which changes nothing, and another one takes its place.
     desktop.link.close()
     time.sleep(0.3)
     is_right &= has_size("XSETTINGS whose program ends", shown, "950x650")
@@ -882,6 +949,7 @@ def main():
         status |= window.wait(5)
 
         other.change(other.root, other.atom("RESOURCE_MANAGER"), 31, 8, b"")
+        other.shown = folder / "Xvfb_screen0"
         failed |= not follows_xsettings(program, env, other)
         other.divide()
         window = subprocess.Popen([program], env=env)
@@ -907,12 +975,15 @@ def main():
         failed |= not is_gone
         print(f"{'ok     ' if is_gone else 'FAILED '} a window that another app destroys")
 
+        # Hyprland counts more than this.
+        desktop = Other()
+        desktop.tell_dots(120)
         other.change(other.root, other.atom("_NET_SUPPORTING_WM_CHECK"), 33, 32, struct.pack("<I", other.window))
         for name, manner, manager, size in (("the scale that Hyprland tells", "quick", b"Hyprland :D", "476x520"),
                                             ("a Hyprland that lets nobody connect", "full", b"Hyprland :D", "430x490"),
                                             ("a Hyprland that never answers", "silent", b"Hyprland :D", "430x490"),
                                             ("a Hyprland that answers byte by byte", "slow", b"Hyprland :D", "430x490"),
-                                            ("another display inside of Hyprland", "quick", b"Other", "430x490")):
+                                            ("another display inside of Hyprland", "quick", b"Other", "485x480")):
             other.change(other.window, other.atom("_NET_WM_NAME"), other.atom("UTF8_STRING"), 8, manager)
             other.atom("sent")
             place = folder / name.split()[-1]
@@ -932,6 +1003,7 @@ def main():
                 failed |= not follows_monitors(other, hyprland, window, shown)
             other.close()
             status |= window.wait(5)
+        desktop.link.close()
 
         subprocess.run(["tools/build.sh", "tools/probe"], cwd=HOME, check=True, stdout=subprocess.DEVNULL)
         failed |= not keeps_pace(HOME / "build/dev/probe", env)

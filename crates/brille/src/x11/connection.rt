@@ -175,6 +175,8 @@ pub struct Setup {
     pub last_key: u8,
     /// The longest request, in bytes.
     pub longest: usize,
+    /// The first name that this app can give, and the bits in which the others differ from it.
+    names: (u32, u32),
 }
 
 pub struct Connection {
@@ -298,6 +300,13 @@ impl Connection {
             connection.setup.longest = connection.setup.longest.max(longest);
         }
         Ok(connection)
+    }
+
+    /// Whether this is a root or a window that this app made. Another app that names one of these as its own does harm,
+    /// since this one has to go on hearing from them.
+    pub fn is_ours(&self, window: u32) -> bool {
+        let (first, bits) = self.setup.names;
+        window & !bits == first || window == self.setup.root || window == self.setup.first_root
     }
 
     /// A new name for a window or the like. An app makes a handful, so they don't run out.
@@ -606,7 +615,7 @@ impl Connection {
 
     /// One to a test that writes the answers itself, before they are asked for.
     pub fn to_somebody(longest: usize) -> (Connection, UnixStream) {
-        let setup = Setup { screen: 0, root: 1, first_root: 1, visual: 0, width: 0, height: 0, first_key: 8, last_key: 8, longest };
+        let setup = Setup { screen: 0, root: 1, first_root: 1, visual: 0, width: 0, height: 0, first_key: 8, last_key: 8, longest, names: (0, 0xff) };
         let (own, other) = UnixStream::pair().unwrap();
         let (outgoing, incoming, waiting) = (Vec::new(), Vec::new(), VecDeque::new());
         let stream = Stream::Local(own);
@@ -695,6 +704,7 @@ fn read_setup(body: &Packet, number: u8) -> Result<Setup, String> {
                     last_key: body.byte(27),
                     // No display takes less than 16 KB.
                     longest: (body.short(18) as usize * 4).max(16384),
+                    names: (body.long(4), body.long(8)),
                 });
             }
         }

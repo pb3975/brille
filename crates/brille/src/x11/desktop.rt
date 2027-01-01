@@ -27,6 +27,27 @@ const FRAME: (f32, f32) = (12.0, 40.0);
 /// though nobody asked for that.
 const SHARE: f32 = 0.78;
 
+/// How many pixels a point has.
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub struct Scale {
+    /// What windows make of it.
+    pub used: f32,
+    /// What the desktop says. It can resize windows for a change that is too small for them.
+    pub told: f32,
+}
+
+impl Scale {
+    /// One that is taken as it is.
+    pub fn exact(scale: f32) -> Scale {
+        Scale { used: scale, told: scale }
+    }
+
+    /// The nearest one from 1 to 4 that goes in quarters, so that thin lines are alike.
+    fn near(told: f32) -> Scale {
+        Scale { used: to_quarter(told), told: if told.is_finite() { told } else { 1.0 } }
+    }
+}
+
 /// Where the desktop's settings are: in a property of the root, and with many desktops also in a window of a program that
 /// has nothing else to do, by the standard XSETTINGS. COSMIC tells its scale only there.
 pub struct Settings {
@@ -61,7 +82,9 @@ impl Settings {
     }
 
     fn find_owner(&mut self, connection: &mut Connection) -> Result<(), String> {
-        self.owner = connection.ask(Request::new(GET_SELECTION_OWNER, 0).long(self.selection))?.long(8);
+        let owner = connection.ask(Request::new(GET_SELECTION_OWNER, 0).long(self.selection))?.long(8);
+        // Any app can name any window here, and for each window only the last request counts.
+        self.owner = if connection.is_ours(owner) { 0 } else { owner };
         if self.owner != 0 {
             // If it is gone already, that is an error which nobody waits for.
             connection.send(Request::new(CHANGE_WINDOW, 0).long(self.owner).long(0x800).long(0x400000));
@@ -83,11 +106,11 @@ impl Settings {
     }
 
     /// The scale that XSETTINGS has. If its program is gone, or what it says makes no sense, there is none.
-    pub fn read_scale(&self, connection: &mut Connection) -> Option<f32> {
+    pub fn read_scale(&self, connection: &mut Connection) -> Option<Scale> {
         if self.owner == 0 {
             return None;
         }
-        read_xsettings(&connection.property(self.owner, self.name, self.name)).map(to_quarter)
+        read_xsettings(&connection.property(self.owner, self.name, self.name)).map(Scale::near)
     }
 }
 
@@ -132,33 +155,32 @@ fn read_xsettings(data: &[u8]) -> Option<f32> {
 
 /// How many pixels a point has if `--scale` doesn't say: from `BRILLE_SCALE`, or else the desktop's text resolution, or
 /// else Hyprland's monitor, or on another desktop XSETTINGS.
-pub fn read_scale(connection: &mut Connection, settings: &Settings) -> f32 {
+pub fn read_scale(connection: &mut Connection, settings: &Settings) -> Scale {
     /// How long Hyprland has for all of its answer, which takes less than a millisecond.
     const PATIENCE: Duration = Duration::from_millis(500);
     if let Some(scale) = read_settings(connection) {
         return scale;
     }
     let scale = match ask_hyprland(connection) {
-        Some(question) => question.answers.recv_timeout(PATIENCE).ok().flatten(),
+        Some(question) => question.answers.recv_timeout(PATIENCE).ok().flatten().map(Scale::exact),
         // Hyprland may enlarge the windows itself, and then whatever else has a scale doesn't know that.
         None if is_in_hyprland(connection) => None,
         None => settings.read_scale(connection),
     };
-    scale.unwrap_or(1.0)
+    scale.unwrap_or(Scale::exact(1.0))
 }
 
 /// The same from the variable and the root alone.
-pub fn read_settings(connection: &mut Connection) -> Option<f32> {
+pub fn read_settings(connection: &mut Connection) -> Option<Scale> {
     if let Some(scale) = env::var("BRILLE_SCALE").ok().and_then(|s| s.parse::<f32>().ok()) {
         if scale >= 0.5 && scale <= 8.0 {
-            return Some(scale);
+            return Some(Scale::exact(scale));
         }
     }
     let dpi = setting(connection, "Xft.dpi").and_then(|dpi| dpi.parse::<f32>().ok());
-    dpi.map(|dpi| to_quarter(dpi / 96.0))
+    dpi.map(|dpi| Scale::near(dpi / 96.0))
 }
 
-/// The nearest scale from 1 to 4 that goes in quarters, so that thin lines are alike.
 fn to_quarter(scale: f32) -> f32 {
     (scale * 4.0).round().max(4.0).min(16.0) / 4.0
 }
@@ -458,7 +480,7 @@ mod tests {
                 for wrong in [0, 1, 2, 3, 0x7f, 0x80, 0xff] {
                     let mut data = data.clone();
                     data[at] = wrong;
-                    let scale = read_xsettings(&data).map_or(1.0, to_quarter);
+                    let scale = read_xsettings(&data).map_or(1.0, |told| Scale::near(told).used);
                     assert!(scale >= 1.0 && scale <= 4.0, "{at} {wrong} {scale}");
                 }
             }

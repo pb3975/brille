@@ -6,7 +6,7 @@ use super::super::runtime::{Env, Runtime};
 use super::clipboard::Clipboard;
 use super::connection::{ATOM, CREATE_CONTEXT, CREATE_PIXMAP, Connection, FREE_PIXMAP, Packet, Request, STRING, host_name, longs, numbers, to_latin1};
 use super::cursors::Cursors;
-use super::desktop::{LARGEST, Question, Settings, ask_hyprland, fit, has_hyprland, is_in_hyprland, read_scale, read_settings};
+use super::desktop::{LARGEST, Question, Scale, Settings, ask_hyprland, fit, has_hyprland, is_in_hyprland, read_scale, read_settings};
 use super::icon::{draw_icon, draw_letter};
 use super::keyboard::Keyboard;
 use super::pointer::{Pointer, Turn};
@@ -58,7 +58,8 @@ const FRAME: f32 = 1.0 / 120.0;
 const TOGETHER: f32 = 1.0;
 /// How long the window manager has for a size that the window asked for, before it asks once more.
 const AGAIN: f32 = 0.4;
-/// How long the window has to stay where it is before it asks for the scale of its monitor, in seconds.
+/// How long the window has to stay where it is before it asks for the scale of its monitor, and the screen as large as it
+/// is before the window asks for a size anew, in seconds.
 const REST: f32 = 0.25;
 /// How long keys wait for pastes that don't come, however many of those are among them, in seconds. It starts anew once a
 /// text has come.
@@ -97,6 +98,8 @@ struct Window {
     cursor: Cursor,
     settings: Settings,
     scale: f32,
+    /// The same as the desktop says it, which isn't rounded.
+    told: f32,
     /// Whether the command line says the scale, so that the desktop's doesn't matter.
     is_scale_given: bool,
     /// The least size of the window, in points.
@@ -114,6 +117,9 @@ struct Window {
     asked_at: Instant,
     /// Whether the window looks if it got that.
     asks_again: bool,
+    /// When the screen last got another size, if that was so soon after a change of the scale that the window may have
+    /// asked for a size without knowing how much room there is.
+    screen_changed: Option<Instant>,
     /// Whether the window is maximized, fills the screen or half of it.
     is_spread: bool,
     /// Whether the window asks for a size once it isn't that any more.
@@ -200,7 +206,7 @@ impl Window {
         let is_scale_given = scale.is_some();
         // Before the scale is read, so that no change of it is missed.
         let settings = Settings::open(&mut connection)?;
-        let scale = scale.unwrap_or_else(|| read_scale(&mut connection, &settings));
+        let Scale { used: scale, told } = scale.map_or_else(|| read_scale(&mut connection, &settings), Scale::exact);
         let atoms = Atoms {
             protocols: connection.atom("WM_PROTOCOLS")?,
             delete: connection.atom("WM_DELETE_WINDOW")?,
@@ -270,6 +276,7 @@ impl Window {
             cursor: Cursor::Arrow,
             settings,
             scale,
+            told,
             is_scale_given,
             least,
             width,
@@ -280,6 +287,7 @@ impl Window {
             asked: (width, height),
             asked_at: Instant::now(),
             asks_again: false,
+            screen_changed: None,
             is_spread: false,
             asks_later: false,
             follows_monitors: !is_scale_given && has_hyprland(),
@@ -333,22 +341,23 @@ impl Window {
 
     /// Goes along when the desktop gets another cursor theme or scale.
     fn follow_desktop(&mut self) -> Result<(), String> {
-        let mut scale = self.scale;
+        let mut scale = Scale { used: self.scale, told: self.told };
         if !self.is_scale_given {
             match read_settings(&mut self.connection) {
                 Some(told) => scale = told,
                 None if is_in_hyprland(&mut self.connection) => self.note_move(),
-                None => scale = self.settings.read_scale(&mut self.connection).unwrap_or(1.0),
+                None => scale = self.settings.read_scale(&mut self.connection).unwrap_or(Scale::exact(1.0)),
             }
         }
         self.follow_scale(scale)
     }
 
     /// Makes the pointer and the window as large as this scale wants.
-    fn follow_scale(&mut self, scale: f32) -> Result<(), String> {
-        self.cursors.follow(&mut self.connection, scale);
+    fn follow_scale(&mut self, scale: Scale) -> Result<(), String> {
+        self.cursors.follow(&mut self.connection, scale.used);
         self.show_cursor();
-        if scale == self.scale {
+        // Even if it is the same once it is rounded, the desktop resizes the window, and that isn't a wish.
+        if scale == (Scale { used: self.scale, told: self.told }) {
             return Ok(());
         }
         // GNOME and KDE have already made the window larger by themselves, just before they tell the scale. COSMIC does so
@@ -356,8 +365,31 @@ impl Window {
         if self.resized.elapsed().as_secs_f32() < TOGETHER {
             self.wished = self.before;
         }
-        self.scale = scale;
+        (self.scale, self.told) = (scale.used, scale.told);
         self.ask_for_size()
+    }
+
+    /// The screen has another size now, in pixels.
+    fn note_screen(&mut self, size: (u16, u16)) {
+        (self.connection.setup.width, self.connection.setup.height) = size;
+        // COSMIC tells the scale before it gives the monitors their new sizes.
+        if self.asks_again || self.screen_changed.is_some() {
+            self.screen_changed = Some(Instant::now());
+        }
+    }
+
+    /// Asks for a size anew once the screen has come to rest, and gives the seconds until then.
+    fn check_screen(&mut self) -> Result<Option<f32>, String> {
+        let Some(changed) = self.screen_changed else {
+            return Ok(None);
+        };
+        let left = REST - changed.elapsed().as_secs_f32();
+        if left > 0.0 {
+            return Ok(Some(left));
+        }
+        self.screen_changed = None;
+        self.ask_for_size()?;
+        Ok(None)
     }
 
     /// Has the window ask for its monitor's scale, once it stays where it is.
@@ -380,7 +412,7 @@ impl Window {
             if let Some(scale) = answer.filter(|scale| *scale != self.scale) {
                 // Hyprland has resized the window by itself as it came to the monitor, which isn't a wish.
                 (self.wished, self.before) = (self.wished_at_rest, self.wished_at_rest);
-                self.follow_scale(scale)?;
+                self.follow_scale(Scale::exact(scale))?;
             }
         }
         let Some(moved) = self.moved else {
@@ -589,7 +621,7 @@ impl Window {
     }
 
     fn handle<S>(&mut self, event: Packet, runtime: &mut Runtime<S>, exposed: &mut Vec<Bounds>) -> Result<(), String> {
-        let is_about_window = event.kind() == CLIENT_MESSAGE && event.long(8) == self.atoms.protocols;
+        let is_about_window = event.kind() == CLIENT_MESSAGE && event.long(4) == self.id && event.long(8) == self.atoms.protocols;
         let is_close = is_about_window && event.long(12) == self.atoms.delete;
         let is_pointers = self.pointer.as_ref().is_some_and(|pointer| pointer.is_its(&event));
         // What was typed before the layout changed is still in the old one.
@@ -623,6 +655,9 @@ impl Window {
         match event.kind() {
             _ if is_setting => self.follow_desktop()?,
             // The root tells of these too.
+            CONFIGURE if event.long(4) == self.connection.setup.root && !event.is_sent() => {
+                self.note_screen((event.short(20), event.short(22)));
+            }
             UNMAP | DESTROY | CONFIGURE if event.long(4) != self.id => {}
             KEY_PRESS => {
                 runtime.set_active(true);
@@ -851,8 +886,8 @@ pub fn run<S>(app: App<S>) -> Result<(), String> {
         if let Some(last_move) = moved.take() {
             window.handle(last_move, &mut runtime, &mut exposed)?;
         }
-        let monitor_wait = window.check_monitor()?;
-        let window_wait = window.check_clipboard().into_iter().chain(window.check_size()).chain(monitor_wait).reduce(f32::min);
+        let desktop_wait = window.check_monitor()?.into_iter().chain(window.check_screen()?).reduce(f32::min);
+        let window_wait = window.check_clipboard().into_iter().chain(window.check_size()).chain(desktop_wait).reduce(f32::min);
         if let (true, Some(ask)) = (window.is_closed, on_close) {
             window.is_closed = runtime.may_close(ask);
             if !window.is_closed {
