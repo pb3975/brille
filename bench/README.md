@@ -2,7 +2,7 @@
 
 Brille draws on the CPU, on one core. That makes small changes quick, but a library that draws on the graphics card is faster when much of a large window changes in each frame.
 
-All of this was measured on December 27, 2026, on one core of a Ryzen 9 9955HX, which has 16 of them and 32 threads. It is a fast processor, so expect more time on an older one. The programs are optimized, as `tools/build.sh --o3` makes them, unless it says otherwise. The download of v0.1.0 is older than this and slower.
+All of this was measured on December 27, 2026, on one core of a Ryzen 9 9955HX, which has 16 of them and 32 threads. It is a fast processor, so expect more time on an older one. The programs are optimized, as `tools/build.sh --o3` makes them, unless it says otherwise.
 
 ## One frame
 

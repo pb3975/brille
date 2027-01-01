@@ -81,9 +81,9 @@ You need x86-64 Linux with X11 or XWayland, and a processor with AVX2, which Int
 **To try it**, download the gallery and the counter, with curl or from the [release page](https://github.com/pb3975/brille/releases). They are proved, and each is one file that needs no other:
 
 ```sh
-curl -LO https://github.com/pb3975/brille/releases/download/v0.1.0/brille-0.1.0-x86_64-linux.tar.gz
-tar -xzf brille-0.1.0-x86_64-linux.tar.gz
-brille-0.1.0-x86_64-linux/brille-gallery
+curl -LO https://github.com/pb3975/brille/releases/download/v0.2.0/brille-0.2.0-x86_64-linux.tar.gz
+tar -xzf brille-0.2.0-x86_64-linux.tar.gz
+brille-0.2.0-x86_64-linux/brille-gallery
 ```
 
 The six [apps](#apps) are in a [download of their own](https://github.com/pb3975/brille-apps/releases).
